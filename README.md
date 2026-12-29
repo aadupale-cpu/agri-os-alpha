@@ -2,7 +2,7 @@
 
 Dual-mode (**Production** ↔ **Agritourism**) offline-first agricultural operating system built over a single **SQLite WAL** + **OGC GeoPackage (`gis/property.gpkg`)** ledger, with an embedded multi-provider **Founder OS LLM Brain**, headless **CAD/GIS 3D property container**, 100% offline HTML/SVG/Canvas visuals, and a seamless portrait/landscape **Capacitor Android APK**.
 
-See [INDEX.md](./INDEX.md), [MISSIONS.md](./MISSIONS.md), and [SPEC.md](./SPEC.md) for the complete build control plane and technical specification.
+See [GUIDE.md](./GUIDE.md) for the **comprehensive build, daily usage, and customization handbook**, and [INDEX.md](./INDEX.md), [MISSIONS.md](./MISSIONS.md), and [SPEC.md](./SPEC.md) for the authoritative control plane and technical specification.
 
 ## Key Capabilities
 - **Dual Operating Modes (`Production` ↔ `Agritourism`):** Instant, non-destructive mode toggle over one shared SQLite + GeoPackage ledger without losing unsaved field notes or active viewport state.
