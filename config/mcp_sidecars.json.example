@@ -1,0 +1,32 @@
+{
+  "sidecars": {
+    "sculta": {
+      "license": "GPL-3.0",
+      "boundary": "isolated_stdio_mcp_sidecar",
+      "enabled": true,
+      "transport": "stdio",
+      "command": "sculta-mcp",
+      "args": [],
+      "tools": ["eval", "inspect", "tx", "export"],
+      "description": "Primary pure-Rust parametric B-rep CAD engine generating watertight GLB/STEP/STL/4-view PNG."
+    },
+    "pestmodels": {
+      "license": "Apache-2.0",
+      "boundary": "isolated_http_mcp_sidecar",
+      "enabled": false,
+      "transport": "http",
+      "url": "http://127.0.0.1:8711/mcp",
+      "repo": "agstack/opensource-pestmodels",
+      "description": "Growing-degree-day and pest pressure risk advisory sidecar."
+    },
+    "meistertracker": {
+      "license": "AGPL-3.0+",
+      "boundary": "isolated_http_mcp_sidecar",
+      "enabled": false,
+      "transport": "http",
+      "url": "http://127.0.0.1:8712/mcp",
+      "repo": "meisterpilze/meistertracker",
+      "description": "Optional mycology lab tracking bridge over localhost MCP only."
+    }
+  }
+}

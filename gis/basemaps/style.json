@@ -1,0 +1,20 @@
+{
+  "version": 8,
+  "name": "AgriOS Offline Basemap",
+  "sources": {
+    "property-offline": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": []
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": { "background-color": "#132419" }
+    }
+  ]
+}

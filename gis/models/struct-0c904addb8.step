@@ -1,0 +1,11 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('AgriOS Parametric Structure: tasting_pavilion_struct-0c904addb8'),'2;1');
+FILE_NAME('struct-0c904addb8.step','2026-12-29T00:00:00',('AgriOS'),('AgriOS'),'cad_bridge','cad_bridge','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('ORIGIN',(0.0,0.0,0.0));
+#2=CARTESIAN_POINT('EXTENT',(8.000,6.000,4.500));
+ENDSEC;
+END-ISO-10303-21;

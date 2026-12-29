@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AgriOS Alpha</string>
+    <string name="title_activity_main">AgriOS Alpha</string>
+    <string name="package_name">org.agrios.alpha</string>
+    <string name="custom_url_scheme">org.agrios.alpha</string>
+</resources>

@@ -1,0 +1,78 @@
+# Offline-First + Cloud-Burst Multi-Provider LLM Router Config (SPEC.md Section 4)
+# Copy to config/llm_router.yaml or reference via AGRI_OS_ROUTER_CONFIG
+
+default_profile: offline_private
+
+concurrency:
+  max_local_streams: 1 # configurable up to 2 on >=24 GB VRAM GPUs
+  connect_timeout_sec: 15
+  cooldown_sec: 60
+
+providers:
+  local_llama:
+    base_url: "http://localhost:8080/v1"
+    ollama_fallback_url: "http://localhost:11434/v1"
+    auth_env: null
+    model: "qwen3-8b-q4km"
+    supports_json_schema: true
+    supports_tools: true
+
+  nvidia_nim:
+    base_url: "https://integrate.api.nvidia.com/v1"
+    auth_env: "NVIDIA_API_KEY"
+    model: "meta/llama-3.3-70b-instruct"
+    supports_json_schema: true
+    supports_tools: true
+
+  groq:
+    base_url: "https://api.groq.com/openai/v1"
+    auth_env: "GROQ_API_KEY"
+    model: "llama-3.3-70b-versatile"
+    supports_json_schema: true
+    supports_tools: true
+    strip_params:
+      - logprobs
+      - logit_bias
+      - top_logprobs
+      - messages_name
+    enforce_n: 1
+
+  google_gemini:
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+    auth_env: "GEMINI_API_KEY"
+    model: "gemini-2.5-flash"
+    supports_json_schema: true
+    supports_tools: true
+
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    auth_env: "OPENROUTER_API_KEY"
+    model: "meta-llama/llama-3.3-70b-instruct:free"
+    supports_json_schema: true
+    supports_tools: true
+    zero_dollar_budget: true
+    headers:
+      HTTP-Referer: "https://agri-os.local"
+      X-Title: "Offline-First Agricultural OS"
+
+profiles:
+  offline_private:
+    allow_external_network: false
+    tiers:
+      fast:
+        - local_llama
+      deep:
+        - local_llama
+
+  cloud_burst:
+    allow_external_network: true
+    tiers:
+      fast:
+        - groq
+        - openrouter
+        - local_llama
+      deep:
+        - google_gemini
+        - nvidia_nim
+        - openrouter
+        - local_llama
