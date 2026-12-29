@@ -1,0 +1,8 @@
+Package {
+    name: "agri_server"
+    deps: [
+        Dep { name: "agri_core", source: .Path { path: "../blood-core" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

@@ -1,0 +1,156 @@
+namespace agri_core
+
+pub fn sql_quote(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else { out.push(s[i..(i + 1)]) }
+    }
+    out.push("\"")
+    out
+}
+
+/// Complete normalized relational SQLite DDL (17 tables, foreign keys enabled).
+/// Shared identically by Android native SQLite (`Database.java`) and Docker `bsqlite`.
+pub fn schema_ddl_statements() -> Vec<str> {
+    [
+        "CREATE TABLE IF NOT EXISTS beds (id TEXT PRIMARY KEY, name TEXT NOT NULL, area_m2 REAL NOT NULL, last_family TEXT NOT NULL, biosecurity_restricted INTEGER NOT NULL DEFAULT 0)"
+        "CREATE TABLE IF NOT EXISTS crop_plans (id TEXT PRIMARY KEY, bed_id TEXT NOT NULL REFERENCES beds(id) ON DELETE CASCADE, bed_name TEXT NOT NULL, family TEXT NOT NULL, variety TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL, is_intercrop INTEGER NOT NULL DEFAULT 0, planned_yield_kg REAL NOT NULL, rotation_warning TEXT NOT NULL DEFAULT '')"
+        "CREATE TABLE IF NOT EXISTS spray_lockouts (id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, asset_name TEXT NOT NULL, product TEXT NOT NULL, occurred_at TEXT NOT NULL, rei_until TEXT NOT NULL, phi_until TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, notes TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS bench_allocations (id TEXT PRIMARY KEY, bench_name TEXT NOT NULL, capacity_cm2 REAL NOT NULL, used_cm2 REAL NOT NULL, crop_label TEXT NOT NULL, week TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS cut_flower_logs (id TEXT PRIMARY KEY, variety TEXT NOT NULL, planned_stems INTEGER NOT NULL, harvested_stems INTEGER NOT NULL, date TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS fiber_lots (id TEXT PRIMARY KEY, tlc TEXT NOT NULL, stage_idx INTEGER NOT NULL, input_kg REAL NOT NULL, moisture_pct REAL NOT NULL, bast_kg REAL NOT NULL, tow_kg REAL NOT NULL, hurd_kg REAL NOT NULL, dust_kg REAL NOT NULL, warning TEXT NOT NULL DEFAULT '')"
+        "CREATE TABLE IF NOT EXISTS animals (id TEXT PRIMARY KEY, name TEXT NOT NULL, species TEXT NOT NULL, paddock TEXT NOT NULL, weight1_kg REAL NOT NULL, weight2_kg REAL NOT NULL, days_between REAL NOT NULL, group_id TEXT NOT NULL DEFAULT '')"
+        "CREATE TABLE IF NOT EXISTS paddock_moves (id TEXT PRIMARY KEY, animal_id TEXT NOT NULL REFERENCES animals(id) ON DELETE CASCADE, from_paddock TEXT NOT NULL, to_paddock TEXT NOT NULL, moved_at TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS vet_treatments (id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, asset_name TEXT NOT NULL, medicine TEXT NOT NULL, batch_id TEXT NOT NULL, treated_at TEXT NOT NULL, withdrawal_days INTEGER NOT NULL, withdrawal_end_date TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS lots (id TEXT PRIMARY KEY, tlc TEXT NOT NULL, domain TEXT NOT NULL, taxon TEXT NOT NULL, stage TEXT NOT NULL, qty REAL NOT NULL, unit TEXT NOT NULL, health TEXT NOT NULL, dry_substrate_kg REAL NOT NULL, fresh_harvest_kg REAL NOT NULL, flushes INTEGER NOT NULL, clonal_gen INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS lot_edges (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES lots(id) ON DELETE CASCADE, child_id TEXT NOT NULL REFERENCES lots(id) ON DELETE CASCADE, qty_used REAL NOT NULL, unit TEXT NOT NULL, edge_type TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS csa_items (id TEXT PRIMARY KEY, title TEXT NOT NULL, item_type TEXT NOT NULL, mode TEXT NOT NULL, qty_total INTEGER NOT NULL, qty_available INTEGER NOT NULL, price_cents INTEGER NOT NULL, cutoff_date TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS csa_holds (id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES csa_items(id) ON DELETE CASCADE, member TEXT NOT NULL, qty INTEGER NOT NULL, created_epoch_min INTEGER NOT NULL, expires_epoch_min INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0)"
+        "CREATE TABLE IF NOT EXISTS csa_swaps (id TEXT PRIMARY KEY, member TEXT NOT NULL, from_item TEXT NOT NULL, to_item TEXT NOT NULL, requested_date TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS trails (id TEXT PRIMARY KEY, name TEXT NOT NULL, length_m REAL NOT NULL, grade_pct REAL NOT NULL, ada_compliant INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS structures (id TEXT PRIMARY KEY, name TEXT NOT NULL, structure_kind TEXT NOT NULL, mode TEXT NOT NULL, prompt TEXT NOT NULL, length_m REAL NOT NULL, width_m REAL NOT NULL, eave_m REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, footprint_m2 REAL NOT NULL, volume_m3 REAL NOT NULL, rainwater_l_yr REAL NOT NULL, bench_count INTEGER NOT NULL, guest_capacity INTEGER NOT NULL, ada_grade_pct REAL NOT NULL, buffer_clearance_m REAL NOT NULL, watertight_ok INTEGER NOT NULL, bom_summary TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS field_logs (id TEXT PRIMARY KEY, mode TEXT NOT NULL, created_at TEXT NOT NULL, note TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS chat_threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, mode TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)"
+        "CREATE TABLE IF NOT EXISTS chat_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE, role TEXT NOT NULL, body TEXT NOT NULL, meta TEXT NOT NULL, tool_trace TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS agent_memory (id TEXT PRIMARY KEY, category TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS sync_snapshots (id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL, updated_at TEXT NOT NULL, ledger_json TEXT NOT NULL)"
+    ]
+}
+
+/// Builds a Blood Native `sqlite.batch` JSON array that creates all 21 relational tables
+/// inside a single Android SQLite transaction.
+pub fn android_sqlite_init_batch_json() -> str {
+    let stmts = schema_ddl_statements()
+    let out = "["
+    for i in 0..stmts.len() {
+        if i > 0 { out.push(",") }
+        out.push("[")
+        out.push(sql_quote(stmts[i]))
+        out.push(",[]]")
+    }
+    out.push("]")
+    out
+}
+
+/// Builds a transactional `sqlite.batch` payload mirroring all relational tables + snapshot
+/// into Android's native `blood-native.sqlite` database (foreign-key ordered).
+pub fn android_sqlite_sync_batch_json(l: FarmLedger) -> str {
+    let cmds: Vec<str> = []
+    cmds.push("[\"DELETE FROM lot_edges\",[]]")
+    cmds.push("[\"DELETE FROM crop_plans\",[]]")
+    cmds.push("[\"DELETE FROM paddock_moves\",[]]")
+    cmds.push("[\"DELETE FROM csa_holds\",[]]")
+    cmds.push("[\"DELETE FROM chat_messages\",[]]")
+    cmds.push("[\"DELETE FROM beds\",[]]")
+    cmds.push("[\"DELETE FROM spray_lockouts\",[]]")
+    cmds.push("[\"DELETE FROM bench_allocations\",[]]")
+    cmds.push("[\"DELETE FROM cut_flower_logs\",[]]")
+    cmds.push("[\"DELETE FROM fiber_lots\",[]]")
+    cmds.push("[\"DELETE FROM animals\",[]]")
+    cmds.push("[\"DELETE FROM vet_treatments\",[]]")
+    cmds.push("[\"DELETE FROM lots\",[]]")
+    cmds.push("[\"DELETE FROM csa_items\",[]]")
+    cmds.push("[\"DELETE FROM csa_swaps\",[]]")
+    cmds.push("[\"DELETE FROM trails\",[]]")
+    cmds.push("[\"DELETE FROM structures\",[]]")
+    cmds.push("[\"DELETE FROM field_logs\",[]]")
+    cmds.push("[\"DELETE FROM chat_threads\",[]]")
+    cmds.push("[\"DELETE FROM agent_memory\",[]]")
+
+    for b in l.beds {
+        let br: u64 = if b.biosecurity_restricted { 1 } else { 0 }
+        cmds.push("[\"INSERT OR REPLACE INTO beds (id,name,area_m2,last_family,biosecurity_restricted) VALUES (?,?,?,?,?)\",[${sql_quote(b.id)},${sql_quote(b.name)},${b.area_m2},${sql_quote(b.last_family)},$br]]")
+    }
+    for c in l.crops {
+        let ic: u64 = if c.is_intercrop { 1 } else { 0 }
+        cmds.push("[\"INSERT OR REPLACE INTO crop_plans (id,bed_id,bed_name,family,variety,start_date,end_date,is_intercrop,planned_yield_kg,rotation_warning) VALUES (?,?,?,?,?,?,?,?,?,?)\",[${sql_quote(c.id)},${sql_quote(c.bed_id)},${sql_quote(c.bed_name)},${sql_quote(c.family)},${sql_quote(c.variety)},${sql_quote(c.start_date)},${sql_quote(c.end_date)},$ic,${c.planned_yield_kg},${sql_quote(c.rotation_warning)}]]")
+    }
+    for s in l.lockouts {
+        cmds.push("[\"INSERT OR REPLACE INTO spray_lockouts (id,asset_id,asset_name,product,occurred_at,rei_until,phi_until,lat,lon,notes) VALUES (?,?,?,?,?,?,?,?,?,?)\",[${sql_quote(s.id)},${sql_quote(s.asset_id)},${sql_quote(s.asset_name)},${sql_quote(s.product)},${sql_quote(s.occurred_at)},${sql_quote(s.rei_until)},${sql_quote(s.phi_until)},${s.lat},${s.lon},${sql_quote(s.notes)}]]")
+    }
+    for b in l.benches {
+        cmds.push("[\"INSERT OR REPLACE INTO bench_allocations (id,bench_name,capacity_cm2,used_cm2,crop_label,week) VALUES (?,?,?,?,?,?)\",[${sql_quote(b.id)},${sql_quote(b.bench_name)},${b.capacity_cm2},${b.used_cm2},${sql_quote(b.crop_label)},${sql_quote(b.week)}]]")
+    }
+    for f in l.fibers {
+        cmds.push("[\"INSERT OR REPLACE INTO fiber_lots (id,tlc,stage_idx,input_kg,moisture_pct,bast_kg,tow_kg,hurd_kg,dust_kg,warning) VALUES (?,?,?,?,?,?,?,?,?,?)\",[${sql_quote(f.id)},${sql_quote(f.tlc)},${f.stage_idx},${f.input_kg},${f.moisture_pct},${f.bast_kg},${f.tow_kg},${f.hurd_kg},${f.dust_kg},${sql_quote(f.warning)}]]")
+    }
+    for a in l.animals {
+        cmds.push("[\"INSERT OR REPLACE INTO animals (id,name,species,paddock,weight1_kg,weight2_kg,days_between,group_id) VALUES (?,?,?,?,?,?,?,?)\",[${sql_quote(a.id)},${sql_quote(a.name)},${sql_quote(a.species)},${sql_quote(a.paddock)},${a.weight1_kg},${a.weight2_kg},${a.days_between},${sql_quote(a.group_id)}]]")
+    }
+    for m in l.paddock_moves {
+        cmds.push("[\"INSERT OR REPLACE INTO paddock_moves (id,animal_id,from_paddock,to_paddock,moved_at) VALUES (?,?,?,?,?)\",[${sql_quote(m.id)},${sql_quote(m.animal_id)},${sql_quote(m.from_paddock)},${sql_quote(m.to_paddock)},${sql_quote(m.moved_at)}]]")
+    }
+    for v in l.vets {
+        cmds.push("[\"INSERT OR REPLACE INTO vet_treatments (id,asset_id,asset_name,medicine,batch_id,treated_at,withdrawal_days,withdrawal_end_date) VALUES (?,?,?,?,?,?,?,?)\",[${sql_quote(v.id)},${sql_quote(v.asset_id)},${sql_quote(v.asset_name)},${sql_quote(v.medicine)},${sql_quote(v.batch_id)},${sql_quote(v.treated_at)},${v.withdrawal_days},${sql_quote(v.withdrawal_end_date)}]]")
+    }
+    for n in l.lots {
+        cmds.push("[\"INSERT OR REPLACE INTO lots (id,tlc,domain,taxon,stage,qty,unit,health,dry_substrate_kg,fresh_harvest_kg,flushes,clonal_gen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)\",[${sql_quote(n.id)},${sql_quote(n.tlc)},${sql_quote(n.domain)},${sql_quote(n.taxon)},${sql_quote(n.stage)},${n.qty},${sql_quote(n.unit)},${sql_quote(n.health)},${n.dry_substrate_kg},${n.fresh_harvest_kg},${n.flushes},${n.clonal_gen}]]")
+    }
+    for e in l.edges {
+        cmds.push("[\"INSERT OR REPLACE INTO lot_edges (id,parent_id,child_id,qty_used,unit,edge_type) VALUES (?,?,?,?,?,?)\",[${sql_quote(e.id)},${sql_quote(e.parent_id)},${sql_quote(e.child_id)},${e.qty_used},${sql_quote(e.unit)},${sql_quote(e.edge_type)}]]")
+    }
+    for c in l.csa {
+        let ms = if c.mode is .Agritourism { "agritourism" } else { "production" }
+        cmds.push("[\"INSERT OR REPLACE INTO csa_items (id,title,item_type,mode,qty_total,qty_available,price_cents,cutoff_date) VALUES (?,?,?,?,?,?,?,?)\",[${sql_quote(c.id)},${sql_quote(c.title)},${sql_quote(c.item_type)},${sql_quote(ms)},${c.qty_total},${c.qty_available},${c.price_cents},${sql_quote(c.cutoff_date)}]]")
+    }
+    for t in l.trails {
+        let ada: u64 = if t.ada_compliant { 1 } else { 0 }
+        cmds.push("[\"INSERT OR REPLACE INTO trails (id,name,length_m,grade_pct,ada_compliant,lat,lon) VALUES (?,?,?,?,?,?,?)\",[${sql_quote(t.id)},${sql_quote(t.name)},${t.length_m},${t.grade_pct},$ada,${t.lat},${t.lon}]]")
+    }
+    for s in l.structures {
+        let ms = if s.mode is .Agritourism { "agritourism" } else { "production" }
+        let wt: u64 = if s.watertight_ok { 1 } else { 0 }
+        cmds.push("[\"INSERT OR REPLACE INTO structures (id,name,structure_kind,mode,prompt,length_m,width_m,eave_m,lat,lon,footprint_m2,volume_m3,rainwater_l_yr,bench_count,guest_capacity,ada_grade_pct,buffer_clearance_m,watertight_ok,bom_summary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)\",[${sql_quote(s.id)},${sql_quote(s.name)},${sql_quote(s.structure_kind)},${sql_quote(ms)},${sql_quote(s.prompt)},${s.length_m},${s.width_m},${s.eave_m},${s.lat},${s.lon},${s.footprint_m2},${s.volume_m3},${s.rainwater_l_yr},${s.bench_count},${s.guest_capacity},${s.ada_grade_pct},${s.buffer_clearance_m},$wt,${sql_quote(s.bom_summary)}]]")
+    }
+    for fl in l.field_logs {
+        let ms = if fl.mode is .Agritourism { "agritourism" } else { "production" }
+        cmds.push("[\"INSERT OR REPLACE INTO field_logs (id,mode,created_at,note) VALUES (?,?,?,?)\",[${sql_quote(fl.id)},${sql_quote(ms)},${sql_quote(fl.created_at)},${sql_quote(fl.note)}]]")
+    }
+    for th in l.threads {
+        let ms = if th.mode is .Agritourism { "agritourism" } else { "production" }
+        let pn: u64 = if th.pinned { 1 } else { 0 }
+        cmds.push("[\"INSERT OR REPLACE INTO chat_threads (id,title,mode,pinned) VALUES (?,?,?,?)\",[${sql_quote(th.id)},${sql_quote(th.title)},${sql_quote(ms)},$pn]]")
+        for msg in th.messages {
+            cmds.push("[\"INSERT OR REPLACE INTO chat_messages (id,thread_id,role,body,meta,tool_trace) VALUES (?,?,?,?,?,?)\",[${sql_quote(msg.id)},${sql_quote(th.id)},${sql_quote(msg.role)},${sql_quote(msg.text)},${sql_quote(msg.meta)},${sql_quote(msg.tool_trace)}]]")
+        }
+    }
+    for mem in l.memories {
+        cmds.push("[\"INSERT OR REPLACE INTO agent_memory (id,category,content,created_at) VALUES (?,?,?,?)\",[${sql_quote(mem.id)},${sql_quote(mem.category)},${sql_quote(mem.content)},${sql_quote(mem.created_at)}]]")
+    }
+    let snap = std.json.encode(l)
+    cmds.push("[\"INSERT OR REPLACE INTO sync_snapshots (id,schema_version,updated_at,ledger_json) VALUES (?,?,?,?)\",[\"main\",${l.schema_version},${sql_quote(l.today)},${sql_quote(snap)}]]")
+
+    let out = "["
+    for i in 0..cmds.len() {
+        if i > 0 { out.push(",") }
+        out.push(cmds[i])
+    }
+    out.push("]")
+    out
+}

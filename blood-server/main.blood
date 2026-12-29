@@ -1,0 +1,552 @@
+namespace agri_server
+
+@derive(std.Json)
+pub struct BedReq { pub name: str, pub area_m2: f64 = 30.0, pub biosecurity: bool = false }
+
+@derive(std.Json)
+pub struct AddCropReq { pub bed_id: str, pub family: str = "Solanaceae", pub variety: str, pub start_date: str, pub end_date: str, pub is_intercrop: bool = false }
+
+@derive(std.Json)
+pub struct SprayReq { pub asset_id: str, pub product: str, pub rei_until: str, pub phi_until: str, pub lat: f64 = 38.5451, pub lon: f64 = -121.7414 }
+
+@derive(std.Json)
+pub struct HarvestReq { pub asset_id: str, pub harvest_date: str, pub crop_label: str = "Produce", pub qty_kg: f64 = 15.0 }
+
+@derive(std.Json)
+pub struct BenchReq { pub bench_name: str, pub capacity_cm2: f64 = 28800.0, pub add_cm2: f64, pub crop_label: str = "Plugs", pub week: str = "2026-W22" }
+
+@derive(std.Json)
+pub struct FiberReq { pub fiber_id: str = "fib-1", pub moisture_pct: f64 = 14.8 }
+
+@derive(std.Json)
+pub struct VetReq { pub asset_id: str, pub medicine: str, pub withdrawal_end_date: str }
+
+@derive(std.Json)
+pub struct VetCheckReq { pub asset_id: str, pub sale_date: str }
+
+@derive(std.Json)
+pub struct MergeReq { pub parent_ids: Vec<str>, pub new_tlc: str, pub domain: str = "livestock", pub taxon: str = "Gallus gallus", pub stage: str = "PACKED", pub unit: str = "eggs" }
+
+@derive(std.Json)
+pub struct FlushReq { pub lot_id: str, pub fresh_kg: f64 }
+
+@derive(std.Json)
+pub struct LotReq { pub lot_id: str }
+
+@derive(std.Json)
+pub struct ReserveReq { pub item_id: str, pub member: str = "Web Member", pub qty: u64 = 1 }
+
+@derive(std.Json)
+pub struct SwapReq { pub member: str, pub from_item: str, pub to_item: str, pub cutoff_date: str = "2026-06-05" }
+
+@derive(std.Json)
+pub struct TrailReq { pub name: str, pub length_m: f64 = 120.0, pub grade_pct: f64, pub lat: f64 = 38.5460, pub lon: f64 = -121.7382 }
+
+@derive(std.Json)
+pub struct PlanStructReq { pub prompt: str, pub mode: str, pub lat: f64, pub lon: f64, pub ada_grade_pct: f64 = 4.8 }
+
+@derive(std.Json)
+pub struct KmlImportReq { pub kml: str, pub mode: str = "production" }
+
+@derive(std.Json)
+pub struct FieldNoteReq { pub mode: str = "production", pub note: str }
+
+@derive(std.Json)
+pub struct AgentReq { pub prompt: str, pub mode: str = "production" }
+
+@derive(std.Json)
+pub struct AgentToolExecReq { pub name: str, pub args_json: str, pub mode: str = "production" }
+
+@derive(std.Json)
+pub struct ApiMsg { pub ok: bool, pub message: str }
+
+@derive(std.Json)
+pub struct AgentReply { pub reply: str }
+
+@derive(std.Json)
+pub struct HealthResp { pub status: str, pub engine: str, pub apple_detection: bool, pub schema_tables: u64 }
+
+// ---------- RELATIONAL BSQLITE PERSISTENCE (21 TABLES + WAL + FOREIGN KEYS) ----------
+
+priv fn init_relational_tables(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Stdio } {
+    let _ = db.exec_params("PRAGMA journal_mode=WAL", []) catch { e => { std.sys.Stdio.eprintln("wal pragma: ${bsqlite.error_text(e)}"); 0i64 } }
+    let _ = db.exec_params("PRAGMA foreign_keys=ON", []) catch { e => { std.sys.Stdio.eprintln("fk pragma: ${bsqlite.error_text(e)}"); 0i64 } }
+    for ddl in agri_core.schema_ddl_statements() {
+        let _ = db.exec_params(ddl, []) catch { e => { std.sys.Stdio.eprintln("ddl err: ${bsqlite.error_text(e)}"); 0i64 } }
+    }
+}
+
+priv fn save_to_sqlite(path: str, l: agri_core.FarmLedger) needs { std.sys.Fs, std.sys.Stdio } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        e => { std.sys.Stdio.eprintln("sqlite open failed: ${bsqlite.error_text(e)}"); return }
+    }
+    defer db.close()
+    init_relational_tables(mut db)
+
+    // Persist normalized tables + snapshot inside SQLite
+    let _ = db.exec_params("DELETE FROM lot_edges", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM crop_plans", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM beds", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM spray_lockouts", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM vet_treatments", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM lots", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM csa_items", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM trails", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM structures", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM field_logs", []) catch { _ => 0i64 }
+    let _ = db.exec_params("DELETE FROM agent_memory", []) catch { _ => 0i64 }
+
+    for b in l.beds {
+        let _ = db.exec_params("INSERT OR REPLACE INTO beds (id,name,area_m2,last_family,biosecurity_restricted) VALUES (?,?,?,?,?)", [
+            bsqlite.OwnedVal.text(b.id), bsqlite.OwnedVal.text(b.name), bsqlite.OwnedVal.text("${b.area_m2}"),
+            bsqlite.OwnedVal.text(b.last_family), bsqlite.OwnedVal.bool(b.biosecurity_restricted)
+        ]) catch { _ => 0i64 }
+    }
+    for c in l.crops {
+        let _ = db.exec_params("INSERT OR REPLACE INTO crop_plans (id,bed_id,bed_name,family,variety,start_date,end_date,is_intercrop,planned_yield_kg,rotation_warning) VALUES (?,?,?,?,?,?,?,?,?,?)", [
+            bsqlite.OwnedVal.text(c.id), bsqlite.OwnedVal.text(c.bed_id), bsqlite.OwnedVal.text(c.bed_name),
+            bsqlite.OwnedVal.text(c.family), bsqlite.OwnedVal.text(c.variety), bsqlite.OwnedVal.text(c.start_date),
+            bsqlite.OwnedVal.text(c.end_date), bsqlite.OwnedVal.bool(c.is_intercrop), bsqlite.OwnedVal.text("${c.planned_yield_kg}"), bsqlite.OwnedVal.text(c.rotation_warning)
+        ]) catch { _ => 0i64 }
+    }
+    for n in l.lots {
+        let _ = db.exec_params("INSERT OR REPLACE INTO lots (id,tlc,domain,taxon,stage,qty,unit,health,dry_substrate_kg,fresh_harvest_kg,flushes,clonal_gen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", [
+            bsqlite.OwnedVal.text(n.id), bsqlite.OwnedVal.text(n.tlc), bsqlite.OwnedVal.text(n.domain),
+            bsqlite.OwnedVal.text(n.taxon), bsqlite.OwnedVal.text(n.stage), bsqlite.OwnedVal.text("${n.qty}"),
+            bsqlite.OwnedVal.text(n.unit), bsqlite.OwnedVal.text(n.health), bsqlite.OwnedVal.text("${n.dry_substrate_kg}"),
+            bsqlite.OwnedVal.text("${n.fresh_harvest_kg}"), bsqlite.OwnedVal.text("${n.flushes}"), bsqlite.OwnedVal.text("${n.clonal_gen}")
+        ]) catch { _ => 0i64 }
+    }
+    for e in l.edges {
+        let _ = db.exec_params("INSERT OR REPLACE INTO lot_edges (id,parent_id,child_id,qty_used,unit,edge_type) VALUES (?,?,?,?,?,?)", [
+            bsqlite.OwnedVal.text(e.id), bsqlite.OwnedVal.text(e.parent_id), bsqlite.OwnedVal.text(e.child_id),
+            bsqlite.OwnedVal.text("${e.qty_used}"), bsqlite.OwnedVal.text(e.unit), bsqlite.OwnedVal.text(e.edge_type)
+        ]) catch { _ => 0i64 }
+    }
+    for m in l.memories {
+        let _ = db.exec_params("INSERT OR REPLACE INTO agent_memory (id,category,content,created_at) VALUES (?,?,?,?)", [
+            bsqlite.OwnedVal.text(m.id), bsqlite.OwnedVal.text(m.category), bsqlite.OwnedVal.text(m.content), bsqlite.OwnedVal.text(m.created_at)
+        ]) catch { _ => 0i64 }
+    }
+    let payload = std.json.encode(l)
+    let _ = db.exec_params("INSERT OR REPLACE INTO sync_snapshots (id,schema_version,updated_at,ledger_json) VALUES (?,?,?,?)", [
+        bsqlite.OwnedVal.text("main"), bsqlite.OwnedVal.text("${l.schema_version}"), bsqlite.OwnedVal.text(l.today), bsqlite.OwnedVal.text(payload)
+    ]) catch { _ => 0i64 }
+}
+
+priv fn load_from_sqlite(path: str) -> agri_core.FarmLedger needs { std.sys.Fs, std.sys.Stdio } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        e => { std.sys.Stdio.eprintln("sqlite open (${bsqlite.error_text(e)}); seeding"); return agri_core.seed_ledger() }
+    }
+    defer db.close()
+    init_relational_tables(mut db)
+    let rs = db.query("SELECT ledger_json FROM sync_snapshots WHERE id = 'main'") catch {
+        _ => return agri_core.seed_ledger()
+    }
+    if rs.is_empty() { return agri_core.seed_ledger() }
+    if rs.cell(0, 0) is .Some(v) {
+        if v.as_str() is .Some(txt) {
+            return std.json.decode<agri_core.FarmLedger>(txt) catch { _ => agri_core.seed_ledger() }
+        }
+    }
+    agri_core.seed_ledger()
+}
+
+priv fn init_mem_cell() -> std.sync.Shared<std.sync.Mutex<agri_core.FarmLedger>> {
+    std.sync.Shared.new_mutex<agri_core.FarmLedger>(agri_core.seed_ledger())
+}
+
+priv fn init_sqlite_cell(db_path: str) -> std.sync.Shared<std.sync.Mutex<agri_core.FarmLedger>> needs { std.sys.Fs, std.sys.Stdio } {
+    std.sync.Shared.new_mutex<agri_core.FarmLedger>(load_from_sqlite(db_path))
+}
+
+service Store {
+    fn snapshot() -> agri_core.FarmLedger
+    fn mutate(f: |mut agri_core.FarmLedger| -> Result<str, str>) -> Result<str, str> from {}
+}
+
+layer Store.Memory: Store {
+    let cell: std.sync.Shared<std.sync.Mutex<agri_core.FarmLedger>> = init_mem_cell()
+
+    fn snapshot() -> agri_core.FarmLedger {
+        std.sync.Shared.with_mutex(cell, { s => s.clone() })
+    }
+
+    fn mutate(f: |mut agri_core.FarmLedger| -> Result<str, str>) -> Result<str, str> {
+        std.sync.Shared.with_mutex(cell, { mut s => f(mut s) })
+    }
+}
+
+layer Store.Sqlite(db_path: str): Store needs { std.sys.Fs, std.sys.Stdio } {
+    let cell: std.sync.Shared<std.sync.Mutex<agri_core.FarmLedger>> = init_sqlite_cell(db_path)
+
+    fn snapshot() -> agri_core.FarmLedger {
+        std.sync.Shared.with_mutex(cell, { s => s.clone() })
+    }
+
+    fn mutate(f: |mut agri_core.FarmLedger| -> Result<str, str>) -> Result<str, str> {
+        let res = std.sync.Shared.with_mutex(cell, { mut s => f(mut s) })
+        if res.is_ok() {
+            let snap = std.sync.Shared.with_mutex(cell, { s => s.clone() })
+            save_to_sqlite(db_path, snap)
+        }
+        res
+    }
+}
+
+pub fn render_home_html(ua: str, ch: str) -> str {
+    if is_apple_ua(ua, ch) { apple_user_page() } else { web_dashboard_page() }
+}
+
+priv fn parse_mode(s: str) -> agri_core.FocusMode {
+    if s == "agritourism" { .Agritourism } else { .Production }
+}
+
+layer App.Agri: http.App needs { Store } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/health", 1)?
+        b.add(.Get, "/api/state", 2)?
+        b.add(.Post, "/api/beds", 3)?
+        b.add(.Post, "/api/crops", 4)?
+        b.add(.Post, "/api/sprays", 5)?
+        b.add(.Post, "/api/harvest", 6)?
+        b.add(.Post, "/api/benches", 7)?
+        b.add(.Post, "/api/fiber/advance", 8)?
+        b.add(.Post, "/api/vet", 9)?
+        b.add(.Post, "/api/vet/check", 10)?
+        b.add(.Post, "/api/dag/flush", 11)?
+        b.add(.Post, "/api/dag/contaminate", 12)?
+        b.add(.Post, "/api/dag/merge", 13)?
+        b.add(.Post, "/api/csa/reserve", 14)?
+        b.add(.Post, "/api/csa/sweep", 15)?
+        b.add(.Post, "/api/csa/swap", 16)?
+        b.add(.Post, "/api/trails", 17)?
+        b.add(.Post, "/api/structures/plan", 18)?
+        b.add(.Get, "/api/structures/glb", 19)?
+        b.add(.Get, "/api/structures/step", 20)?
+        b.add(.Get, "/api/zpl", 21)?
+        b.add(.Get, "/api/kml", 22)?
+        b.add(.Post, "/api/kml/import", 23)?
+        b.add(.Get, "/api/geojson", 24)?
+        b.add(.Get, "/api/packlist", 25)?
+        b.add(.Get, "/api/packlist/html", 26)?
+        b.add(.Post, "/api/notes", 27)?
+        b.add(.Post, "/api/agent", 28)?
+        b.add(.Post, "/api/agent/tool", 29)?
+        b.add(.Get, "/api/sync/export", 30)?
+        b.add(.Post, "/api/sync/import", 31)?
+        b.add(.Post, "/api/reset/blank", 32)?
+        b.add(.Post, "/api/reset/demo", 33)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => {
+                let ua = req.header("user-agent") ?? ""
+                let ch = req.header("sec-ch-ua-platform") ?? ""
+                http.Response.text(200, render_home_html(ua, ch)).with_content_type("text/html; charset=utf-8")
+            }
+            1 => http.Response.json(200, HealthResp { status: "ok", engine: "blood-0.0.26", apple_detection: true, schema_tables: agri_core.schema_ddl_statements().len() })
+            2 => http.Response.json(200, Store.snapshot())
+            3 => {
+                let body = req.json<BedReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid bed payload") }
+                match (Store.mutate { mut st => agri_core.add_bed(mut st, body.name, body.area_m2, body.biosecurity) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "BED_ERR", e)
+                }
+            }
+            4 => {
+                let body = req.json<AddCropReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid crop payload") }
+                match (Store.mutate { mut st => agri_core.add_crop_plan_checked(mut st, body.bed_id, body.family, body.variety, body.start_date, body.end_date, body.is_intercrop, 65.0) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "BED_OVERLAP", e)
+                }
+            }
+            5 => {
+                let body = req.json<SprayReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid spray payload") }
+                match (Store.mutate { mut st => agri_core.log_spray_lockout(mut st, body.asset_id, body.product, body.rei_until, body.phi_until, body.lat, body.lon, "Web spray") }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "SPRAY_ERR", e)
+                }
+            }
+            6 => {
+                let body = req.json<HarvestReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid harvest payload") }
+                match (Store.mutate { mut st => agri_core.log_harvest_checked(mut st, body.asset_id, body.harvest_date, body.crop_label, body.qty_kg) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "PHI_LOCKOUT", e)
+                }
+            }
+            7 => {
+                let body = req.json<BenchReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid bench payload") }
+                match (Store.mutate { mut st => agri_core.add_bench_alloc_checked(mut st, body.bench_name, body.capacity_cm2, body.add_cm2, body.crop_label, body.week) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "BENCH_OVERFLOW", e)
+                }
+            }
+            8 => {
+                let body = req.json<FiberReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid fiber payload") }
+                match (Store.mutate { mut st => agri_core.advance_fiber_lot_checked(mut st, body.fiber_id, body.moisture_pct) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(422, "FIBER_GATE", e)
+                }
+            }
+            9 => {
+                let body = req.json<VetReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid vet payload") }
+                match (Store.mutate { mut st => agri_core.record_vet_treatment(mut st, body.asset_id, body.medicine, "WEB-BATCH", 14, body.withdrawal_end_date) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "VET_ERR", e)
+                }
+            }
+            10 => {
+                let body = req.json<VetCheckReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid check payload") }
+                let err = agri_core.check_vet_withdrawal(Store.snapshot().vets, body.asset_id, body.sale_date)
+                if err.len() > 0 { http.Response.error_json(409, "WITHDRAWAL_LOCK", err) }
+                else { http.Response.json(200, ApiMsg { ok: true, message: "Cleared for sale" }) }
+            }
+            11 => {
+                let body = req.json<FlushReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid flush payload") }
+                let res = Store.mutate { mut st =>
+                    for i in 0..st.lots.len() {
+                        if st.lots[i].id == body.lot_id {
+                            st.lots[i].fresh_harvest_kg += body.fresh_kg
+                            st.lots[i].flushes += 1
+                            return .Ok("Logged flush +${body.fresh_kg}kg on ${body.lot_id}")
+                        }
+                    }
+                    .Err("Lot not found")
+                }
+                match res {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(404, "NOT_FOUND", e)
+                }
+            }
+            12 => {
+                let body = req.json<LotReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid lot payload") }
+                let res = Store.mutate { mut st =>
+                    let r = agri_core.flag_contamination(mut st, body.lot_id)
+                    if r.starts_with("ERR:") { .Err(move r) } else { .Ok(move r) }
+                }
+                match res {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(404, "NOT_FOUND", e)
+                }
+            }
+            13 => {
+                let body = req.json<MergeReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid merge payload") }
+                match (Store.mutate { mut st => agri_core.merge_lots_checked(mut st, body.parent_ids, body.new_tlc, body.domain, body.taxon, body.stage, body.unit) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "MERGE_BLOCKED", e)
+                }
+            }
+            14 => {
+                let body = req.json<ReserveReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid reserve payload") }
+                match (Store.mutate { mut st => agri_core.reserve_csa_with_hold(mut st, body.item_id, body.member, body.qty) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "INSUFFICIENT_STOCK", e)
+                }
+            }
+            15 => {
+                let res = Store.mutate { mut st =>
+                    let rec = agri_core.sweep_expired_holds(mut st, st.now_epoch_min + 20)
+                    .Ok("Reclaimed $rec expired hold unit(s)")
+                }
+                match res {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(500, "ERR", e)
+                }
+            }
+            16 => {
+                let body = req.json<SwapReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid swap payload") }
+                match (Store.mutate { mut st => agri_core.apply_member_swap_checked(mut st, body.member, body.from_item, body.to_item, body.cutoff_date) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(409, "CUTOFF_PASSED", e)
+                }
+            }
+            17 => {
+                let body = req.json<TrailReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid trail payload") }
+                match (Store.mutate { mut st => agri_core.add_trail_segment_checked(mut st, body.name, body.length_m, body.grade_pct, body.lat, body.lon) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(422, "ADA_BLOCKED", e)
+                }
+            }
+            18 => {
+                let body = req.json<PlanStructReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid structure payload") }
+                let res = Store.mutate { mut st =>
+                    match agri_core.plan_structure_checked(st, body.prompt, parse_mode(body.mode), body.lat, body.lon, body.ada_grade_pct) {
+                        .Err(e) => .Err(move e)
+                        .Ok(item) => {
+                            let nm = item.name.clone()
+                            let fp = item.footprint_m2
+                            st.structures.push(move item)
+                            .Ok("Committed $nm (${fp}m2) to Blood relational SQLite")
+                        }
+                    }
+                }
+                match res {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(422, "PLACEMENT_BLOCKED", e)
+                }
+            }
+            19 => {
+                let st = Store.snapshot()
+                if st.structures.is_empty() { return http.Response.status(404) }
+                let glb = agri_core.generate_structure_glb(st.structures[st.structures.len() - 1])
+                http.Response.bytes(200, move glb).with_content_type("model/gltf-binary")
+            }
+            20 => {
+                let st = Store.snapshot()
+                if st.structures.is_empty() { return http.Response.status(404) }
+                http.Response.text(200, agri_core.generate_structure_step(st.structures[st.structures.len() - 1])).with_content_type("application/step")
+            }
+            21 => {
+                let st = Store.snapshot()
+                if st.lots.is_empty() { return http.Response.status(404) }
+                let lot = st.lots[st.lots.len() - 1]
+                http.Response.text(200, agri_core.generate_wols_zpl(lot, agri_core.trace_upstream_ids(st.edges, lot.id)))
+            }
+            22 => {
+                let q = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+                let mode: agri_core.FocusMode = if q.contains("agritourism") { .Agritourism } else { .Production }
+                http.Response.text(200, agri_core.export_kml_mode(Store.snapshot(), mode)).with_content_type("application/vnd.google-earth.kml+xml")
+            }
+            23 => {
+                let body = req.json<KmlImportReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid KML payload") }
+                match (Store.mutate { mut st => agri_core.import_kml_placemarks(mut st, body.kml, parse_mode(body.mode)) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "KML_ERR", e)
+                }
+            }
+            24 => {
+                let q = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+                let mode: agri_core.FocusMode = if q.contains("agritourism") { .Agritourism } else { .Production }
+                http.Response.text(200, agri_core.export_geojson_mode(Store.snapshot(), mode)).with_content_type("application/geo+json")
+            }
+            25 => http.Response.text(200, agri_core.export_pack_list_csv(Store.snapshot().pack_rows)).with_content_type("text/csv")
+            26 => {
+                let st = Store.snapshot()
+                http.Response.text(200, agri_core.export_pack_list_html(st.pack_rows, st.today)).with_content_type("text/html; charset=utf-8")
+            }
+            27 => {
+                let body = req.json<FieldNoteReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid note payload") }
+                let _ = Store.mutate { mut st =>
+                    st.field_logs.push(agri_core.FieldLog { id: "fl-${st.field_logs.len() + 1}", mode: parse_mode(body.mode), created_at: st.today.clone(), note: body.note.clone() })
+                    .Ok("Saved")
+                }
+                http.Response.json(201, ApiMsg { ok: true, message: "Saved field note to SQLite" })
+            }
+            28 => {
+                let body = req.json<AgentReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid agent payload") }
+                let mode = parse_mode(body.mode)
+                let res = Store.mutate { mut st =>
+                    if agri_core.run_offline_slash_command(mut st, mode, body.prompt) is .Some(ans) {
+                        return .Ok(move ans)
+                    }
+                    let hits = agri_core.memory_search(st.memories, body.prompt, 3)
+                    let out = "AgriOS Blood Agent (${body.mode}): ${st.beds.len()} beds, ${st.crops.len()} crops, ${st.vets.len()} vet locks, ${st.lots.len()} DAG lots, ${st.structures.len()} structures."
+                    if !hits.is_empty() {
+                        out.push("\nRecalled Farm Memory (BM25+Trigram RRF):\n")
+                        for h in hits { out.push("- [${h.category}] ${h.content}\n") }
+                    }
+                    .Ok(move out)
+                }
+                let reply = match res { .Ok(o) => o, .Err(e) => e }
+                http.Response.json(200, AgentReply { reply })
+            }
+            29 => {
+                let body = req.json<AgentToolExecReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid tool payload") }
+                let tc = agri_core.PendingToolCall { id: "web-tc", name: body.name.clone(), args_json: body.args_json.clone(), is_mutating: agri_core.is_mutating_tool(body.name) }
+                match (Store.mutate { mut st => agri_core.execute_agent_tool(mut st, parse_mode(body.mode), tc) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(422, "TOOL_ERR", e)
+                }
+            }
+            30 => http.Response.json(200, Store.snapshot())
+            31 => {
+                let incoming = req.json<agri_core.FarmLedger>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid FarmLedger snapshot") }
+                let _ = Store.mutate { mut st =>
+                    st = incoming.clone()
+                    .Ok("Synced")
+                }
+                http.Response.json(200, ApiMsg { ok: true, message: "Imported Android LAN snapshot into Blood SQLite" })
+            }
+            32 => {
+                let _ = Store.mutate { mut st => st = agri_core.blank_ledger(); .Ok("ok") }
+                http.Response.json(200, ApiMsg { ok: true, message: "Started Blank Farm" })
+            }
+            33 => {
+                let _ = Store.mutate { mut st => st = agri_core.seed_ledger(); .Ok("ok") }
+                http.Response.json(200, ApiMsg { ok: true, message: "Restored Demo Farm" })
+            }
+            _ => http.Response.status(404)
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let db_path = std.sys.Env.var("AGRI_DB_PATH") ?? "/data/agri_os.sqlite"
+        let port_str = std.sys.Env.var("PORT") ?? "8080"
+        let port = (std.num.parse_u64(port_str) catch { _ => 8080u64 }).to_u16()
+        provide { Store.Sqlite(db_path), App.Agri } {
+            std.sys.Stdio.eprintln("AgriOS Blood Server listening on http://0.0.0.0:$port (21-table SQLite: $db_path)")
+            let listener = http.listen_on(http.ANY_ADDR, port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        }
+    }
+}
+
+priv fn resp_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(b) => std.text.from_utf8_slice(b.view_of()) catch { _ => "<binary>" }
+        _ => ""
+    }
+}
+
+test "apple detection flags macOS, iPhone, iPad and spares Windows/Linux" {
+    assert is_apple_ua("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", "")
+    assert is_apple_ua("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", "")
+    assert is_apple_ua("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)", "")
+    assert is_apple_ua("Mozilla/5.0", "\"macOS\"")
+    assert !is_apple_ua("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "\"Windows\"")
+    assert !is_apple_ua("Mozilla/5.0 (X11; Linux x86_64)", "\"Linux\"")
+    assert render_home_html("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "").contains("filthy fucking apple user")
+    assert render_home_html("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "\"Windows\"").contains("Offline-First Agricultural OS")
+}
+
+test "web UI includes 3D GLB canvas, BYOK HITL tool runtime, LAN sync, and Apple fallback" {
+    let html = web_dashboard_page()
+    assert html.contains("filthy fucking apple user")
+    assert html.contains("/api/structures/glb")
+    assert html.contains("/api/agent/tool")
+    assert html.contains("/api/sync/export")
+}
+
+test "loopback HTTP server verifies Apple detection, relational API, GLB binary, and sync" {
+    provide { Store.Memory, App.Agri } {
+        let mac = http.call(.Get, "/", "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")
+        assert mac.status == 200
+        assert resp_text(mac).contains("filthy fucking apple user")
+
+        let lin = http.call(.Get, "/", "User-Agent: Mozilla/5.0 (X11; Linux x86_64)")
+        assert lin.status == 200
+        assert resp_text(lin).contains("Offline-First Agricultural OS")
+
+        let glb = http.call(.Get, "/api/structures/glb")
+        assert glb.status == 200
+
+        let rei = http.call(.Post, "/api/structures/plan", "Content-Type: application/json", "{\"prompt\":\"Pavilion\",\"mode\":\"agritourism\",\"lat\":38.5451,\"lon\":-121.7414,\"ada_grade_pct\":4.8}")
+        assert rei.status == 422
+
+        let trail_bad = http.call(.Post, "/api/trails", "Content-Type: application/json", "{\"name\":\"Steep\",\"length_m\":100,\"grade_pct\":10.5}")
+        assert trail_bad.status == 422
+
+        let sync = http.call(.Get, "/api/sync/export")
+        assert sync.status == 200
+    }
+}

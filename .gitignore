@@ -28,6 +28,13 @@ frontend/android/.gradle/
 frontend/android/local.properties
 frontend/android/app/build/
 
+# Blood / Blood Native build artifacts & vendored clone
+vendor/
+blood-agri/build/
+blood-agri/dist/
+blood-agri/.blood/
+blood-server/.blood/
+
 # OS / IDE
 .DS_Store
 Thumbs.db

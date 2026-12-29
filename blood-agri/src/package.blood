@@ -1,0 +1,7 @@
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "agri_core", source: .Path { path: "../../blood-core" } }
+        Dep { name: "native", source: .Path { path: "../.blood-native/native" } }
+    ]
+}

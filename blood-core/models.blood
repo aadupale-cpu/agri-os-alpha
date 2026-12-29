@@ -1,0 +1,422 @@
+namespace agri_core
+
+@derive(Copy, Eq, std.Json)
+pub enum FocusMode { Production, Agritourism }
+
+@derive(Copy, Eq, std.Json)
+pub enum NetworkPolicy { OfflinePrivate, CloudBurst }
+
+@derive(Copy, Eq, std.Json)
+pub enum LlmProvider {
+    OnDeviceLlama
+    LocalLlama
+    Ollama
+    Groq
+    Gemini
+    OpenRouter
+    NvidiaNim
+    Anthropic
+    OpenAI
+}
+
+@derive(Eq, std.Json)
+pub struct Bed {
+    pub id: str
+    pub name: str
+    pub area_m2: f64
+    pub last_family: str = ""
+    pub biosecurity_restricted: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct CropPlan {
+    pub id: str
+    pub bed_id: str
+    pub bed_name: str
+    pub family: str
+    pub variety: str
+    pub start_date: str
+    pub end_date: str
+    pub is_intercrop: bool = false
+    pub planned_yield_kg: f64 = 0.0
+    pub rotation_warning: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct SprayLockout {
+    pub id: str
+    pub asset_id: str
+    pub asset_name: str
+    pub product: str = "Organic Spinosad"
+    pub occurred_at: str
+    pub rei_until: str
+    pub phi_until: str
+    pub lat: f64 = 38.5451
+    pub lon: f64 = -121.7414
+    pub notes: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct BenchAlloc {
+    pub id: str
+    pub bench_name: str
+    pub capacity_cm2: f64
+    pub used_cm2: f64
+    pub crop_label: str = "Mixed Plugs"
+    pub week: str
+}
+
+@derive(Eq, std.Json)
+pub struct CutFlowerLog {
+    pub id: str
+    pub variety: str
+    pub planned_stems: u64
+    pub harvested_stems: u64
+    pub date: str
+}
+
+@derive(Eq, std.Json)
+pub struct FiberLot {
+    pub id: str
+    pub tlc: str
+    pub stage_idx: u64 = 0
+    pub input_kg: f64 = 100.0
+    pub moisture_pct: f64 = 13.4
+    pub bast_kg: f64 = 28.0
+    pub tow_kg: f64 = 12.0
+    pub hurd_kg: f64 = 56.0
+    pub dust_kg: f64 = 3.5
+    pub warning: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct AnimalRecord {
+    pub id: str
+    pub name: str
+    pub species: str
+    pub paddock: str
+    pub weight1_kg: f64
+    pub weight2_kg: f64
+    pub days_between: f64
+    pub group_id: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct PaddockMove {
+    pub id: str
+    pub animal_id: str
+    pub from_paddock: str
+    pub to_paddock: str
+    pub moved_at: str
+}
+
+@derive(Eq, std.Json)
+pub struct VetTreatment {
+    pub id: str
+    pub asset_id: str
+    pub asset_name: str
+    pub medicine: str
+    pub batch_id: str = "BATCH-2026-A"
+    pub treated_at: str
+    pub withdrawal_days: u64
+    pub withdrawal_end_date: str
+}
+
+@derive(Eq, std.Json)
+pub struct LotNode {
+    pub id: str
+    pub tlc: str
+    pub domain: str
+    pub taxon: str
+    pub stage: str
+    pub qty: f64
+    pub unit: str
+    pub health: str = "clean"
+    pub dry_substrate_kg: f64 = 1.0
+    pub fresh_harvest_kg: f64 = 0.0
+    pub flushes: u64 = 0
+    pub clonal_gen: u64 = 1
+}
+
+@derive(Eq, std.Json)
+pub struct LotEdge {
+    pub id: str
+    pub parent_id: str
+    pub child_id: str
+    pub qty_used: f64
+    pub unit: str
+    pub edge_type: str
+}
+
+@derive(Eq, std.Json)
+pub struct CsaItem {
+    pub id: str
+    pub title: str
+    pub item_type: str
+    pub mode: FocusMode = .Production
+    pub qty_total: u64
+    pub qty_available: u64
+    pub price_cents: u64
+    pub cutoff_date: str = "2026-06-05"
+}
+
+@derive(Eq, std.Json)
+pub struct CsaHold {
+    pub id: str
+    pub item_id: str
+    pub member: str
+    pub qty: u64
+    pub created_epoch_min: u64
+    pub expires_epoch_min: u64
+    pub confirmed: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct CsaSwap {
+    pub id: str
+    pub member: str
+    pub from_item: str
+    pub to_item: str
+    pub requested_date: str
+}
+
+@derive(Eq, std.Json)
+pub struct PackRow {
+    pub member: str
+    pub depot: str
+    pub base_share: str
+    pub addons: str
+    pub swaps: str
+}
+
+@derive(Eq, std.Json)
+pub struct TrailSegment {
+    pub id: str
+    pub name: str
+    pub length_m: f64
+    pub grade_pct: f64
+    pub ada_compliant: bool
+    pub lat: f64
+    pub lon: f64
+}
+
+@derive(Eq, std.Json)
+pub struct StructureItem {
+    pub id: str
+    pub name: str
+    pub structure_kind: str = "greenhouse"
+    pub mode: FocusMode = .Production
+    pub prompt: str
+    pub length_m: f64
+    pub width_m: f64
+    pub eave_m: f64
+    pub lat: f64
+    pub lon: f64
+    pub footprint_m2: f64
+    pub volume_m3: f64
+    pub rainwater_l_yr: f64
+    pub bench_count: u64 = 0
+    pub guest_capacity: u64 = 0
+    pub ada_grade_pct: f64 = 4.5
+    pub buffer_clearance_m: f64 = 120.0
+    pub watertight_ok: bool = true
+    pub bom_summary: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct FieldLog {
+    pub id: str
+    pub mode: FocusMode = .Production
+    pub created_at: str
+    pub note: str
+}
+
+@derive(Eq, std.Json)
+pub struct ChatMessage {
+    pub id: str
+    pub thread_id: str = "t-main"
+    pub role: str
+    pub text: str
+    pub meta: str = ""
+    pub tool_trace: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct ChatThread {
+    pub id: str
+    pub title: str
+    pub mode: FocusMode = .Production
+    pub pinned: bool = false
+    pub messages: Vec<ChatMessage> = []
+}
+
+@derive(Eq, std.Json)
+pub struct MemoryNote {
+    pub id: str
+    pub category: str = "farm_fact"
+    pub content: str
+    pub created_at: str = "2026-06-01"
+}
+
+@derive(Eq, std.Json)
+pub struct FarmLedger {
+    pub schema_version: u64 = 2
+    pub today: str = "2026-06-01"
+    pub now_epoch_min: u64 = 29671200
+    pub parcel_lat: f64 = 38.5450
+    pub parcel_lon: f64 = -121.7400
+    pub annual_rainfall_mm: f64 = 950.0
+    pub beds: Vec<Bed> = []
+    pub crops: Vec<CropPlan> = []
+    pub lockouts: Vec<SprayLockout> = []
+    pub benches: Vec<BenchAlloc> = []
+    pub cut_flowers: Vec<CutFlowerLog> = []
+    pub fibers: Vec<FiberLot> = []
+    pub animals: Vec<AnimalRecord> = []
+    pub paddock_moves: Vec<PaddockMove> = []
+    pub vets: Vec<VetTreatment> = []
+    pub lots: Vec<LotNode> = []
+    pub edges: Vec<LotEdge> = []
+    pub csa: Vec<CsaItem> = []
+    pub holds: Vec<CsaHold> = []
+    pub swaps: Vec<CsaSwap> = []
+    pub pack_rows: Vec<PackRow> = []
+    pub trails: Vec<TrailSegment> = []
+    pub structures: Vec<StructureItem> = []
+    pub field_logs: Vec<FieldLog> = []
+    pub threads: Vec<ChatThread> = []
+    pub memories: Vec<MemoryNote> = []
+}
+
+pub fn blank_ledger() -> FarmLedger {
+    let default_thread = ChatThread {
+        id: "t-main",
+        title: "Farm Operations",
+        mode: .Production,
+        pinned: true,
+        messages: [
+            ChatMessage {
+                id: "m-0",
+                thread_id: "t-main",
+                role: "assistant",
+                text: "Blank farm initialized in relational SQLite. Add beds, livestock, mushroom lots, structures, or use /status and /skills.",
+                meta: "offline-engine"
+            }
+        ]
+    }
+    FarmLedger {
+        beds: [Bed { id: "bed-1", name: "Bed A1", area_m2: 30.0, last_family: "", biosecurity_restricted: false }],
+        threads: [default_thread]
+    }
+}
+
+pub fn seed_ledger() -> FarmLedger {
+    let beds: Vec<Bed> = [
+        Bed { id: "bed-1", name: "Bed A1", area_m2: 30.0, last_family: "Solanaceae", biosecurity_restricted: false }
+        Bed { id: "bed-2", name: "Bed A2", area_m2: 30.0, last_family: "Brassicaceae", biosecurity_restricted: false }
+        Bed { id: "bed-3", name: "Bed A3", area_m2: 24.0, last_family: "Asteraceae", biosecurity_restricted: false }
+        Bed { id: "lab-1", name: "Sterile Myco Lab", area_m2: 18.0, last_family: "", biosecurity_restricted: true }
+    ]
+    let crops: Vec<CropPlan> = [
+        CropPlan { id: "cp-1", bed_id: "bed-1", bed_name: "Bed A1", family: "Solanaceae", variety: "Sungold Tomato", start_date: "2026-04-20", end_date: "2026-08-25", is_intercrop: false, planned_yield_kg: 180.0 }
+        CropPlan { id: "cp-2", bed_id: "bed-1", bed_name: "Bed A1", family: "Lamiaceae", variety: "Genovese Basil", start_date: "2026-05-01", end_date: "2026-08-10", is_intercrop: true, planned_yield_kg: 35.0 }
+        CropPlan { id: "cp-3", bed_id: "bed-2", bed_name: "Bed A2", family: "Brassicaceae", variety: "Lacinato Kale", start_date: "2026-05-01", end_date: "2026-07-20", is_intercrop: false, planned_yield_kg: 110.0 }
+        CropPlan { id: "cp-4", bed_id: "bed-3", bed_name: "Bed A3", family: "Asteraceae", variety: "Cafe Dahlia", start_date: "2026-05-10", end_date: "2026-09-15", is_intercrop: false, planned_yield_kg: 45.0 }
+    ]
+    let lockouts: Vec<SprayLockout> = [
+        SprayLockout { id: "spray-1", asset_id: "bed-2", asset_name: "Bed A2 (Brassicas)", product: "Organic Spinosad", occurred_at: "2026-06-01", rei_until: "2026-06-03", phi_until: "2026-06-08", lat: 38.5451, lon: -121.7414, notes: "Organic Spinosad foliar spray" }
+    ]
+    let benches: Vec<BenchAlloc> = [
+        BenchAlloc { id: "b-1", bench_name: "Prop Bench 1", capacity_cm2: 28800.0, used_cm2: 25800.0, crop_label: "Tomato 72-cell", week: "2026-W22" }
+        BenchAlloc { id: "b-2", bench_name: "Hardening Bench 2", capacity_cm2: 28800.0, used_cm2: 22400.0, crop_label: "Brassica 50-cell", week: "2026-W22" }
+    ]
+    let cut_flowers: Vec<CutFlowerLog> = [
+        CutFlowerLog { id: "cf-1", variety: "Cafe Dahlia", planned_stems: 240, harvested_stems: 218, date: "2026-06-01" }
+    ]
+    let fibers: Vec<FiberLot> = [
+        FiberLot { id: "fib-1", tlc: "FIB-HEMP-2026-01", stage_idx: 2, input_kg: 120.0, moisture_pct: 13.4, bast_kg: 33.6, tow_kg: 14.4, hurd_kg: 67.2, dust_kg: 4.2 }
+    ]
+    let animals: Vec<AnimalRecord> = [
+        AnimalRecord { id: "steer-104", name: "Steer #104", species: "Beef Cattle", paddock: "North Pasture B", weight1_kg: 250.0, weight2_kg: 295.0, days_between: 30.0, group_id: "herd-east" }
+        AnimalRecord { id: "coop-a", name: "Layer Coop A", species: "Pasture Poultry", paddock: "Orchard Strip 1", weight1_kg: 1.8, weight2_kg: 2.0, days_between: 30.0, group_id: "layers" }
+        AnimalRecord { id: "coop-b", name: "Layer Coop B", species: "Pasture Poultry", paddock: "Orchard Strip 2", weight1_kg: 1.8, weight2_kg: 2.0, days_between: 30.0, group_id: "layers" }
+    ]
+    let paddock_moves: Vec<PaddockMove> = [
+        PaddockMove { id: "pm-1", animal_id: "steer-104", from_paddock: "North Pasture A", to_paddock: "North Pasture B", moved_at: "2026-05-28" }
+    ]
+    let vets: Vec<VetTreatment> = [
+        VetTreatment { id: "vet-1", asset_id: "steer-104", asset_name: "Steer #104", medicine: "Flunixin Meglumine", batch_id: "VET-FM-88", treated_at: "2026-05-25", withdrawal_days: 14, withdrawal_end_date: "2026-06-08" }
+    ]
+    let lots: Vec<LotNode> = [
+        LotNode { id: "lc-1", tlc: "WOLS-LC-LM01", domain: "mushroom", taxon: "Hericium erinaceus", stage: "LIQUID_CULTURE", qty: 500.0, unit: "mL", health: "clean", dry_substrate_kg: 0.5, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 1 }
+        LotNode { id: "jar-1", tlc: "WOLS-JAR-LM01", domain: "mushroom", taxon: "Hericium erinaceus", stage: "GRAIN_SPAWN", qty: 1.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 1 }
+        LotNode { id: "jar-2", tlc: "WOLS-JAR-LM02", domain: "mushroom", taxon: "Hericium erinaceus", stage: "GRAIN_SPAWN", qty: 1.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 1 }
+        LotNode { id: "blk-1", tlc: "WOLS-BLK-LM11", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.96, flushes: 2, clonal_gen: 2 }
+        LotNode { id: "blk-2", tlc: "WOLS-BLK-LM12", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.58, flushes: 1, clonal_gen: 2 }
+        LotNode { id: "blk-3", tlc: "WOLS-BLK-LM21", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.62, flushes: 1, clonal_gen: 2 }
+        LotNode { id: "egg-a", tlc: "FSMA-EGG-COOPA-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 120.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 }
+        LotNode { id: "egg-b", tlc: "FSMA-EGG-COOPB-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 96.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 }
+    ]
+    let edges: Vec<LotEdge> = [
+        LotEdge { id: "e-1", parent_id: "lc-1", child_id: "jar-1", qty_used: 12.0, unit: "mL", edge_type: "inoculate" }
+        LotEdge { id: "e-2", parent_id: "lc-1", child_id: "jar-2", qty_used: 12.0, unit: "mL", edge_type: "inoculate" }
+        LotEdge { id: "e-3", parent_id: "jar-1", child_id: "blk-1", qty_used: 0.35, unit: "kg", edge_type: "expand" }
+        LotEdge { id: "e-4", parent_id: "jar-1", child_id: "blk-2", qty_used: 0.35, unit: "kg", edge_type: "expand" }
+        LotEdge { id: "e-5", parent_id: "jar-2", child_id: "blk-3", qty_used: 0.35, unit: "kg", edge_type: "expand" }
+    ]
+    let csa: Vec<CsaItem> = [
+        CsaItem { id: "csa-veg", title: "Full Veggie Share", item_type: "csa_share", mode: .Production, qty_total: 25, qty_available: 18, price_cents: 4200, cutoff_date: "2026-06-05" }
+        CsaItem { id: "addon-egg", title: "Pasture Eggs (Dz)", item_type: "addon", mode: .Production, qty_total: 10, qty_available: 6, price_cents: 850, cutoff_date: "2026-06-05" }
+        CsaItem { id: "tour-sat", title: "Sat Orchard Tour", item_type: "tour_slot", mode: .Agritourism, qty_total: 24, qty_available: 16, price_cents: 2500, cutoff_date: "2026-06-06" }
+        CsaItem { id: "upick-sun", title: "Sun Flower U-Pick", item_type: "upick_slot", mode: .Agritourism, qty_total: 20, qty_available: 12, price_cents: 1800, cutoff_date: "2026-06-07" }
+    ]
+    let pack_rows: Vec<PackRow> = [
+        PackRow { member: "Elena Morales", depot: "Farm Stand", base_share: "Full Veggie Share x1", addons: "Pasture Eggs x1", swaps: "Radish -> Lions Mane" }
+        PackRow { member: "Marcus Chen", depot: "Visitor Parking", base_share: "-", addons: "Sat Orchard Tour x4", swaps: "-" }
+    ]
+    let trails: Vec<TrailSegment> = [
+        TrailSegment { id: "tr-1", name: "East Pond ADA Boardwalk", length_m: 140.0, grade_pct: 4.5, ada_compliant: true, lat: 38.5459, lon: -121.7383 }
+    ]
+    let structures: Vec<StructureItem> = [
+        StructureItem {
+            id: "st-1", name: "Gothic Greenhouse", structure_kind: "greenhouse", mode: .Production,
+            prompt: "12m x 6m gothic-arch greenhouse with 3m eaves, 4 nursery benches",
+            length_m: 12.0, width_m: 6.0, eave_m: 3.0, lat: 38.5446, lon: -121.7405,
+            footprint_m2: 72.0, volume_m3: 270.0, rainwater_l_yr: 65004.0,
+            bench_count: 4, guest_capacity: 0, ada_grade_pct: 4.0, buffer_clearance_m: 180.0,
+            watertight_ok: true, bom_summary: "7 steel bents | 81m2 glazing | 24m gutters | 4 rolling benches"
+        }
+        StructureItem {
+            id: "st-2", name: "East Pond Tasting Pavilion", structure_kind: "pavilion", mode: .Agritourism,
+            prompt: "8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests",
+            length_m: 8.0, width_m: 6.0, eave_m: 3.2, lat: 38.5460, lon: -121.7380,
+            footprint_m2: 48.0, volume_m3: 180.0, rainwater_l_yr: 43363.0,
+            bench_count: 0, guest_capacity: 32, ada_grade_pct: 4.8, buffer_clearance_m: 348.5,
+            watertight_ok: true, bom_summary: "5 timber bents | 54m2 shade roof | 32 seats | 12m ADA path"
+        }
+    ]
+    let threads: Vec<ChatThread> = [
+        ChatThread {
+            id: "t-main",
+            title: "Farm Operations",
+            mode: .Production,
+            pinned: true,
+            messages: [
+                ChatMessage {
+                    id: "m-0",
+                    thread_id: "t-main",
+                    role: "assistant",
+                    text: "Offline-First Agricultural OS ready (relational SQLite + tool-calling Agent OS + Hybrid BM25/Trigram RRF memory + on-device ARM64 llama.cpp). Try /status, /skills, /memory spinosad, or ask a question.",
+                    meta: "offline-engine"
+                }
+            ]
+        }
+    ]
+    let memories: Vec<MemoryNote> = [
+        MemoryNote { id: "mem-1", category: "safety", content: "Bed A2 was sprayed with Organic Spinosad on 2026-06-01; REI active until 2026-06-03 and PHI active until 2026-06-08.", created_at: "2026-06-01" }
+        MemoryNote { id: "mem-2", category: "livestock", content: "Steer #104 treated with Flunixin Meglumine batch VET-FM-88; strict veterinary withdrawal lock active until after 2026-06-08.", created_at: "2026-05-25" }
+        MemoryNote { id: "mem-3", category: "mycology", content: "Lion's Mane grain spawn WOLS-JAR-LM01 expanded into fruiting blocks blk-1 and blk-2 using Oak+Soy 50/50 substrate.", created_at: "2026-05-20" }
+        MemoryNote { id: "mem-4", category: "agritourism", content: "East Pond Tasting Pavilion has 32 guest seats, 4.8% ADA boardwalk grade, and 348m clearance from sprayed brassica beds.", created_at: "2026-05-18" }
+    ]
+    FarmLedger { beds, crops, lockouts, benches, cut_flowers, fibers, animals, paddock_moves, vets, lots, edges, csa, pack_rows, trails, structures, threads, memories }
+}

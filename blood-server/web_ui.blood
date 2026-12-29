@@ -1,0 +1,419 @@
+namespace agri_server
+
+pub fn is_apple_ua(ua: str, ch_platform: str) -> bool {
+    if ua.contains("Macintosh") || ua.contains("Mac OS") || ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") || ua.contains("Darwin") || ua.contains("CFNetwork") || ua.contains("AppleTV") || ua.contains("WatchOS") {
+        return true
+    }
+    if ch_platform.contains("macOS") || ch_platform.contains("iOS") || ch_platform.contains("iPadOS") || ch_platform.contains("Apple") {
+        return true
+    }
+    false
+}
+
+pub fn apple_user_page() -> str {
+    """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AgriOS</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #000000; color: #ff2e2e;
+    display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, sans-serif;
+    text-align: center;
+  }
+  h1 { font-size: clamp(2rem, 8vw, 5.5rem); font-weight: 900; padding: 24px; letter-spacing: -0.02em; }
+</style>
+</head>
+<body>
+  <h1>filthy fucking apple user</h1>
+</body>
+</html>
+"""
+}
+
+pub fn web_dashboard_page() -> str {
+    """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>AgriOS — Self-Hosted Blood Edition (3D GIS + Agent OS)</title>
+<style>
+  :root { --bg:#f4f6f4; --card:#fff; --alt:#ebf0ec; --ink:#111b13; --muted:#455a4a; --border:#c8d6cb; --accent:#1b5e20; --agri:#d97706; --danger:#b71c1c; }
+  body.amoled { --bg:#000; --card:#0d120f; --alt:#17201a; --ink:#f1f8f2; --muted:#9eb3a3; --border:#26352a; --accent:#2e7d32; --danger:#ef5350; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,sans-serif; }
+  header { position:sticky; top:0; z-index:10; background:var(--card); border-bottom:1px solid var(--border); padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  main { max-width:1360px; margin:0 auto; padding:14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  .card.wide { grid-column:1 / -1; }
+  .card h2 { margin:0 0 8px; font-size:15px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+  input, select, textarea { flex:1 1 140px; min-height:40px; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--alt); color:var(--ink); font-size:13px; }
+  button { min-height:40px; padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:var(--alt); color:var(--ink); font-weight:700; cursor:pointer; font-size:12.5px; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.agri { background:var(--agri); color:#fff; border-color:var(--agri); }
+  button.danger { background:var(--danger); color:#fff; border-color:var(--danger); }
+  .banner { max-width:1360px; margin:10px auto 0; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:600; display:none; }
+  .banner.show { display:block; }
+  .banner.err { background:var(--danger); color:#fff; }
+  .banner.ok { background:var(--alt); border:1px solid var(--accent); }
+  .item { padding:7px 9px; border-radius:8px; background:var(--alt); margin-top:6px; font-size:12px; display:flex; justify-content:space-between; gap:8px; align-items:center; }
+  canvas { width:100%; height:280px; border-radius:10px; border:1px solid var(--border); background:#0b130d; cursor:crosshair; display:block; }
+  pre { background:var(--alt); padding:10px; border-radius:8px; overflow:auto; font-size:11.5px; max-height:190px; white-space:pre-wrap; }
+  #appleScreen { display:none; position:fixed; inset:0; z-index:99999; background:#000; color:#ff2e2e; align-items:center; justify-content:center; text-align:center; padding:24px; }
+  #appleScreen h1 { font-size:clamp(2rem,8vw,5.5rem); font-weight:900; }
+  #hitlModal { display:none; position:fixed; inset:0; z-index:9000; background:rgba(0,0,0,0.7); align-items:center; justify-content:center; padding:16px; }
+  #hitlBox { background:var(--card); border:2px solid var(--agri); border-radius:14px; max-width:520px; width:100%; padding:18px; }
+</style>
+</head>
+<body>
+<div id="appleScreen"><h1>filthy fucking apple user</h1></div>
+<div id="hitlModal"><div id="hitlBox"><h3 style="margin-top:0">HITL Tool Approval Required</h3><pre id="hitlArgs"></pre><div class="row"><button class="danger" onclick="denyHitl()">Deny</button><button class="primary" onclick="approveHitl()">Allow Write to SQLite</button></div></div></div>
+<script>
+(function(){
+  var ua = navigator.userAgent || '';
+  var plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var vend = navigator.vendor || '';
+  var isApple = /Macintosh|Mac OS|iPhone|iPad|iPod|MacIntel|MacPPC|Mac68K|iOS/i.test(ua + ' ' + plat) || /Apple Computer/i.test(vend);
+  if (isApple) {
+    document.getElementById('appleScreen').style.display = 'flex';
+    document.body.style.overflow = 'hidden';
+  }
+})();
+</script>
+<header>
+  <div>
+    <strong>Offline-First Agricultural OS</strong>
+    <div style="font-size:11px;color:var(--muted)">Blood 0.0.26 · 21-Table Relational SQLite · 3D GLB Canvas · Multi-Turn Tool Agent · Android LAN Sync</div>
+  </div>
+  <div class="row" style="margin:0">
+    <button id="btnProd" class="primary" onclick="setMode('production')">Production</button>
+    <button id="btnAgri" onclick="setMode('agritourism')">Agritourism</button>
+    <button onclick="document.body.classList.toggle('amoled')">AMOLED Dark</button>
+    <button onclick="resetFarm('blank')" class="danger">Blank Farm</button>
+    <button onclick="resetFarm('demo')">Reset Demo</button>
+  </div>
+</header>
+<div id="banner" class="banner"></div>
+<main>
+  <section class="card wide">
+    <h2>Interactive 3D Property &amp; GIS Canvas (Click to Place · Drag to Orbit · Live GLB Synthesis) <span id="pinCoords" style="font-size:12px;color:var(--muted)"></span></h2>
+    <canvas id="canvas3d" width="960" height="280"></canvas>
+    <div class="row">
+      <input id="structPrompt" value="Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches" />
+      <input id="adaGrade" value="4.8" style="max-width:90px" title="ADA Grade %" />
+      <button class="primary" onclick="planStructure(false)">Synthesize &amp; Commit</button>
+      <button class="danger" onclick="planStructure(true)">Test 30m REI Block</button>
+      <button onclick="window.open('/api/structures/glb')">Download .GLB</button>
+      <button onclick="window.open('/api/structures/step')">.STEP</button>
+      <button onclick="window.open('/api/kml?mode=' + mode)">.KML</button>
+      <button onclick="window.open('/api/geojson?mode=' + mode)">.GeoJSON</button>
+      <button onclick="window.open('/api/sync/export')">Sync JSON</button>
+    </div>
+    <div id="structList"></div>
+  </section>
+
+  <section class="card">
+    <h2>Food Crops, Beds, Rotation &amp; PHI Lockouts <span id="cropCount"></span></h2>
+    <div id="cropList"></div>
+    <div class="row">
+      <input id="bedName" value="Bed B1" placeholder="New Bed" />
+      <button onclick="addBed()">+ Bed</button>
+      <input id="cropVar" value="Heirloom Pepper" placeholder="Variety" />
+      <label style="font-size:12px"><input id="cropIc" type="checkbox" style="min-height:auto;flex:none" /> Intercrop</label>
+      <button class="primary" onclick="addCrop()">+ Crop Plan</button>
+      <button class="danger" onclick="testPhi()">Test PHI</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Nursery, Bast Fiber (5-Stage) &amp; Livestock Vet</h2>
+    <div id="vetList"></div>
+    <div class="row">
+      <button onclick="addBench(2000)">+2000cm² Bench</button>
+      <button class="danger" onclick="addBench(9000)">Test Overflow</button>
+      <button class="primary" onclick="advanceFiber()">Decorticate Fiber</button>
+      <button onclick="mergeEggs()">FSMA Egg Merge</button>
+      <button class="danger" onclick="testVet()">Test Vet Lock</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>M:N DAG Lineage, BE% &amp; WOLS 1.5 ZPL</h2>
+    <div id="lotList"></div>
+    <div class="row">
+      <button class="primary" onclick="logFlush()">Flush +0.35kg</button>
+      <button class="danger" onclick="contaminate()">Flag Contam</button>
+      <button onclick="showZpl()">WOLS ZPL</button>
+    </div>
+    <pre id="zplOut" style="display:none"></pre>
+  </section>
+
+  <section class="card">
+    <h2>Atomic CSA, 15m Holds, Swaps &amp; ADA Trails</h2>
+    <div id="csaList"></div>
+    <div class="row">
+      <button class="primary" onclick="sweepHolds()">Sweep 15m Holds</button>
+      <button onclick="applySwap()">Cutoff Swap</button>
+      <button onclick="addTrail(5.2)">+ ADA Trail (5.2%)</button>
+      <button class="danger" onclick="addTrail(10.5)">Test ADA &gt;8%</button>
+      <button onclick="window.open('/api/packlist')">Pack CSV</button>
+      <button onclick="window.open('/api/packlist/html')">Pack HTML</button>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Standalone BYOK Agent Chat (Multi-Turn + Tool Calling + HITL + BM25/Trigram RRF Memory)</h2>
+    <div class="row">
+      <select id="prov" style="max-width:200px">
+        <option value="offline">Offline Blood Server (/slash + RRF)</option>
+        <option value="local">Local llama-server (127.0.0.1:8080)</option>
+        <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
+        <option value="groq">Groq (OpenAI-compat)</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="openai">OpenAI</option>
+      </select>
+      <input id="llmKey" type="password" placeholder="Optional BYOK API Key (kept in browser localStorage)" />
+      <input id="agentIn" value="/status" placeholder="Ask a question or /status, /skills, /memory spinosad, /plan 14m x 8m barn" />
+      <button class="primary" onclick="runAgent()">Send</button>
+    </div>
+    <pre id="agentOut">Ready. Try /status, /skills crop-planner, /memory spinosad, or select a BYOK provider for live tool-calling with HITL approval.</pre>
+  </section>
+</main>
+<script>
+let mode = 'production';
+let state = null;
+let pinLat = 38.5447, pinLon = -121.7403;
+let yaw = 0.65, pitch = 0.55, dragging = false, lastX = 0, lastY = 0;
+let pendingHitl = null;
+
+function banner(msg, isErr) {
+  const b = document.getElementById('banner');
+  b.textContent = msg;
+  b.className = 'banner show ' + (isErr ? 'err' : 'ok');
+}
+function setMode(m) {
+  mode = m;
+  document.getElementById('btnProd').className = m === 'production' ? 'primary' : '';
+  document.getElementById('btnAgri').className = m === 'agritourism' ? 'agri' : '';
+  document.getElementById('structPrompt').value = m === 'agritourism'
+    ? 'Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests'
+    : 'Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches';
+  pinLat = m === 'agritourism' ? 38.5462 : 38.5447;
+  pinLon = m === 'agritourism' ? -121.7378 : -121.7403;
+  render();
+}
+async function refresh() {
+  state = await (await fetch('/api/state')).json();
+  render();
+}
+function project3d(x, y, z, w, h) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rx = x * cy - z * sy;
+  const rz = x * sy + z * cy;
+  const ry = y * cp - rz * sp;
+  const dz = y * sp + rz * cp + 180;
+  const scale = 340 / Math.max(40, dz);
+  return [w / 2 + rx * scale, h * 0.68 - ry * scale];
+}
+function draw3dCanvas() {
+  const cv = document.getElementById('canvas3d');
+  const ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  ctx.fillStyle = '#09110b';
+  ctx.fillRect(0, 0, w, h);
+  document.getElementById('pinCoords').textContent = 'Pin: (' + pinLat.toFixed(4) + ', ' + pinLon.toFixed(4) + ') · Orbit yaw ' + Math.round(yaw * 57) + 'deg';
+
+  // Ground parcel grid
+  ctx.strokeStyle = '#1b2e20';
+  ctx.lineWidth = 1;
+  for (let g = -120; g <= 120; g += 24) {
+    let a = project3d(g, 0, -120, w, h), b = project3d(g, 0, 120, w, h);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    let c = project3d(-120, 0, g, w, h), d = project3d(120, 0, g, w, h);
+    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+  }
+  if (!state) return;
+
+  // REI 30m red buffer rings
+  for (const l of state.lockouts) {
+    const cx = (l.lon - state.parcel_lon) * 28000;
+    const cz = -(l.lat - state.parcel_lat) * 28000;
+    ctx.strokeStyle = '#ef5350'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let k = 0; k <= 24; k++) {
+      const ang = (k / 24) * Math.PI * 2;
+      const p = project3d(cx + Math.cos(ang) * 26, 0.5, cz + Math.sin(ang) * 26, w, h);
+      if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+    }
+    ctx.stroke();
+  }
+
+  // Real 3D extruded gable prisms matching binary .glb coordinates
+  for (const st of state.structures) {
+    if (mode === 'agritourism' && st.mode !== 'Agritourism') continue;
+    const cx = (st.lon - state.parcel_lon) * 28000;
+    const cz = -(st.lat - state.parcel_lat) * 28000;
+    const hx = st.length_m * 1.4, hz = st.width_m * 1.4, eh = st.eave_m * 2.5, rh = eh + st.width_m * 0.9;
+    const pts = [
+      [-hx,0,-hz],[hx,0,-hz],[hx,0,hz],[-hx,0,hz],
+      [-hx,eh,-hz],[hx,eh,-hz],[hx,eh,hz],[-hx,eh,hz],
+      [-hx,rh,0],[hx,rh,0]
+    ].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
+    const faces = [[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5],[4,5,9,8],[7,6,9,8]];
+    ctx.fillStyle = st.mode === 'Agritourism' ? 'rgba(217,119,6,0.65)' : 'rgba(46,125,50,0.65)';
+    ctx.strokeStyle = st.mode === 'Agritourism' ? '#fbbf24' : '#86efac';
+    ctx.lineWidth = 1.5;
+    for (const f of faces) {
+      ctx.beginPath();
+      ctx.moveTo(pts[f[0]][0], pts[f[0]][1]);
+      for (let i = 1; i < f.length; i++) ctx.lineTo(pts[f[i]][0], pts[f[i]][1]);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = '#fff'; ctx.font = '11px system-ui';
+    ctx.fillText(st.name + ' (' + st.length_m + 'x' + st.width_m + 'm)', pts[8][0] - 25, pts[8][1] - 6);
+  }
+
+  // Active placement pin
+  const px = (pinLon - state.parcel_lon) * 28000;
+  const pz = -(pinLat - state.parcel_lat) * 28000;
+  const p = project3d(px, 2, pz, w, h);
+  ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.stroke();
+}
+
+const cv = document.getElementById('canvas3d');
+cv.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mouseup', () => dragging = false);
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  yaw += (e.clientX - lastX) * 0.01;
+  pitch = Math.max(0.2, Math.min(1.4, pitch + (e.clientY - lastY) * 0.01));
+  lastX = e.clientX; lastY = e.clientY;
+  draw3dCanvas();
+});
+cv.addEventListener('click', e => {
+  if (!state) return;
+  const r = cv.getBoundingClientRect();
+  const nx = (e.clientX - r.left) / r.width - 0.5;
+  const ny = (e.clientY - r.top) / r.height - 0.5;
+  pinLon = state.parcel_lon + nx * 0.005;
+  pinLat = state.parcel_lat - ny * 0.004;
+  draw3dCanvas();
+});
+
+function render() {
+  if (!state) return;
+  draw3dCanvas();
+  document.getElementById('cropCount').textContent = state.beds.length + ' beds · ' + state.crops.length + ' plans';
+  document.getElementById('cropList').innerHTML = state.crops.map(c =>
+    '<div class="item"><span><strong>' + c.bed_name + '</strong>: ' + c.variety + ' [' + c.family + ']' + (c.is_intercrop ? ' (intercrop)' : '') + '</span><span>' + c.start_date + '..' + c.end_date + '</span></div>'
+  ).join('') + state.lockouts.map(l =>
+    '<div class="item" style="border-left:4px solid var(--danger)"><span><strong>REI/PHI:</strong> ' + l.asset_name + ' (' + l.product + ')</span><span>REI ' + l.rei_until + ' / PHI ' + l.phi_until + '</span></div>'
+  ).join('');
+  document.getElementById('vetList').innerHTML =
+    state.benches.map(b => '<div class="item"><span>Bench ' + b.bench_name + ' (' + b.week + ')</span><strong>' + b.used_cm2 + '/' + b.capacity_cm2 + ' cm²</strong></div>').join('') +
+    state.vets.map(v => '<div class="item" style="border-left:4px solid var(--danger)"><span>' + v.asset_name + ' (' + v.medicine + ')</span><strong>Locked until ' + v.withdrawal_end_date + '</strong></div>').join('');
+  document.getElementById('lotList').innerHTML = state.lots.slice(0, 8).map(l => {
+    const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
+    return '<div class="item"><span><strong>' + l.tlc + '</strong> (' + l.stage + ') · ' + l.health + '</span><strong>BE ' + be + '</strong></div>';
+  }).join('');
+  document.getElementById('structList').innerHTML = state.structures.map(s =>
+    '<div class="item"><span><strong>' + s.name + '</strong> · ' + s.length_m + 'x' + s.width_m + 'm · ' + Math.round(s.rainwater_l_yr) + ' L/yr</span><span>' + s.bom_summary + '</span></div>'
+  ).join('');
+  document.getElementById('csaList').innerHTML = state.csa.map(i =>
+    '<div class="item"><span><strong>' + i.title + '</strong> (' + i.qty_available + '/' + i.qty_total + ')</span><button class="primary" onclick="reserve(\'' + i.id + '\')">Reserve -1</button></div>'
+  ).join('');
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+  const data = await r.json().catch(() => ({ message: 'HTTP ' + r.status }));
+  if (!r.ok) { banner(data.message || data.error || ('HTTP ' + r.status), true); return null; }
+  banner(data.message || 'Saved in Blood SQLite', false);
+  await refresh();
+  return data;
+}
+function addBed() { postJson('/api/beds', { name:document.getElementById('bedName').value, area_m2:30, biosecurity:false }); }
+function addCrop() { postJson('/api/crops', { bed_id:'bed-1', family:'Solanaceae', variety:document.getElementById('cropVar').value, start_date:'2026-06-05', end_date:'2026-08-20', is_intercrop:document.getElementById('cropIc').checked }); }
+function testPhi() { postJson('/api/harvest', { asset_id:'bed-2', harvest_date:'2026-06-05', crop_label:'Kale', qty_kg:10 }); }
+function addBench(cm2) { postJson('/api/benches', { bench_name:'Prop Bench 1', capacity_cm2:28800, add_cm2:cm2, crop_label:'Plugs', week:'2026-W22' }); }
+function advanceFiber() { postJson('/api/fiber/advance', { fiber_id:'fib-1', moisture_pct:14.8 }); }
+function mergeEggs() { postJson('/api/dag/merge', { parent_ids:['egg-a','egg-b'], new_tlc:'FSMA-EGG-PACK-' + Date.now(), domain:'livestock', taxon:'Gallus gallus', stage:'PACKED', unit:'eggs' }); }
+function testVet() { postJson('/api/vet/check', { asset_id:'steer-104', sale_date:'2026-06-01' }); }
+function logFlush() { postJson('/api/dag/flush', { lot_id:'blk-1', fresh_kg:0.35 }); }
+function contaminate() { postJson('/api/dag/contaminate', { lot_id:'blk-1' }); }
+function reserve(id) { postJson('/api/csa/reserve', { item_id:id, member:'Web Operator', qty:1 }); }
+function sweepHolds() { postJson('/api/csa/sweep', {}); }
+function applySwap() { postJson('/api/csa/swap', { member:'Elena Morales', from_item:'Radish', to_item:'Lions Mane', cutoff_date:'2026-06-05' }); }
+function addTrail(g) { postJson('/api/trails', { name:'Pond Trail', length_m:120, grade_pct:g, lat:pinLat, lon:pinLon }); }
+function resetFarm(kind) { postJson('/api/reset/' + kind, {}); }
+function planStructure(forceRei) {
+  postJson('/api/structures/plan', {
+    prompt: document.getElementById('structPrompt').value,
+    mode: forceRei ? 'agritourism' : mode,
+    lat: forceRei ? 38.5451 : pinLat,
+    lon: forceRei ? -121.7414 : pinLon,
+    ada_grade_pct: parseFloat(document.getElementById('adaGrade').value || '4.8')
+  });
+}
+async function showZpl() { const t = await (await fetch('/api/zpl')).text(); const el = document.getElementById('zplOut'); el.style.display='block'; el.textContent = t; }
+async function approveHitl() {
+  if (!pendingHitl) return;
+  const tc = pendingHitl; pendingHitl = null;
+  document.getElementById('hitlModal').style.display = 'none';
+  const res = await postJson('/api/agent/tool', { name: tc.name, args_json: tc.args_json, mode });
+  document.getElementById('agentOut').textContent += '\n[HITL APPROVED] ' + (res ? res.message : 'Blocked');
+}
+function denyHitl() {
+  pendingHitl = null;
+  document.getElementById('hitlModal').style.display = 'none';
+  document.getElementById('agentOut').textContent += '\n[HITL DENIED BY OPERATOR]';
+}
+async function runAgent() {
+  const prompt = document.getElementById('agentIn').value.trim();
+  const prov = document.getElementById('prov').value;
+  if (prov === 'offline' || prompt.startsWith('/')) {
+    const r = await fetch('/api/agent', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ prompt, mode }) });
+    const d = await r.json();
+    document.getElementById('agentOut').textContent = d.reply || JSON.stringify(d);
+    return;
+  }
+  const endpoints = { local:'http://127.0.0.1:8080/v1/chat/completions', ollama:'http://127.0.0.1:11434/v1/chat/completions', groq:'https://api.groq.com/openai/v1/chat/completions', openrouter:'https://openrouter.ai/api/v1/chat/completions', openai:'https://api.openai.com/v1/chat/completions' };
+  const models = { local:'qwen3-8b-q4km', ollama:'qwen2.5:7b', groq:'llama-3.3-70b-versatile', openrouter:'meta-llama/llama-3.3-70b-instruct:free', openai:'gpt-4o-mini' };
+  const key = document.getElementById('llmKey').value.trim();
+  const headers = { 'Content-Type':'application/json' };
+  if (key) headers['Authorization'] = 'Bearer ' + key;
+  try {
+    const res = await fetch(endpoints[prov], {
+      method:'POST', headers,
+      body: JSON.stringify({ model: models[prov], n:1, temperature:0.25, messages:[{role:'system',content:'You are AgriOS Founder Brain ('+mode+' mode). Respond concisely or emit <tool_call>{"name":"...","arguments":{...}}</tool_call>.'},{role:'user',content:prompt}] })
+    });
+    const j = await res.json();
+    const txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
+    document.getElementById('agentOut').textContent = txt;
+    const m = txt.match(/<tool_call>([\\s\\S]*?)<\\/tool_call>/);
+    if (m) {
+      const parsed = JSON.parse(m[1]);
+      pendingHitl = { name: parsed.name, args_json: JSON.stringify(parsed.arguments || {}) };
+      document.getElementById('hitlArgs').textContent = parsed.name + '\n' + pendingHitl.args_json;
+      document.getElementById('hitlModal').style.display = 'flex';
+    }
+  } catch (e) {
+    document.getElementById('agentOut').textContent = 'BYOK error: ' + e.message;
+  }
+}
+refresh();
+</script>
+</body>
+</html>
+"""
+}

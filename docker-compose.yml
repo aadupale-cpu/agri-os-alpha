@@ -1,0 +1,18 @@
+services:
+  agri-os:
+    build:
+      context: .
+      dockerfile: blood-server/Dockerfile
+    image: agri-os-blood:latest
+    container_name: agri-os-blood
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      AGRI_DB_PATH: "/data/agri_os.sqlite"
+    volumes:
+      - agri_os_data:/data
+
+volumes:
+  agri_os_data:

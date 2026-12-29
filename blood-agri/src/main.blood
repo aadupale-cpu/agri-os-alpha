@@ -1,0 +1,1392 @@
+namespace app
+
+@derive(Copy, Eq, std.Json)
+pub enum Tab { Ops, Dag, Map3D, Csa, Agent, Config }
+
+@derive(std.Json)
+pub struct State {
+    pub ready: bool = false
+    pub mode: agri_core.FocusMode = .Production
+    pub dark: bool = false
+    pub tab: Tab = .Ops
+    pub ledger: agri_core.FarmLedger = agri_core.FarmLedger {}
+    pub status_banner: str = ""
+    pub error_banner: str = ""
+
+    // Ops tab form inputs
+    pub field_note: str = ""
+    pub new_bed_name: str = "Bed B1"
+    pub new_crop_bed: str = "bed-1"
+    pub new_crop_family: str = "Solanaceae"
+    pub new_crop_variety: str = "Heirloom Pepper"
+    pub new_crop_start: str = "2026-06-05"
+    pub new_crop_end: str = "2026-08-20"
+    pub new_crop_intercrop: bool = false
+    pub new_spray_product: str = "Neem Oil"
+    pub new_vet_med: str = "Oxytetracycline"
+    pub new_vet_end: str = "2026-06-22"
+    pub new_weight_str: str = "312.0"
+    pub new_paddock: str = "South Meadow"
+    pub new_fiber_moist: str = "14.8"
+    pub new_trail_name: str = "Orchard ADA Loop"
+    pub new_trail_grade: str = "5.2"
+
+    // DAG selection
+    pub selected_lot_id: str = "blk-1"
+
+    // 3D & GIS interactive viewport (Option 3A: pan/zoom/tap-to-place + 2D/3D isometric)
+    pub map_isometric: bool = true
+    pub map_zoom: f64 = 1.0
+    pub cursor_lat: f64 = 38.5447
+    pub cursor_lon: f64 = -121.7403
+    pub struct_prompt: str = "Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"
+    pub struct_ada_grade: str = "4.8"
+    pub pending_structure: Option<agri_core.StructureItem> = .None
+
+    // CSA swap & new SKU inputs
+    pub new_sku_title: str = "Sun Herb Workshop"
+    pub swap_member: str = "Elena Morales"
+    pub swap_from: str = "Radish"
+    pub swap_to: str = "Lions Mane"
+
+    // Agent multi-thread + tool-calling loop state
+    pub active_thread_id: str = "t-main"
+    pub llm_provider: agri_core.LlmProvider = .OnDeviceLlama
+    pub net_policy: agri_core.NetworkPolicy = .OfflinePrivate
+    pub llm_url: str = ""
+    pub llm_model: str = ""
+    pub llm_api_key: str = ""
+    pub chat_input: str = ""
+    pub chat_busy: bool = false
+    pub chat_req_seq: u64 = 0
+    pub chat_steps: u64 = 0
+    pub chat_repeats: u64 = 0
+    pub last_tool_sig: str = ""
+    pub pending_tool: Option<agri_core.PendingToolCall> = .None
+
+    // On-device ARM64 llama.cpp status
+    pub llama_status: str = "Checking ARM64 llama.cpp..."
+    pub llama_model_file: str = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    pub llama_loaded: bool = false
+    pub llama_gen_seq: u64 = 0
+    pub llama_gen_prompt: str = ""
+
+    // LAN Hub Sync & Settings
+    pub hub_url: str = "http://192.168.1.100:8080"
+    pub sync_seq: u64 = 0
+    pub sync_kind: str = ""
+    pub ping_seq: u64 = 0
+    pub sql_ready: bool = false
+    pub sql_sync_seq: u64 = 0
+}
+
+@derive(Eq)
+pub enum Msg {
+    InitDone(bool, str)
+    SqlInited(bool, str)
+    SqlSynced(bool, str)
+    KeyLoaded(bool, str)
+    LlamaInfoDone(bool, str)
+    LlamaActionDone(bool, str)
+    LlamaGenDone(bool, str)
+    ExportDone(bool, str)
+    PingDone(bool, u32, str)
+    SyncDone(bool, u32, str)
+
+    SetMode(agri_core.FocusMode)
+    ToggleDark(bool)
+    SetTab(Tab)
+
+    // Ops actions
+    EditFieldNote(str)
+    SaveFieldNote
+    EditBedName(str)
+    AddBed
+    CycleCropBed
+    EditCropVariety(str)
+    ToggleCropIntercrop(bool)
+    AddCropPlan
+    EditSprayProduct(str)
+    LogSprayLockout
+    TestPhiHarvestBlock
+    LogSafeHarvest
+    AddBenchAlloc
+    TestBenchOverflow
+    ReconcileFlowers
+    EditFiberMoist(str)
+    TestFiberMoistureBlock
+    AdvanceFiberDecorticate
+    EditPaddock(str)
+    MoveSteerPaddock
+    EditWeight(str)
+    LogSteerWeight
+    EditVetMed(str)
+    AskRecordVet
+    ConfirmRecordVet
+    TestVetSaleBlock
+    MergeCoopEggsFsma
+    EditTrailName(str)
+    EditTrailGrade(str)
+    AddAdaTrail
+
+    // DAG actions
+    SelectLot(str)
+    ExpandSelectedLot
+    MergeMushroomBlocks
+    LogSelectedFlush
+    AskContaminateSelected
+    ConfirmContaminateSelected
+    ShareSelectedZpl
+
+    // 3D & GIS interactive actions
+    ToggleIsometric(bool)
+    MapPan(f64, f64)
+    MapZoom(f64)
+    EditStructPrompt(str)
+    EditAdaGrade(str)
+    LoadModePreset
+    SynthesizeStructure
+    TestReiExclusionBlock
+    ConfirmCommitStructure
+    RejectCommitStructure
+    ExportLatestGlb
+    ExportLatestStep
+    ExportModeKml
+    ExportModeGeojson
+    ImportSampleKml
+
+    // CSA actions
+    EditSkuTitle(str)
+    AddCsaSku
+    ReserveCsa(str)
+    SweepHolds
+    ApplyMemberSwap
+    RestockCsa(str)
+    ExportPackCsv
+    ExportPackHtml
+
+    // Agent multi-thread + tool-calling actions
+    SelectThread(str)
+    NewThread
+    PinActiveThread
+    DeleteActiveThread
+    EditChatInput(str)
+    SendChat
+    RunQuickSlash(str)
+    LlmReply(bool, u32, str)
+    ApprovePendingTool
+    DenyPendingTool
+
+    // Config, BYOK, On-Device Llama & LAN Sync
+    CycleProvider
+    ToggleNetPolicy
+    EditLlmUrl(str)
+    EditLlmModel(str)
+    EditLlmKey(str)
+    SaveLlmVault
+    TestProviderPing
+    DownloadSmallGguf
+    LoadOnDeviceGguf
+    UnloadOnDeviceGguf
+    EditHubUrl(str)
+    SyncPullHub
+    SyncPushHub
+    BackupSqliteFile
+    AskResetBlank
+    ConfirmResetBlank
+    AskResetDemo
+    ConfirmResetDemo
+    CancelDialog
+}
+
+priv fn persist_all(mut s: State, mut cmds: native.Cmds<Msg>) {
+    cmds.save("agri_ledger_v2", std.json.encode(s.ledger))
+    s.sql_sync_seq += 1
+}
+
+priv fn active_thread_idx(s: State) -> u64 {
+    for i in 0..s.ledger.threads.len() {
+        if s.ledger.threads[i].id == s.active_thread_id { return i }
+    }
+    0
+}
+
+priv fn append_msg(mut s: State, role: str, text: str, meta: str, trace: str) {
+    if s.ledger.threads.is_empty() {
+        s.ledger.threads.push(agri_core.ChatThread { id: "t-main", title: "Farm Operations", mode: s.mode, pinned: true })
+        s.active_thread_id = "t-main"
+    }
+    let idx = active_thread_idx(s)
+    let mid = "m-${s.ledger.threads[idx].messages.len() + 1}"
+    s.ledger.threads[idx].messages.push(agri_core.ChatMessage {
+        id: move mid,
+        thread_id: s.ledger.threads[idx].id.clone(),
+        role: role.clone(),
+        text: text.clone(),
+        meta: meta.clone(),
+        tool_trace: trace.clone()
+    })
+}
+
+priv fn trigger_llm_turn(mut s: State) {
+    let idx = active_thread_idx(s)
+    let msgs = s.ledger.threads[idx].messages.clone()
+    let last_q = if !msgs.is_empty() { msgs[msgs.len() - 1].text.clone() } else { "" }
+    let sys = agri_core.build_farm_system_prompt(s.ledger, s.mode, last_q)
+    if s.llm_provider is .OnDeviceLlama {
+        if !s.llama_loaded {
+            append_msg(mut s, "assistant", "On-Device ARM64 llama.cpp has no GGUF loaded yet. Open the Cfg/Sync tab to 1-tap download & load a .gguf model, switch provider, or use offline /slash commands.", "llama-hint", "")
+            s.chat_busy = false
+            return
+        }
+        s.llama_gen_prompt = agri_core.build_on_device_chatml_prompt(sys, msgs)
+        s.llama_gen_seq += 1
+        s.chat_busy = true
+        return
+    }
+    s.chat_busy = true
+    s.chat_req_seq += 1
+}
+
+priv fn handle_parsed_llm_turn(mut s: State, move raw: str, meta_label: str, mut cmds: native.Cmds<Msg>) {
+    match agri_core.parse_llm_response(raw) {
+        .FinalText(txt) => {
+            s.chat_busy = false
+            s.chat_steps = 0
+            s.chat_repeats = 0
+            append_msg(mut s, "assistant", txt, meta_label, "")
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Success)
+        }
+        .ToolCalls(calls, preamble) => {
+            if s.chat_steps >= agri_core.MAX_AGENT_STEPS {
+                s.chat_busy = false
+                append_msg(mut s, "assistant", "Stopped tool loop at MAX_STEPS=8 safety ceiling.", "safety-guard", "")
+                persist_all(mut s, mut cmds)
+                return
+            }
+            s.chat_steps += 1
+            let call = calls[0].clone()
+            let sig = "${call.name}:${call.args_json}"
+            if sig == s.last_tool_sig {
+                s.chat_repeats += 1
+                if s.chat_repeats >= agri_core.MAX_TOOL_REPEATS {
+                    s.chat_busy = false
+                    append_msg(mut s, "assistant", "Blocked repeated tool loop ($sig) at MAX_REPEATS=2.", "safety-guard", "")
+                    persist_all(mut s, mut cmds)
+                    return
+                }
+            } else {
+                s.last_tool_sig = move sig
+                s.chat_repeats = 0
+            }
+
+            if call.is_mutating {
+                s.chat_busy = false
+                let prompt_txt = "Agent proposes MUTATING tool:\n${call.name}\nArgs: ${call.args_json}\n\nAllow write to SQLite?"
+                s.pending_tool = .Some(move call)
+                if preamble.len() > 0 { append_msg(mut s, "assistant", preamble, "hitl-wait", "pending tool") }
+                cmds.ask("HITL Tool Approval", prompt_txt, [
+                    native.Choice<Msg> { label: "Deny", msg: .DenyPendingTool, cancel: true }
+                    native.Choice<Msg> { label: "Allow Write", msg: .ApprovePendingTool, danger: true }
+                ])
+                return
+            }
+
+            // Read-only tool: auto-execute immediately and feed back into LLM turn
+            let res = agri_core.execute_agent_tool(mut s.ledger, s.mode, call.clone())
+            let out_txt = match res {
+                .Ok(o) => o
+                .Err(e) => "SELF-REPAIR NEEDED ($e). Fix JSON arguments and retry."
+            }
+            append_msg(mut s, "tool", out_txt, "read-tool", "${call.name}(${call.args_json})")
+            persist_all(mut s, mut cmds)
+            trigger_llm_turn(mut s)
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .InitDone(ok, body) => {
+            if ok && body.len() > 2 {
+                s.ledger = std.json.decode<agri_core.FarmLedger>(body) catch { _ => agri_core.seed_ledger() }
+            } else {
+                s.ledger = agri_core.seed_ledger()
+            }
+            if s.ledger.threads.is_empty() { s.ledger = agri_core.seed_ledger() }
+            s.active_thread_id = s.ledger.threads[0].id.clone()
+            s.ready = true
+        }
+        .SqlInited(ok, _body) => {
+            s.sql_ready = ok
+            if ok { s.sql_sync_seq += 1 }
+        }
+        .SqlSynced(_ok, _body) => ()
+        .KeyLoaded(ok, body) => { if ok && body.len() > 0 { s.llm_api_key = move body } }
+        .LlamaInfoDone(ok, body) => {
+            if ok {
+                s.llama_loaded = body.contains("\"loaded\":true")
+                s.llama_status = move body
+            } else {
+                s.llama_status = "ARM64 llama.cpp status: $body"
+            }
+        }
+        .LlamaActionDone(ok, body) => {
+            if ok {
+                if body.starts_with("Loaded") { s.llama_loaded = true }
+                if body.starts_with("Unloaded") { s.llama_loaded = false }
+                s.status_banner = move body
+                s.error_banner = ""
+                cmds.haptic(.Success)
+            } else {
+                s.error_banner = move body
+                cmds.haptic(.Error)
+            }
+        }
+        .LlamaGenDone(ok, body) => {
+            if ok {
+                handle_parsed_llm_turn(mut s, move body, "llama.cpp-arm64", mut cmds)
+            } else {
+                s.chat_busy = false
+                append_msg(mut s, "assistant", "On-device llama.cpp error: $body", "error", "")
+            }
+        }
+        .ExportDone(ok, body) => {
+            if ok { s.status_banner = move body; s.error_banner = ""; cmds.haptic(.Success) }
+            else { s.error_banner = move body; cmds.haptic(.Error) }
+        }
+        .PingDone(ok, status, body) => {
+            if ok && status >= 200 && status < 300 {
+                s.status_banner = "Provider Ping PASS (HTTP $status)"
+                s.error_banner = ""
+                cmds.haptic(.Success)
+            } else {
+                s.error_banner = "Provider Ping FAILED (HTTP $status): $body"
+                cmds.haptic(.Error)
+            }
+        }
+        .SyncDone(ok, status, body) => {
+            if ok && status >= 200 && status < 300 {
+                if s.sync_kind == "pull" {
+                    let pulled = std.json.decode<agri_core.FarmLedger>(body) catch {
+                        _ => {
+                            s.error_banner = "Hub pull returned invalid ledger JSON"
+                            return
+                        }
+                    }
+                    s.ledger = move pulled
+                    persist_all(mut s, mut cmds)
+                    s.status_banner = "Pulled live farm snapshot from ${s.hub_url} into SQLite"
+                } else {
+                    s.status_banner = "Pushed local SQLite snapshot to ${s.hub_url} (HTTP $status)"
+                }
+                s.error_banner = ""
+                cmds.haptic(.Success)
+            } else {
+                s.error_banner = "LAN Hub Sync failed (HTTP $status): $body"
+                cmds.haptic(.Error)
+            }
+        }
+        .SetMode(m) => {
+            s.mode = m
+            s.error_banner = ""
+            s.status_banner = if m is .Agritourism { "AGRITOURISM mode (shared 21-table SQLite)" } else { "PRODUCTION mode (shared 21-table SQLite)" }
+            cmds.haptic(.Select)
+        }
+        .ToggleDark(d) => { s.dark = d; cmds.haptic(.Select) }
+        .SetTab(t) => { s.tab = t; s.error_banner = ""; cmds.haptic(.Select) }
+
+        // --- OPS ---
+        .EditFieldNote(t) => { s.field_note = move t }
+        .SaveFieldNote => {
+            if s.field_note.trim().len() == 0 { return }
+            s.ledger.field_logs.push(agri_core.FieldLog { id: "fl-${s.ledger.field_logs.len() + 1}", mode: s.mode, created_at: s.ledger.today.clone(), note: s.field_note.trim().clone() })
+            s.field_note = ""
+            s.status_banner = "Field note persisted to SQLite field_logs"
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Success)
+        }
+        .EditBedName(t) => { s.new_bed_name = move t }
+        .AddBed => {
+            match agri_core.add_bed(mut s.ledger, s.new_bed_name, 30.0, false) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .CycleCropBed => {
+            if s.ledger.beds.is_empty() { return }
+            let cur_i: u64 = 0
+            for i in 0..s.ledger.beds.len() {
+                if s.ledger.beds[i].id == s.new_crop_bed { cur_i = i }
+            }
+            let next_i = (cur_i + 1) % s.ledger.beds.len()
+            s.new_crop_bed = s.ledger.beds[next_i].id.clone()
+            cmds.haptic(.Select)
+        }
+        .EditCropVariety(t) => { s.new_crop_variety = move t }
+        .ToggleCropIntercrop(v) => { s.new_crop_intercrop = v }
+        .AddCropPlan => {
+            match agri_core.add_crop_plan_checked(mut s.ledger, s.new_crop_bed, s.new_crop_family, s.new_crop_variety, s.new_crop_start, s.new_crop_end, s.new_crop_intercrop, 65.0) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .EditSprayProduct(t) => { s.new_spray_product = move t }
+        .LogSprayLockout => {
+            match agri_core.log_spray_lockout(mut s.ledger, s.new_crop_bed, s.new_spray_product, "2026-06-04", "2026-06-11", s.cursor_lat, s.cursor_lon, "Field spray") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Warning) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .TestPhiHarvestBlock => {
+            match agri_core.log_harvest_checked(mut s.ledger, "bed-2", "2026-06-05", "Lacinato Kale", 12.0) {
+                .Ok(m) => { s.status_banner = move m; persist_all(mut s, mut cmds) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Warning) }
+            }
+        }
+        .LogSafeHarvest => {
+            match agri_core.log_harvest_checked(mut s.ledger, "bed-1", "2026-06-10", "Sungold Tomato", 18.5) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .AddBenchAlloc => {
+            match agri_core.add_bench_alloc_checked(mut s.ledger, "Prop Bench 1", 28800.0, 2000.0, "Basil Plugs", "2026-W22") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .TestBenchOverflow => {
+            match agri_core.add_bench_alloc_checked(mut s.ledger, "Prop Bench 1", 28800.0, 9000.0, "Overflow Flats", "2026-W22") {
+                .Ok(m) => { s.status_banner = move m; persist_all(mut s, mut cmds) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Warning) }
+            }
+        }
+        .ReconcileFlowers => {
+            match agri_core.reconcile_cut_flowers(mut s.ledger, "Cafe Dahlia", 240, 224) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+        .EditFiberMoist(t) => { s.new_fiber_moist = move t }
+        .TestFiberMoistureBlock => {
+            s.error_banner = agri_core.check_fiber_baling_moisture(16.4)
+            cmds.haptic(.Warning)
+        }
+        .AdvanceFiberDecorticate => {
+            let mval = std.num.parse_f64(s.new_fiber_moist) catch { _ => 14.8 }
+            if !s.ledger.fibers.is_empty() {
+                match agri_core.advance_fiber_lot_checked(mut s.ledger, s.ledger.fibers[0].id.clone(), mval) {
+                    .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                    .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                }
+            }
+        }
+        .EditPaddock(t) => { s.new_paddock = move t }
+        .MoveSteerPaddock => {
+            match agri_core.log_paddock_move(mut s.ledger, "steer-104", s.new_paddock) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+        .EditWeight(t) => { s.new_weight_str = move t }
+        .LogSteerWeight => {
+            let w = std.num.parse_f64(s.new_weight_str) catch { _ => 310.0 }
+            match agri_core.log_animal_weight(mut s.ledger, "steer-104", w, 10.0) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+        .EditVetMed(t) => { s.new_vet_med = move t }
+        .AskRecordVet => {
+            cmds.ask("HITL: Vet Treatment", "Record ${s.new_vet_med} on Steer #104 with withdrawal lock until ${s.new_vet_end}?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Approve Write", msg: .ConfirmRecordVet, danger: true }
+            ])
+        }
+        .ConfirmRecordVet => {
+            match agri_core.record_vet_treatment(mut s.ledger, "steer-104", s.new_vet_med, "BATCH-2026", 21, s.new_vet_end) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+        .TestVetSaleBlock => {
+            let err = agri_core.check_vet_withdrawal(s.ledger.vets, "steer-104", s.ledger.today)
+            if err.len() > 0 { s.error_banner = move err; cmds.haptic(.Error) }
+            else { s.status_banner = "Steer #104 cleared for sale" }
+        }
+        .MergeCoopEggsFsma => {
+            match agri_core.merge_lots_checked(mut s.ledger, ["egg-a", "egg-b"], "FSMA-EGG-PACK-${s.ledger.lots.len() + 1}", "livestock", "Gallus gallus", "PACKED", "eggs") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .EditTrailName(t) => { s.new_trail_name = move t }
+        .EditTrailGrade(t) => { s.new_trail_grade = move t }
+        .AddAdaTrail => {
+            let g = std.num.parse_f64(s.new_trail_grade) catch { _ => 5.0 }
+            match agri_core.add_trail_segment_checked(mut s.ledger, s.new_trail_name, 120.0, g, s.cursor_lat, s.cursor_lon) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // --- DAG ---
+        .SelectLot(id) => { s.selected_lot_id = move id; cmds.haptic(.Select) }
+        .ExpandSelectedLot => {
+            let next_n = s.ledger.lots.len() + 1
+            let cid = "blk-$next_n"
+            s.ledger.lots.push(agri_core.LotNode {
+                id: cid.clone(), tlc: "WOLS-BLK-LM$next_n", domain: "mushroom", taxon: "Hericium erinaceus",
+                stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 2
+            })
+            let err = agri_core.add_edge_checked(mut s.ledger.edges, s.selected_lot_id, cid, 0.35, "kg", "expand")
+            if err.len() > 0 { s.error_banner = move err }
+            else {
+                s.selected_lot_id = move cid
+                s.status_banner = "Expanded DAG: child lot added (cycle check PASS)"
+                s.error_banner = ""
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Success)
+            }
+        }
+        .MergeMushroomBlocks => {
+            match agri_core.merge_lots_checked(mut s.ledger, ["blk-1", "blk-2"], "WOLS-HARV-${s.ledger.lots.len() + 1}", "mushroom", "Hericium erinaceus", "HARVEST_BATCH", "kg") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .LogSelectedFlush => {
+            for i in 0..s.ledger.lots.len() {
+                if s.ledger.lots[i].id == s.selected_lot_id {
+                    s.ledger.lots[i].fresh_harvest_kg += 0.35
+                    s.ledger.lots[i].flushes += 1
+                    let be = agri_core.compute_be_pct(s.ledger.lots[i].fresh_harvest_kg, s.ledger.lots[i].dry_substrate_kg)
+                    s.status_banner = "Flush +0.35kg on ${s.ledger.lots[i].tlc} -> BE=${be}%"
+                    s.error_banner = ""
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
+        }
+        .AskContaminateSelected => {
+            cmds.ask("HITL: Flag Contamination", "Mark ${s.selected_lot_id} contaminated and flag sibling lots suspect?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Flag & Trace", msg: .ConfirmContaminateSelected, danger: true }
+            ])
+        }
+        .ConfirmContaminateSelected => {
+            s.error_banner = agri_core.flag_contamination(mut s.ledger, s.selected_lot_id)
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Warning)
+        }
+        .ShareSelectedZpl => {
+            for l in s.ledger.lots {
+                if l.id == s.selected_lot_id {
+                    let zpl = agri_core.generate_wols_zpl(l, agri_core.trace_upstream_ids(s.ledger.edges, l.id))
+                    cmds.copy_text(zpl.clone())
+                    let fn_q = agri_core.sql_quote("${l.tlc}.zpl")
+                    let p_q = agri_core.sql_quote(zpl)
+                    cmds.call("agri", "export_file", "[$fn_q,$p_q,false,true]")
+                    s.status_banner = "Exported & shared WOLS 1.5 ZPL (${l.tlc}.zpl)"
+                    return
+                }
+            }
+        }
+
+        // --- 3D / GIS ---
+        .ToggleIsometric(v) => { s.map_isometric = v; cmds.haptic(.Select) }
+        .MapPan(dlat, dlon) => {
+            s.cursor_lat += dlat
+            s.cursor_lon += dlon
+            cmds.haptic(.Select)
+        }
+        .MapZoom(delta) => {
+            let nz = s.map_zoom + delta
+            s.map_zoom = if nz < 0.6 { 0.6 } else if nz > 2.4 { 2.4 } else { nz }
+            cmds.haptic(.Select)
+        }
+        .EditStructPrompt(t) => { s.struct_prompt = move t }
+        .EditAdaGrade(t) => { s.struct_ada_grade = move t }
+        .LoadModePreset => {
+            s.struct_prompt = if s.mode is .Agritourism {
+                "Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests"
+            } else {
+                "Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"
+            }
+            s.cursor_lat = if s.mode is .Agritourism { 38.5462 } else { 38.5447 }
+            s.cursor_lon = if s.mode is .Agritourism { -121.7378 } else { -121.7403 }
+            cmds.haptic(.Select)
+        }
+        .SynthesizeStructure => {
+            let grade = std.num.parse_f64(s.struct_ada_grade) catch { _ => 4.8 }
+            match agri_core.plan_structure_checked(s.ledger, s.struct_prompt, s.mode, s.cursor_lat, s.cursor_lon, grade) {
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                .Ok(prop) => {
+                    let sum = "${prop.name} (${prop.length_m}m x ${prop.width_m}m = ${prop.footprint_m2}m2, ${prop.rainwater_l_yr} L/yr rain) at (${s.cursor_lat}, ${s.cursor_lon}). Commit to SQLite?"
+                    s.pending_structure = .Some(move prop)
+                    s.error_banner = ""
+                    cmds.ask("HITL: Approve Structure", sum, [
+                        native.Choice<Msg> { label: "Reject", msg: .RejectCommitStructure, cancel: true }
+                        native.Choice<Msg> { label: "Approve Placement", msg: .ConfirmCommitStructure }
+                    ])
+                }
+            }
+        }
+        .TestReiExclusionBlock => {
+            match agri_core.plan_structure_checked(s.ledger, "8m x 6m tasting pavilion", .Agritourism, 38.5451, -121.7414, 4.5) {
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                .Ok(_) => ()
+            }
+        }
+        .ConfirmCommitStructure => {
+            let pending = std.mem.replace(mut s.pending_structure, .None)
+            if move pending is .Some(st) {
+                let nm = st.name.clone()
+                s.ledger.structures.push(move st)
+                s.status_banner = "HITL Approved: Committed $nm to relational SQLite & GIS"
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Success)
+            }
+        }
+        .RejectCommitStructure => { s.pending_structure = .None; s.status_banner = "Structure proposal rejected" }
+        .ExportLatestGlb => {
+            if s.ledger.structures.is_empty() { return }
+            let st = s.ledger.structures[s.ledger.structures.len() - 1]
+            let b64 = agri_core.encode_base64(agri_core.generate_structure_glb(st))
+            let fn_q = agri_core.sql_quote("${st.id}.glb")
+            let p_q = agri_core.sql_quote(b64)
+            cmds.call("agri", "export_file", "[$fn_q,$p_q,true,false]")
+            s.status_banner = "Synthesized watertight binary glTF 2.0 (${st.id}.glb) to BloodFiles/exports/"
+        }
+        .ExportLatestStep => {
+            if s.ledger.structures.is_empty() { return }
+            let st = s.ledger.structures[s.ledger.structures.len() - 1]
+            let step = agri_core.generate_structure_step(st)
+            let fn_q = agri_core.sql_quote("${st.id}.step")
+            let p_q = agri_core.sql_quote(step)
+            cmds.call("agri", "export_file", "[$fn_q,$p_q,false,true]")
+            s.status_banner = "Exported ISO 10303-21 CAD (${st.id}.step)"
+        }
+        .ExportModeKml => {
+            let kml = agri_core.export_kml_mode(s.ledger, s.mode)
+            cmds.copy_text(kml.clone())
+            let fn_q = agri_core.sql_quote("agri_os_mode.kml")
+            let p_q = agri_core.sql_quote(kml)
+            cmds.call("agri", "export_file", "[$fn_q,$p_q,false,true]")
+        }
+        .ExportModeGeojson => {
+            let gj = agri_core.export_geojson_mode(s.ledger, s.mode)
+            let fn_q = agri_core.sql_quote("agri_os_mode.geojson")
+            let p_q = agri_core.sql_quote(gj)
+            cmds.call("agri", "export_file", "[$fn_q,$p_q,false,true]")
+        }
+        .ImportSampleKml => {
+            let kml = "<kml><Document><Placemark><name>West Cistern Pad</name><Point><coordinates>-121.7410,38.5456,0</coordinates></Point></Placemark></Document></kml>"
+            match agri_core.import_kml_placemarks(mut s.ledger, kml, s.mode) {
+                .Ok(m) => { s.status_banner = move m; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+
+        // --- CSA ---
+        .EditSkuTitle(t) => { s.new_sku_title = move t }
+        .AddCsaSku => {
+            let kind = if s.mode is .Agritourism { "tour_slot" } else { "csa_share" }
+            match agri_core.add_csa_item(mut s.ledger, s.new_sku_title, kind, s.mode, 15, 2200, "2026-06-07") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e }
+            }
+        }
+        .ReserveCsa(id) => {
+            match agri_core.reserve_csa_with_hold(mut s.ledger, id, "Walk-In Member", 1) {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .SweepHolds => {
+            let rec = agri_core.sweep_expired_holds(mut s.ledger, s.ledger.now_epoch_min + 20)
+            s.status_banner = "15-min hold sweep reclaimed $rec expired unit(s)"
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Select)
+        }
+        .ApplyMemberSwap => {
+            match agri_core.apply_member_swap_checked(mut s.ledger, s.swap_member, s.swap_from, s.swap_to, "2026-06-05") {
+                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .RestockCsa(id) => {
+            for i in 0..s.ledger.csa.len() {
+                if s.ledger.csa[i].id == id {
+                    s.ledger.csa[i].qty_available += 5
+                    s.ledger.csa[i].qty_total += 5
+                    s.status_banner = "Restocked +5 on ${s.ledger.csa[i].title}"
+                    persist_all(mut s, mut cmds)
+                    return
+                }
+            }
+        }
+        .ExportPackCsv => {
+            let csv = agri_core.export_pack_list_csv(s.ledger.pack_rows)
+            cmds.copy_text(csv.clone())
+            cmds.call("agri", "export_file", "[\"pack_list.csv\",${agri_core.sql_quote(csv)},false,true]")
+        }
+        .ExportPackHtml => {
+            let html = agri_core.export_pack_list_html(s.ledger.pack_rows, s.ledger.today)
+            cmds.call("agri", "export_file", "[\"pack_list.html\",${agri_core.sql_quote(html)},false,true]")
+        }
+
+        // --- AGENT MULTI-THREAD & TOOL-CALLING ---
+        .SelectThread(id) => { s.active_thread_id = move id; cmds.haptic(.Select) }
+        .NewThread => {
+            let tid = "t-${s.ledger.threads.len() + 1}"
+            let tag = if s.mode is .Agritourism { "Agri Tour Chat" } else { "Prod Ops Chat" }
+            s.ledger.threads.push(agri_core.ChatThread { id: tid.clone(), title: "$tag #${s.ledger.threads.len() + 1}", mode: s.mode, pinned: false })
+            s.active_thread_id = move tid
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Success)
+        }
+        .PinActiveThread => {
+            let idx = active_thread_idx(s)
+            if idx < s.ledger.threads.len() {
+                s.ledger.threads[idx].pinned = !s.ledger.threads[idx].pinned
+                persist_all(mut s, mut cmds)
+            }
+        }
+        .DeleteActiveThread => {
+            if s.ledger.threads.len() <= 1 { return }
+            let next: Vec<agri_core.ChatThread> = []
+            for th in s.ledger.threads {
+                if th.id != s.active_thread_id { next.push(th.clone()) }
+            }
+            s.ledger.threads = move next
+            s.active_thread_id = s.ledger.threads[0].id.clone()
+            persist_all(mut s, mut cmds)
+        }
+        .EditChatInput(t) => { s.chat_input = move t }
+        .RunQuickSlash(cmd) => {
+            s.chat_input = move cmd
+            cmds.send(.SendChat)
+        }
+        .SendChat => {
+            let q = s.chat_input.trim().clone()
+            if q.len() == 0 || s.chat_busy { return }
+            s.chat_input = ""
+            s.chat_steps = 0
+            s.chat_repeats = 0
+            s.last_tool_sig = ""
+            append_msg(mut s, "user", q.clone(), "operator", "")
+
+            if agri_core.run_offline_slash_command(mut s.ledger, s.mode, q) is .Some(reply) {
+                append_msg(mut s, "assistant", reply, "offline-tool", "")
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Success)
+                return
+            }
+            persist_all(mut s, mut cmds)
+            trigger_llm_turn(mut s)
+        }
+        .LlmReply(ok, status, body) => {
+            if ok && status >= 200 && status < 300 {
+                handle_parsed_llm_turn(mut s, move body, "${agri_core.provider_name(s.llm_provider)} ($status)", mut cmds)
+            } else {
+                s.chat_busy = false
+                append_msg(mut s, "assistant", "${agri_core.provider_name(s.llm_provider)} error (HTTP $status): $body", "error", "")
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Error)
+            }
+        }
+        .ApprovePendingTool => {
+            let pending = std.mem.replace(mut s.pending_tool, .None)
+            if move pending is .Some(tc) {
+                let res = agri_core.execute_agent_tool(mut s.ledger, s.mode, tc.clone())
+                let out_txt = match res {
+                    .Ok(o) => "HITL APPROVED -> $o"
+                    .Err(e) => "HITL BLOCKED -> $e"
+                }
+                append_msg(mut s, "tool", out_txt, "hitl-approved", "${tc.name}(${tc.args_json})")
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Success)
+                trigger_llm_turn(mut s)
+            }
+        }
+        .DenyPendingTool => {
+            let pending = std.mem.replace(mut s.pending_tool, .None)
+            if move pending is .Some(tc) {
+                append_msg(mut s, "tool", "OPERATOR DENIED mutating tool '${tc.name}'.", "hitl-denied", tc.name)
+                persist_all(mut s, mut cmds)
+            }
+        }
+
+        // --- CONFIG, BYOK, LLAMA.CPP & LAN SYNC ---
+        .CycleProvider => {
+            s.llm_provider = match s.llm_provider {
+                .OnDeviceLlama => .LocalLlama
+                .LocalLlama => .Ollama
+                .Ollama => .Groq
+                .Groq => .Gemini
+                .Gemini => .OpenRouter
+                .OpenRouter => .NvidiaNim
+                .NvidiaNim => .Anthropic
+                .Anthropic => .OpenAI
+                .OpenAI => .OnDeviceLlama
+            }
+            s.llm_url = ""
+            s.llm_model = ""
+            cmds.haptic(.Select)
+        }
+        .ToggleNetPolicy => {
+            s.net_policy = if s.net_policy is .OfflinePrivate { .CloudBurst } else { .OfflinePrivate }
+            s.status_banner = if s.net_policy is .OfflinePrivate { "Policy: OFFLINE_PRIVATE (cloud LLM blocked)" } else { "Policy: CLOUD_BURST (BYOK cloud enabled)" }
+            cmds.haptic(.Select)
+        }
+        .EditLlmUrl(t) => { s.llm_url = move t }
+        .EditLlmModel(t) => { s.llm_model = move t }
+        .EditLlmKey(t) => { s.llm_api_key = move t }
+        .SaveLlmVault => {
+            let k = agri_core.sql_quote("agri_byok_key")
+            let v = agri_core.sql_quote(s.llm_api_key.trim())
+            cmds.call("secure", "set", "[$k,$v]")
+            s.status_banner = "Saved ${agri_core.provider_name(s.llm_provider)} key in AndroidKeyStore AES-GCM"
+            cmds.haptic(.Success)
+        }
+        .TestProviderPing => {
+            if s.llm_provider is .OnDeviceLlama {
+                cmds.call("llama", "info", "[]")
+            } else {
+                s.ping_seq += 1
+            }
+        }
+        .DownloadSmallGguf => {
+            let url = agri_core.sql_quote("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf")
+            let fn_q = agri_core.sql_quote(s.llama_model_file)
+            cmds.call("llama", "download", "[$url,$fn_q]")
+            s.status_banner = "Downloading Qwen2.5-0.5B Q4_K_M GGUF (~390MB) to BloodFiles/models/..."
+        }
+        .LoadOnDeviceGguf => {
+            let fn_q = agri_core.sql_quote(s.llama_model_file)
+            cmds.call("llama", "load", "[$fn_q]")
+            s.status_banner = "Loading ${s.llama_model_file} into ARM64 llama.cpp..."
+        }
+        .UnloadOnDeviceGguf => {
+            cmds.call("llama", "unload", "[]")
+        }
+        .EditHubUrl(t) => { s.hub_url = move t }
+        .SyncPullHub => { s.sync_kind = "pull"; s.sync_seq += 1; s.status_banner = "Pulling snapshot from ${s.hub_url}..." }
+        .SyncPushHub => { s.sync_kind = "push"; s.sync_seq += 1; s.status_banner = "Pushing snapshot to ${s.hub_url}..." }
+        .BackupSqliteFile => { cmds.call("agri", "backup_sqlite", "[]") }
+        .AskResetBlank => {
+            cmds.ask("Start Blank Farm?", "Erase demo data and initialize an empty relational SQLite farm?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Start Blank", msg: .ConfirmResetBlank, danger: true }
+            ])
+        }
+        .ConfirmResetBlank => {
+            s.ledger = agri_core.blank_ledger()
+            s.active_thread_id = "t-main"
+            s.status_banner = "Started Blank Farm in relational SQLite"
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Warning)
+        }
+        .AskResetDemo => {
+            cmds.ask("Reset Demo Farm?", "Restore seeded demo farm across all 7 domains?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Reset Demo", msg: .ConfirmResetDemo }
+            ])
+        }
+        .ConfirmResetDemo => {
+            s.ledger = agri_core.seed_ledger()
+            s.active_thread_id = "t-main"
+            s.status_banner = "Restored Demo Farm in relational SQLite"
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Success)
+        }
+        .CancelDialog => ()
+    }
+}
+
+// ---------- PALETTE & NATIVE SVG CHARTS ----------
+
+@derive(Copy)
+struct Palette {
+    bg: native.Color
+    card: native.Color
+    card_alt: native.Color
+    ink: native.Color
+    muted: native.Color
+    border: native.Color
+    accent: native.Color
+    danger: native.Color
+    warn: native.Color
+}
+
+priv fn palette(s: State) -> Palette {
+    let accent = if s.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
+    if s.dark {
+        Palette { bg: native.rgb(0x000000), card: native.rgb(0x0d120f), card_alt: native.rgb(0x162019), ink: native.rgb(0xf1f8f2), muted: native.rgb(0x9eb3a3), border: native.rgb(0x26352a), accent, danger: native.rgb(0xef5350), warn: native.rgb(0xf59e0b) }
+    } else {
+        Palette { bg: native.rgb(0xf4f6f4), card: native.rgb(0xffffff), card_alt: native.rgb(0xebf0ec), ink: native.rgb(0x111b13), muted: native.rgb(0x455a4a), border: native.rgb(0xc8d6cb), accent, danger: native.rgb(0xb71c1c), warn: native.rgb(0xb45309) }
+    }
+}
+
+priv fn draw_card(mut v: native.View<Msg>, id: str, pal: Palette, body: |mut native.View<Msg>|) {
+    v.col(id, native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, radius: 12.0, padding: 12.0, gap: 8.0 }, body)
+}
+
+priv fn draw_button(mut v: native.View<Msg>, id: str, label: str, bg: native.Color, fg: native.Color, move msg: Msg) {
+    v.button(id, label, move msg, native.Style { background: bg, color: fg, font_size: 12.0, weight: .Bold, radius: 9.0, padding_x: 10.0, padding_y: 8.0, min_height: 40.0 })
+}
+
+priv fn draw_input(mut v: native.View<Msg>, id: str, value: str, placeholder: str, pal: Palette, width_fixed: f32, send: |move str| -> Msg) {
+    let st = if width_fixed > 0.0 {
+        native.Style { width: width_fixed, background: pal.card_alt, color: pal.ink, radius: 8.0, padding: 8.0, min_height: 40.0, font_size: 13.0 }
+    } else {
+        native.Style { flex: 1.0, background: pal.card_alt, color: pal.ink, radius: 8.0, padding: 8.0, min_height: 40.0, font_size: 13.0 }
+    }
+    v.field(id, value, native.Field { placeholder: placeholder.clone() }, st, send)
+}
+
+priv fn draw_dag_svg(mut v: native.View<Msg>, s: State, pal: Palette) {
+    v.svg("dag_svg", native.Svg { width: 340.0, height: 148.0, vb_width: 340.0, vb_height: 148.0 }, native.Style { height: 148.0, width_pct: 100.0, radius: 8.0 }) { mut g =>
+        g.rect("bg", 0.0, 0.0, 340.0, 148.0, 8.0, 8.0, native.Shape { fill: .Solid(pal.card_alt) })
+        let edge_sh = native.Shape { stroke: .Solid(pal.muted), stroke_width: 2.0 }
+        g.line("e1", 72.0, 38.0, 132.0, 26.0, edge_sh)
+        g.line("e2", 72.0, 38.0, 132.0, 74.0, edge_sh)
+        g.line("e3", 204.0, 26.0, 256.0, 20.0, edge_sh)
+        g.line("e4", 204.0, 26.0, 256.0, 56.0, edge_sh)
+        g.line("e5", 204.0, 74.0, 256.0, 92.0, edge_sh)
+        let xs: Vec<f32> = [8.0, 132.0, 132.0, 256.0, 256.0, 256.0, 8.0, 132.0, 256.0]
+        let ys: Vec<f32> = [24.0, 12.0, 60.0, 6.0, 42.0, 78.0, 108.0, 108.0, 114.0]
+        let max_n = if s.ledger.lots.len() < 9 { s.ledger.lots.len() } else { 9 }
+        for i in 0..max_n {
+            let lot = s.ledger.lots[i]
+            let col = if lot.health == "contaminated" { pal.danger } else if lot.health == "suspect" { pal.warn } else if lot.id == s.selected_lot_id { pal.accent } else { native.rgb(0x2e4033) }
+            g.rect("n_$i", xs[i], ys[i], 72.0, 24.0, 6.0, 6.0, native.Shape { fill: .Solid(col) })
+        }
+    }
+}
+
+priv fn draw_interactive_map_svg(mut v: native.View<Msg>, s: State, pal: Palette) {
+    v.svg("map_svg", native.Svg { width: 340.0, height: 180.0, vb_width: 340.0, vb_height: 180.0 }, native.Style { height: 180.0, width_pct: 100.0, radius: 10.0 }) { mut g =>
+        g.rect("bg", 0.0, 0.0, 340.0, 180.0, 10.0, 10.0, native.Shape { fill: .Solid(if s.dark { native.rgb(0x09100b) } else { native.rgb(0xe6efe8) }) })
+        let grid_sh = native.Shape { stroke: .Solid(pal.border), stroke_width: 1.0 }
+        for gx in 0..6 {
+            let x = (20 + gx * 60).to_f32()
+            g.line("gx_$gx", x, 10.0, x, 170.0, grid_sh)
+        }
+        for gy in 0..4 {
+            let y = (20 + gy * 44).to_f32()
+            g.line("gy_$gy", 10.0, y, 330.0, y, grid_sh)
+        }
+        // REI 30m buffer circles
+        for i in 0..s.ledger.lockouts.len() {
+            let l = s.ledger.lockouts[i]
+            let px = (170.0 + ((l.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+            let py = (90.0 - ((l.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+            let rad = (22.0 * s.map_zoom).to_f32()
+            g.circle("rei_$i", px, py, rad, native.Shape { fill: .Solid(pal.danger), fill_opacity: 0.25, stroke: .Solid(pal.danger), stroke_width: 2.0 })
+        }
+        // Structures (2D Plan OR 3D Isometric Gable Prism!)
+        for i in 0..s.ledger.structures.len() {
+            let st = s.ledger.structures[i]
+            if s.mode is .Agritourism && !(st.mode is .Agritourism) { continue }
+            let px = (170.0 + ((st.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+            let py = (90.0 - ((st.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+            let wall_col = if st.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
+            let roof_col = if st.mode is .Agritourism { native.rgb(0xf59e0b) } else { native.rgb(0x2e7d32) }
+            if s.map_isometric {
+                let x1 = (px - 18.0).to_i64()
+                let x2 = px.to_i64()
+                let x3 = (px + 18.0).to_i64()
+                let y_bot = (py + 14.0).to_i64()
+                let y_mid = (py + 6.0).to_i64()
+                let y_eave = (py - 6.0).to_i64()
+                let y_top = (py - 18.0).to_i64()
+                g.path("w_$i", "M $x1 $y_mid L $x2 $y_bot L $x3 $y_mid L $x3 $y_eave L $x2 $py L $x1 $y_eave Z", native.Shape { fill: .Solid(wall_col) })
+                g.path("r_$i", "M $x1 $y_eave L $x2 $y_top L $x3 $y_eave L $x2 $py Z", native.Shape { fill: .Solid(roof_col) })
+            } else {
+                g.rect("b_$i", px - 18.0, py - 10.0, 36.0, 20.0, 3.0, 3.0, native.Shape { fill: .Solid(wall_col) })
+            }
+        }
+        // Center tap-to-place crosshair
+        let pin_sh = native.Shape { fill: .None, stroke: .Solid(native.rgb(0x22c55e)), stroke_width: 2.0 }
+        g.circle("pin_c", 170.0, 90.0, 7.0, pin_sh)
+        g.line("pin_h", 158.0, 90.0, 182.0, 90.0, pin_sh)
+        g.line("pin_v", 170.0, 78.0, 170.0, 102.0, pin_sh)
+    }
+}
+
+// ---------- VIEW TREE ----------
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    let pal = palette(s)
+
+    // Lifecycle native side-effects
+    v.load("agri_ledger_v2", { move r => Msg.InitDone(r.ok, move r.body) })
+    v.call("key_init", "secure", "get", "[\"agri_byok_key\"]", { move r => Msg.KeyLoaded(r.ok, move r.body) })
+    v.call("llama_init", "llama", "info", "[]", { move r => Msg.LlamaInfoDone(r.ok, move r.body) })
+    v.call("sql_init", "sqlite", "batch", "[${agri_core.android_sqlite_init_batch_json()}]", { move r => Msg.SqlInited(r.ok, move r.body) })
+
+    if s.sql_ready && s.sql_sync_seq > 0 {
+        let sync_args = "[${agri_core.android_sqlite_sync_batch_json(s.ledger)}]"
+        v.call("sql_sync_${s.sql_sync_seq}", "sqlite", "batch", sync_args, { move r => Msg.SqlSynced(r.ok, move r.body) })
+    }
+
+    if s.llama_gen_seq > 0 {
+        let p_q = agri_core.sql_quote(s.llama_gen_prompt)
+        v.call("llama_gen_${s.llama_gen_seq}", "llama", "generate", "[$p_q,256]", { move r => Msg.LlamaGenDone(r.ok, move r.body) })
+    }
+
+    if s.chat_req_seq > 0 && s.chat_busy && !(s.llm_provider is .OnDeviceLlama) {
+        let idx = active_thread_idx(s)
+        let msgs = s.ledger.threads[idx].messages.clone()
+        let last_q = if !msgs.is_empty() { msgs[msgs.len() - 1].text.clone() } else { "" }
+        let sys = agri_core.build_farm_system_prompt(s.ledger, s.mode, last_q)
+        match agri_core.build_multi_turn_llm_request(s.llm_provider, s.net_policy, s.llm_url, s.llm_model, s.llm_api_key, sys, msgs) {
+            .Ok(spec) => {
+                let req = native.Request { url: spec.url, method: spec.method, body: spec.body, headers: spec.headers }
+                v.fetch("llm_${s.chat_req_seq}", req, { move r => Msg.LlmReply(r.ok, r.status, move r.body) })
+            }
+            .Err(err) => {
+                v.call("llm_err_${s.chat_req_seq}", "crypto", "randomUUID", "[]", { move _r => Msg.LlmReply(false, 403, err.clone()) })
+            }
+        }
+    }
+
+    if s.ping_seq > 0 {
+        match agri_core.build_ping_request(s.llm_provider, s.llm_url, s.llm_model, s.llm_api_key) {
+            .Ok(spec) => {
+                let req = native.Request { url: spec.url, method: spec.method, body: spec.body, headers: spec.headers }
+                v.fetch("ping_${s.ping_seq}", req, { move r => Msg.PingDone(r.ok, r.status, move r.body) })
+            }
+            .Err(e) => {
+                v.call("ping_err_${s.ping_seq}", "crypto", "randomUUID", "[]", { move _r => Msg.PingDone(false, 400, e.clone()) })
+            }
+        }
+    }
+
+    if s.sync_seq > 0 {
+        let base = s.hub_url.trim()
+        if s.sync_kind == "pull" {
+            let req = native.Request { url: "$base/api/sync/export", method: "GET", body: "", headers: [] }
+            v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
+        } else {
+            let payload = std.json.encode(s.ledger)
+            let req = native.Request { url: "$base/api/sync/import", method: "POST", body: move payload, headers: [("Content-Type", "application/json")] }
+            v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
+        }
+    }
+
+    v.col("root", native.Style { flex: 1.0, background: pal.bg, padding_top: 34.0, padding_bottom: 12.0 }) { mut r =>
+        // HEADER
+        r.col("header", native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, padding_x: 12.0, padding_y: 8.0, gap: 6.0 }) { mut h =>
+            h.row("top", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut tr =>
+                tr.col("brand", native.Style { flex: 1.0, gap: 2.0 }) { mut br =>
+                    br.text("t", "AgriOS Blood Native", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    let db_tag = if s.sql_ready { "21-Table SQLite LIVE" } else { "Booting SQLite..." }
+                    let llm_tag = if s.llama_loaded { "ARM64 GGUF ON" } else { "BYOK/Offline" }
+                    br.text("sub", "$db_tag · $llm_tag", native.Style { color: pal.muted, font_size: 10.5 })
+                }
+                tr.row("toggles", native.Style { gap: 4.0, align: .Center }) { mut tg =>
+                    let p_bg = if s.mode is .Production { pal.accent } else { pal.card_alt }
+                    let p_fg = if s.mode is .Production { native.WHITE } else { pal.ink }
+                    let a_bg = if s.mode is .Agritourism { pal.accent } else { pal.card_alt }
+                    let a_fg = if s.mode is .Agritourism { native.WHITE } else { pal.ink }
+                    draw_button(mut tg, "m_p", "Prod", p_bg, p_fg, .SetMode(.Production))
+                    draw_button(mut tg, "m_a", "Agri", a_bg, a_fg, .SetMode(.Agritourism))
+                    draw_button(mut tg, "dk", if s.dark { "Day" } else { "Dark" }, pal.card_alt, pal.ink, .ToggleDark(!s.dark))
+                }
+            }
+            if s.error_banner.len() > 0 {
+                h.row("eb", native.Style { background: pal.danger, radius: 8.0, padding: 7.0 }) { mut b =>
+                    b.text("t", s.error_banner, native.Style { color: native.WHITE, font_size: 11.0, weight: .Bold })
+                }
+            } else if s.status_banner.len() > 0 {
+                h.row("sb", native.Style { background: pal.card_alt, border_color: pal.accent, border_width: 1.0, radius: 8.0, padding: 7.0 }) { mut b =>
+                    b.text("t", s.status_banner, native.Style { color: pal.ink, font_size: 11.0 })
+                }
+            }
+        }
+
+        // BODY
+        r.col("body", native.Style { flex: 1.0 }) { mut body =>
+            match s.tab {
+                .Ops => {
+                    body.scroll("ops_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        if s.mode is .Production {
+                            draw_card(mut sc, "crops_c", pal) { mut c =>
+                                c.text("h", "Crops, Beds, Rotation & Spray PHI (${s.ledger.beds.len()} beds, ${s.ledger.crops.len()} plans)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                                c.row("bed_add", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "bi", s.new_bed_name, "New Bed Name", pal, 0.0, { move t => Msg.EditBedName(move t) })
+                                    draw_button(mut rw, "ba", "+ Bed", pal.accent, native.WHITE, .AddBed)
+                                }
+                                c.row("cp_in", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_button(mut rw, "cb", s.new_crop_bed, pal.card_alt, pal.ink, .CycleCropBed)
+                                    draw_input(mut rw, "cv", s.new_crop_variety, "Variety", pal, 0.0, { move t => Msg.EditCropVariety(move t) })
+                                    draw_button(mut rw, "ic", if s.new_crop_intercrop { "Inter:ON" } else { "Inter:OFF" }, pal.card_alt, pal.ink, .ToggleCropIntercrop(!s.new_crop_intercrop))
+                                }
+                                c.row("cp_ac", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_button(mut rw, "add", "+ Crop Plan", pal.accent, native.WHITE, .AddCropPlan)
+                                    draw_button(mut rw, "phi", "Test PHI Block", pal.danger, native.WHITE, .TestPhiHarvestBlock)
+                                    draw_button(mut rw, "harv", "Safe Harvest", pal.card_alt, pal.ink, .LogSafeHarvest)
+                                }
+                                c.row("sp_in", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "sp", s.new_spray_product, "Spray Product", pal, 0.0, { move t => Msg.EditSprayProduct(move t) })
+                                    draw_button(mut rw, "sb", "Log Spray REI/PHI", pal.warn, native.WHITE, .LogSprayLockout)
+                                }
+                            }
+                            draw_card(mut sc, "nf_c", pal) { mut c =>
+                                c.text("h", "Nursery Peak Benches & Bast Fiber (5-Stage + DAG)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                                c.row("nb", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_button(mut rw, "a1", "+2000cm2 Bench", pal.accent, native.WHITE, .AddBenchAlloc)
+                                    draw_button(mut rw, "a2", "Test Overflow", pal.danger, native.WHITE, .TestBenchOverflow)
+                                    draw_button(mut rw, "cf", "Cut-Flowers", pal.card_alt, pal.ink, .ReconcileFlowers)
+                                }
+                                c.row("fb", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "fm", s.new_fiber_moist, "Moisture %", pal, 0.0, { move t => Msg.EditFiberMoist(move t) })
+                                    draw_button(mut rw, "fb1", "Test >14%", pal.danger, native.WHITE, .TestFiberMoistureBlock)
+                                    draw_button(mut rw, "fb2", "Decorticate->DAG", pal.accent, native.WHITE, .AdvanceFiberDecorticate)
+                                }
+                            }
+                            draw_card(mut sc, "lv_c", pal) { mut c =>
+                                let adg = if !s.ledger.animals.is_empty() { agri_core.compute_adg(s.ledger.animals[0].weight1_kg, s.ledger.animals[0].weight2_kg, s.ledger.animals[0].days_between) } else { 0.0 }
+                                c.text("h", "Livestock ADG (${adg}kg/d), Vet Lock & FSMA 204 Merge", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                                c.row("lp", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "pd", s.new_paddock, "Paddock", pal, 0.0, { move t => Msg.EditPaddock(move t) })
+                                    draw_button(mut rw, "mv", "Move Paddock", pal.card_alt, pal.ink, .MoveSteerPaddock)
+                                }
+                                c.row("lw", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "wt", s.new_weight_str, "Weight kg", pal, 0.0, { move t => Msg.EditWeight(move t) })
+                                    draw_button(mut rw, "wb", "Log Weight->ADG", pal.accent, native.WHITE, .LogSteerWeight)
+                                    draw_button(mut rw, "fsma", "FSMA Egg Merge", pal.card_alt, pal.ink, .MergeCoopEggsFsma)
+                                }
+                                c.row("vt", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "vm", s.new_vet_med, "Medicine", pal, 0.0, { move t => Msg.EditVetMed(move t) })
+                                    draw_button(mut rw, "vr", "HITL Vet Lock", pal.warn, native.WHITE, .AskRecordVet)
+                                    draw_button(mut rw, "vs", "Test Sale Block", pal.danger, native.WHITE, .TestVetSaleBlock)
+                                }
+                            }
+                        } else {
+                            draw_card(mut sc, "ag_tr", pal) { mut c =>
+                                c.text("h", "Agritourism ADA Trails (<= 8.0% Grade) & Tours", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                                c.row("ti", native.Style { gap: 6.0 }) { mut rw =>
+                                    draw_input(mut rw, "tn", s.new_trail_name, "Trail Name", pal, 0.0, { move t => Msg.EditTrailName(move t) })
+                                    draw_input(mut rw, "tg", s.new_trail_grade, "Grade %", pal, 78.0, { move t => Msg.EditTrailGrade(move t) })
+                                    draw_button(mut rw, "ta", "+ Trail", pal.accent, native.WHITE, .AddAdaTrail)
+                                }
+                                for tr in s.ledger.trails {
+                                    c.text("tr_${tr.id}", "• ${tr.name}: ${tr.length_m}m @ ${tr.grade_pct}% (ADA PASS)", native.Style { color: pal.ink, font_size: 11.5 })
+                                }
+                            }
+                            draw_card(mut sc, "ag_rei", pal) { mut c =>
+                                c.text("h", "Live REI / Biosecurity Visitor Exclusions (${s.ledger.lockouts.len()})", native.Style { color: pal.danger, font_size: 13.5, weight: .Bold })
+                                for l in s.ledger.lockouts {
+                                    c.text("lk_${l.id}", "BLOCKED 30m: ${l.asset_name} (${l.product}) REI->${l.rei_until}", native.Style { color: pal.ink, font_size: 11.5 })
+                                }
+                            }
+                        }
+                        draw_card(mut sc, "fn_c", pal) { mut c =>
+                            c.text("h", "SQLite Field Notes (${s.ledger.field_logs.len()})", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            c.row("fnr", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_input(mut rw, "fni", s.field_note, "Log persistent field note...", pal, 0.0, { move t => Msg.EditFieldNote(move t) })
+                                draw_button(mut rw, "fns", "Save", pal.accent, native.WHITE, .SaveFieldNote)
+                            }
+                            for fl in s.ledger.field_logs {
+                                c.text("fl_${fl.id}", "• ${fl.created_at}: ${fl.note}", native.Style { color: pal.muted, font_size: 11.0 })
+                            }
+                        }
+                    }
+                }
+                .Dag => {
+                    body.scroll("dag_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        draw_card(mut sc, "dg_svg", pal) { mut c =>
+                            c.text("h", "Universal M:N Lineage DAG (${s.ledger.lots.len()} lots, ${s.ledger.edges.len()} edges)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            draw_dag_svg(mut c, s, pal)
+                            c.row("acts", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "ex", "Split/Expand", pal.accent, native.WHITE, .ExpandSelectedLot)
+                                draw_button(mut rw, "mg", "M:1 Merge", pal.card_alt, pal.ink, .MergeMushroomBlocks)
+                                draw_button(mut rw, "fl", "+0.35kg Flush", pal.card_alt, pal.ink, .LogSelectedFlush)
+                            }
+                            c.row("acts2", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "ct", "HITL Flag Contam", pal.danger, native.WHITE, .AskContaminateSelected)
+                                draw_button(mut rw, "zp", "Share WOLS ZPL", pal.card_alt, pal.ink, .ShareSelectedZpl)
+                            }
+                        }
+                        draw_card(mut sc, "dg_list", pal) { mut c =>
+                            c.text("h", "Tap Lot Node to Inspect (Active: ${s.selected_lot_id})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                            for l in s.ledger.lots {
+                                let bg = if l.id == s.selected_lot_id { pal.accent } else { pal.card_alt }
+                                let fg = if l.id == s.selected_lot_id { native.WHITE } else { pal.ink }
+                                let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+                                draw_button(mut c, "lot_${l.id}", "${l.tlc} · ${l.stage} · ${l.health} · BE ${be}%", bg, fg, .SelectLot(l.id.clone()))
+                            }
+                        }
+                    }
+                }
+                .Map3D => {
+                    body.scroll("map_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        draw_card(mut sc, "mp_c", pal) { mut c =>
+                            let proj = if s.map_isometric { "3D Iso" } else { "2D GIS" }
+                            c.text("h", "Interactive GIS / 3D Isometric ($proj · Pin ${s.cursor_lat}, ${s.cursor_lon})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                            draw_interactive_map_svg(mut c, s, pal)
+                            c.row("nav1", native.Style { gap: 4.0 }) { mut rw =>
+                                draw_button(mut rw, "iso", proj, pal.accent, native.WHITE, .ToggleIsometric(!s.map_isometric))
+                                draw_button(mut rw, "pn", "N", pal.card_alt, pal.ink, .MapPan(0.0002, 0.0))
+                                draw_button(mut rw, "ps", "S", pal.card_alt, pal.ink, .MapPan(-0.0002, 0.0))
+                                draw_button(mut rw, "pw", "W", pal.card_alt, pal.ink, .MapPan(0.0, -0.0002))
+                                draw_button(mut rw, "pe", "E", pal.card_alt, pal.ink, .MapPan(0.0, 0.0002))
+                                draw_button(mut rw, "zi", "+", pal.card_alt, pal.ink, .MapZoom(0.25))
+                                draw_button(mut rw, "zo", "-", pal.card_alt, pal.ink, .MapZoom(-0.25))
+                            }
+                            draw_input(mut c, "sp", s.struct_prompt, "e.g. 14m x 8m gothic greenhouse", pal, 0.0, { move t => Msg.EditStructPrompt(move t) })
+                            c.row("sa", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_input(mut rw, "ag", s.struct_ada_grade, "ADA%", pal, 70.0, { move t => Msg.EditAdaGrade(move t) })
+                                draw_button(mut rw, "pre", "Preset", pal.card_alt, pal.ink, .LoadModePreset)
+                                draw_button(mut rw, "syn", "Synthesize (HITL)", pal.accent, native.WHITE, .SynthesizeStructure)
+                                draw_button(mut rw, "rei", "Test REI", pal.danger, native.WHITE, .TestReiExclusionBlock)
+                            }
+                            c.row("ex", native.Style { gap: 4.0 }) { mut rw =>
+                                draw_button(mut rw, "glb", "Export .GLB", pal.accent, native.WHITE, .ExportLatestGlb)
+                                draw_button(mut rw, "stp", ".STEP", pal.card_alt, pal.ink, .ExportLatestStep)
+                                draw_button(mut rw, "kml", ".KML", pal.card_alt, pal.ink, .ExportModeKml)
+                                draw_button(mut rw, "gj", ".GeoJSON", pal.card_alt, pal.ink, .ExportModeGeojson)
+                                draw_button(mut rw, "ik", "+KML", pal.card_alt, pal.ink, .ImportSampleKml)
+                            }
+                        }
+                        draw_card(mut sc, "st_list", pal) { mut c =>
+                            c.text("h", "Committed Structures (${s.ledger.structures.len()})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                            for st in s.ledger.structures {
+                                c.text("s_${st.id}", "• ${st.name} (${st.length_m}x${st.width_m}m, ${st.rainwater_l_yr} L/yr) — ${st.bom_summary}", native.Style { color: pal.muted, font_size: 11.0 })
+                            }
+                        }
+                    }
+                }
+                .Csa => {
+                    body.scroll("csa_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        draw_card(mut sc, "cs_new", pal) { mut c =>
+                            c.text("h", "Atomic CSA Shares, 15-Min Holds & Cutoff Swaps", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            c.row("sn", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_input(mut rw, "st", s.new_sku_title, "New Share / Tour SKU", pal, 0.0, { move t => Msg.EditSkuTitle(move t) })
+                                draw_button(mut rw, "sa", "+ SKU", pal.accent, native.WHITE, .AddCsaSku)
+                            }
+                            for item in s.ledger.csa {
+                                c.row("ci_${item.id}", native.Style { justify: .Between, align: .Center, gap: 6.0, background: pal.card_alt, radius: 8.0, padding: 8.0 }) { mut rw =>
+                                    rw.text("t", "${item.title} (${item.qty_available}/${item.qty_total})", native.Style { flex: 1.0, color: pal.ink, font_size: 12.0, weight: .Bold })
+                                    draw_button(mut rw, "r_${item.id}", "Reserve -1", pal.accent, native.WHITE, .ReserveCsa(item.id.clone()))
+                                    draw_button(mut rw, "s_${item.id}", "+5", pal.card, pal.ink, .RestockCsa(item.id.clone()))
+                                }
+                            }
+                            c.row("hc", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "sw", "Sweep 15m Holds (${s.ledger.holds.len()})", pal.warn, native.WHITE, .SweepHolds)
+                                draw_button(mut rw, "sp", "Cutoff Swap", pal.card_alt, pal.ink, .ApplyMemberSwap)
+                                draw_button(mut rw, "pc", "CSV", pal.accent, native.WHITE, .ExportPackCsv)
+                                draw_button(mut rw, "ph", "HTML", pal.card_alt, pal.ink, .ExportPackHtml)
+                            }
+                        }
+                    }
+                }
+                .Agent => {
+                    body.scroll("ag_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        draw_card(mut sc, "th_c", pal) { mut c =>
+                            c.text("h", "Multi-Thread Agent OS (${agri_core.provider_name(s.llm_provider)})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                            c.row("th_btns", native.Style { gap: 4.0, wrap: true }) { mut rw =>
+                                for th in s.ledger.threads {
+                                    let bg = if th.id == s.active_thread_id { pal.accent } else { pal.card_alt }
+                                    let fg = if th.id == s.active_thread_id { native.WHITE } else { pal.ink }
+                                    let pin = if th.pinned { "* " } else { "" }
+                                    draw_button(mut rw, "th_${th.id}", "$pin${th.title}", bg, fg, .SelectThread(th.id.clone()))
+                                }
+                                draw_button(mut rw, "nt", "+ Thread", pal.card_alt, pal.ink, .NewThread)
+                                draw_button(mut rw, "pt", "Pin", pal.card_alt, pal.ink, .PinActiveThread)
+                                draw_button(mut rw, "dt", "Del", pal.danger, native.WHITE, .DeleteActiveThread)
+                            }
+                            c.row("qs", native.Style { gap: 4.0, wrap: true }) { mut rw =>
+                                draw_button(mut rw, "q1", "/status", pal.card_alt, pal.ink, .RunQuickSlash("/status"))
+                                draw_button(mut rw, "q2", "/withdrawals", pal.card_alt, pal.ink, .RunQuickSlash("/withdrawals"))
+                                draw_button(mut rw, "q3", "/memory", pal.card_alt, pal.ink, .RunQuickSlash("/memory spinosad"))
+                                draw_button(mut rw, "q4", "/skills", pal.card_alt, pal.ink, .RunQuickSlash("/skills crop-planner"))
+                            }
+                            c.row("ci", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_input(mut rw, "in", s.chat_input, "Ask Founder OS or /slash...", pal, 0.0, { move t => Msg.EditChatInput(move t) })
+                                draw_button(mut rw, "snd", if s.chat_busy { "Step ${s.chat_steps}..." } else { "Send" }, pal.accent, native.WHITE, .SendChat)
+                            }
+                        }
+                        let idx = active_thread_idx(s)
+                        if idx < s.ledger.threads.len() {
+                            draw_card(mut sc, "ms_c", pal) { mut c =>
+                                for m in s.ledger.threads[idx].messages {
+                                    let bg = if m.role == "user" { pal.accent } else if m.role == "tool" { pal.card } else { pal.card_alt }
+                                    let fg = if m.role == "user" { native.WHITE } else { pal.ink }
+                                    c.col("m_${m.id}", native.Style { background: bg, border_color: pal.border, border_width: 1.0, radius: 8.0, padding: 8.0, gap: 2.0 }) { mut b =>
+                                        b.text("meta", "${m.role} · ${m.meta} ${m.tool_trace}", native.Style { color: if m.role == "user" { native.rgb(0xdddddd) } else { pal.muted }, font_size: 9.5 })
+                                        b.text("body", m.text, native.Style { color: fg, font_size: 12.0 })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .Config => {
+                    body.scroll("cfg_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                        draw_card(mut sc, "ll_c", pal) { mut c =>
+                            c.text("h", "On-Device ARM64 llama.cpp (Zero-PC GGUF)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            c.text("st", s.llama_status, native.Style { color: pal.muted, font_size: 11.0 })
+                            c.row("la", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "dl", "1-Tap Qwen 0.5B GGUF", pal.accent, native.WHITE, .DownloadSmallGguf)
+                                draw_button(mut rw, "ld", "Load GGUF", pal.card_alt, pal.ink, .LoadOnDeviceGguf)
+                                draw_button(mut rw, "ul", "Unload", pal.danger, native.WHITE, .UnloadOnDeviceGguf)
+                            }
+                        }
+                        draw_card(mut sc, "by_c", pal) { mut c =>
+                            c.text("h", "BYOK Vault & Network Policy", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            c.row("pr", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "cp", agri_core.provider_name(s.llm_provider), pal.accent, native.WHITE, .CycleProvider)
+                                let p_lbl = if s.net_policy is .OfflinePrivate { "OfflinePrivate" } else { "CloudBurst" }
+                                draw_button(mut rw, "np", p_lbl, pal.warn, native.WHITE, .ToggleNetPolicy)
+                            }
+                            draw_input(mut c, "u", s.llm_url, agri_core.provider_default_url(s.llm_provider), pal, 0.0, { move t => Msg.EditLlmUrl(move t) })
+                            draw_input(mut c, "m", s.llm_model, agri_core.provider_default_model(s.llm_provider), pal, 0.0, { move t => Msg.EditLlmModel(move t) })
+                            draw_input(mut c, "k", s.llm_api_key, "API Key (AndroidKeyStore AES-GCM)", pal, 0.0, { move t => Msg.EditLlmKey(move t) })
+                            c.row("sv", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "sk", "Save Key", pal.accent, native.WHITE, .SaveLlmVault)
+                                draw_button(mut rw, "pg", "Test Ping", pal.card_alt, pal.ink, .TestProviderPing)
+                            }
+                        }
+                        draw_card(mut sc, "sy_c", pal) { mut c =>
+                            c.text("h", "Docker / PC Hub LAN Sync & SQLite Controls", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                            draw_input(mut c, "hu", s.hub_url, "http://192.168.1.100:8080", pal, 0.0, { move t => Msg.EditHubUrl(move t) })
+                            c.row("sb", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "pl", "Pull Hub", pal.accent, native.WHITE, .SyncPullHub)
+                                draw_button(mut rw, "ps", "Push Hub", pal.card_alt, pal.ink, .SyncPushHub)
+                                draw_button(mut rw, "bk", "Backup .sqlite", pal.card_alt, pal.ink, .BackupSqliteFile)
+                            }
+                            c.row("rs", native.Style { gap: 6.0 }) { mut rw =>
+                                draw_button(mut rw, "rb", "Start Blank Farm", pal.danger, native.WHITE, .AskResetBlank)
+                                draw_button(mut rw, "rd", "Reset Demo Farm", pal.card_alt, pal.ink, .AskResetDemo)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // BOTTOM 6-TAB NAVIGATION
+        r.row("nav", native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, padding_x: 6.0, padding_y: 6.0, gap: 4.0 }) { mut nav =>
+            let tabs: Vec<(str, str, Tab)> = [
+                ("ops", "Ops", .Ops)
+                ("dag", "DAG", .Dag)
+                ("map", "3D/GIS", .Map3D)
+                ("csa", "CSA", .Csa)
+                ("ag", "Agent", .Agent)
+                ("cfg", "Sync/Cfg", .Config)
+            ]
+            for item in tabs {
+                let active = s.tab == item.2
+                nav.button(item.0, item.1, .SetTab(item.2), native.Style { flex: 1.0, background: if active { pal.accent } else { pal.card_alt }, color: if active { native.WHITE } else { pal.ink }, font_size: 11.0, weight: .Bold, radius: 8.0, padding_y: 9.0 })
+            }
+        }
+    }
+}

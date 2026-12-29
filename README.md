@@ -1,33 +1,45 @@
 # Offline-First Agricultural OS (`agri-os-alpha`)
 
-Dual-mode (**Production** ↔ **Agritourism**) offline-first agricultural operating system built over a single **SQLite WAL** + **OGC GeoPackage (`gis/property.gpkg`)** ledger, with an embedded multi-provider **Founder OS LLM Brain**, headless **CAD/GIS 3D property container**, 100% offline HTML/SVG/Canvas visuals, and a seamless portrait/landscape **Capacitor Android APK**.
+Dual-mode (**Production** ↔ **Agritourism**) offline-first agricultural operating system rebuilt in **[Blood `v0.0.26`](https://github.com/anomalyco/blood)** and **[Blood Native](https://github.com/erkamyaman/blood-native)** with a shared **`blood-core/`** engine powering two standalone deployment targets:
 
-See [GUIDE.md](./GUIDE.md) for the **comprehensive build, daily usage, and customization handbook**, and [INDEX.md](./INDEX.md), [MISSIONS.md](./MISSIONS.md), and [SPEC.md](./SPEC.md) for the authoritative control plane and technical specification.
+1. **Standalone Native Android APK (`blood-agri/` → `blood-agri/dist/agri-os-blood.apk`):**
+   - Real compiled ARM64 native Plasma app (`libbloodapp.so`, `libbloodnative.so`, `liblayout.so`) **plus bundled native ARM64 `llama.cpp` (`libagrios_llama.so`)** for zero-PC offline GGUF inference!
+   - 21-table normalized relational Android SQLite (`PRAGMA foreign_keys=ON`), hardware AndroidKeyStore AES-256-GCM BYOK vault, zero-CORS native HTTP (`HttpURLConnection`), native `AlertDialog` HITL approval modals, native Android Share Sheet & `.sqlite`/`.glb`/`.step`/`.kml`/`.geojson`/`.csv`/`.html`/`.zpl` file exports, and bidirectional LAN sync to `blood-server`.
+2. **Self-Hostable Docker Server (`blood-server/` + `docker-compose.yml`):**
+   - Single static Blood `http` + `bsqlite` 21-table relational SQLite server built for `linux/amd64` and `linux/arm64` (runs on Linux, Windows Docker Desktop, and macOS Docker).
+   - Serves an interactive 3D orbit/click-to-place GIS + `.glb` canvas, full 7-domain REST API, multi-turn BYOK Agent Chat with HITL modal, and `/api/sync/*` endpoints to Windows and Linux browsers.
+   - Detects Apple clients (`Macintosh`, `Mac OS`, `iPhone`, `iPad`, `iPod`, `Darwin`, `Sec-CH-UA-Platform`, plus client-side JS fallback) and renders `"filthy fucking apple user"` on the webpage.
 
-## Key Capabilities
-- **Dual Operating Modes (`Production` ↔ `Agritourism`):** Instant, non-destructive mode toggle over one shared SQLite + GeoPackage ledger without losing unsaved field notes or active viewport state.
-- **Universal M:N Transformation DAG (`lot_edges`):** Cycle detection, upstream contamination root-cause tracing, downstream recall, and mass-balance verification across mushrooms (WeMush WOLS 1.5 + multi-flush BE%), bast fiber (5-stage moisture gates + 1-to-N decortication), livestock/dairy (ADG, hard veterinary `withdrawal_end_date` lock, FSMA 204 TLC merges), food crops (bed overlap + PHI/REI lockouts), and ornamentals (bench peak occupancy + cut-flower math).
-- **Embedded Multi-Provider LLM Router & Agent OS:** Offline-first `local_llama` default (`offline_private`) with opt-in `cloud_burst` failover across NVIDIA NIM, Groq (with parameter sanitization), Google Gemini, and OpenRouter, `agentskills.io` `SKILL.md` progressive disclosure, flat GBNF-safe local MCP server, and mandatory LangGraph `interrupt()` HITL approval gates.
-- **OT, Commerce & Headless CAD/GIS Sidecars:** Mycodo/InfluxDB batch-window climate rollups, Zebra ZPL PP/PET WOLS 1.5 QR labels, PocketBase atomic CSA/tour checkout + unified single-sheet pack list, Sculta/build123d/IfcOpenShell/Blender headless CAD dispatcher, OGC GeoPackage ↔ Google Maps KML/GeoJSON bridge, and offline `PropertyContainer3D`.
-- **Seamless Portrait ↔ Landscape Android APK:** Capacitor Android project with `android:screenOrientation="sensor"`, full `configChanges` state preservation, `@capacitor-community/sqlite`, scoped LAN `network_security_config.xml`, Daylight & `#000000` AMOLED Dark themes, and zero external CDN requests.
+## Shared `blood-core/` Capabilities (Phases 1–5 Complete)
+- **21-Table Relational SQLite Engine:** Normalized tables (`beds`, `crop_plans`, `spray_lockouts`, `bench_allocations`, `cut_flower_logs`, `fiber_lots`, `animals`, `paddock_moves`, `vet_treatments`, `lots`, `lot_edges`, `csa_items`, `csa_holds`, `csa_swaps`, `trails`, `structures`, `field_logs`, `chat_threads`, `chat_messages`, `agent_memory`, `sync_snapshots`) with **Start Blank Farm / Reset Demo** controls.
+- **Full 7-Domain Invariants:** Crop bed CRUD + overlap rejection + botanical rotation warnings + spray/PHI locks; Nursery peak bench overflow + cut-flower reconciliation; Bast fiber 5-stage 14% baling block + 14–16% decortication warning + 2% 1-to-N `lot_edges`; Livestock paddock moves + weight→ADG + hard vet withdrawal lock + FSMA 204 M:1 lot merge; Mycology M:N DAG cycle detection + Split/Merge + BE% + contamination upstream/sibling quarantine + WOLS 1.5 ZPL; Atomic CSA/tour holds (15-min expiry sweep) + cutoff-enforced swaps + unified pack list CSV/HTML; Agritourism ADA `<= 8%` trails + 30m REI biosecurity exclusion.
+- **3D CAD & GIS Engine:** Natural-language `L x W` prompt parser, genuine watertight **binary glTF 2.0 (`.glb`)** and **ISO 10303-21 (`.step`)** synthesizers, KML/GeoJSON import & mode-filtered export, interactive 2D GIS / 3D Isometric pan+zoom canvas on Android (Option 3A) and 3D orbit canvas in Docker Web UI.
+- **Standalone Multi-Turn Tool-Calling Agent OS:**
+  - **9 Providers:** On-Device ARM64 `llama.cpp` (with 1-tap `Qwen2.5-0.5B-Instruct-Q4_K_M.gguf` downloader), Local `llama-server`, Ollama, Groq (sanitized), Gemini, OpenRouter, NVIDIA NIM, Anthropic Claude, OpenAI — governed by `OfflinePrivate` vs `CloudBurst` network policy + Test Ping.
+  - **Real Tool-Calling Loop:** 7 auto-executed read-only tools + 8 HITL-gated mutating tools (`MAX_STEPS=8`, `MAX_REPEATS=2`, 4,000-char truncation, self-repair prompt), multi-thread chat with pin/delete/auto-compaction, **Hybrid BM25 + Trigram-Cosine RRF Memory**, real embedded `.farm-os/skills/*/SKILL.md` progressive disclosure, and deterministic offline `/slash` commands.
 
-## Quick Start
+## Build & Run
 
+### 1. Typecheck & Test Unified Blood Workspace
+```powershell
+$env:BLOOD_TOOLCHAIN = 'local'
+blood check --all-errors
+blood test --engine vm blood-core
+blood test --engine vm blood-agri/src
+blood test --engine vm blood-server
+```
+
+### 2. Build Native Android APK (with ARM64 `llama.cpp`)
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_blood_apk.ps1
+# Output: blood-agri\dist\agri-os-blood.apk (verified with apksigner v3)
+```
+
+### 3. Run Self-Hostable Docker Server (Windows / Linux / macOS Docker)
 ```bash
-# 1. Backend tests & API hub
-.venv/Scripts/pytest.exe backend/tests -v
-.venv/Scripts/uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-
-# 2. Frontend unit tests, E2E orientation/3D suite, and WebView dev server
-npm --prefix frontend run test
-npm --prefix frontend run test:e2e
-npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
-
-# 3. Android APK build & verification
-npm --prefix frontend run build
-npx --prefix frontend cap sync android
-cd frontend/android && ./gradlew assembleDebug
+docker compose up -d --build
+# Open http://localhost:8080 (SQLite persists in the agri_os_data Docker volume)
 ```
 
 ## License
-Core backend and frontend code are permissively licensed (MIT). Copyleft external tools (Sculta, Blender, Mycodo, Meistertracker) remain strictly isolated as external CLI/MCP/InfluxDB sidecars.
+Core application code is permissively licensed (MIT). Copyleft external tools remain isolated as optional external sidecars.

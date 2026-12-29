@@ -1,0 +1,675 @@
+namespace agri_core
+
+pub const MAX_AGENT_STEPS: u64 = 8
+pub const MAX_TOOL_REPEATS: u64 = 2
+pub const MAX_TOOL_OUTPUT_CHARS: u64 = 4000
+
+@derive(Eq, std.Json)
+pub struct PendingToolCall {
+    pub id: str
+    pub name: str
+    pub args_json: str
+    pub is_mutating: bool
+}
+
+@derive(Eq)
+pub struct HttpRequestSpec {
+    pub url: str
+    pub method: str
+    pub body: str
+    pub headers: Vec<(str, str)>
+}
+
+@derive(Eq)
+pub enum ParsedLlmTurn {
+    FinalText(str)
+    ToolCalls(Vec<PendingToolCall>, str)
+}
+
+// ---------- EMBEDDED .farm-os/skills/*/SKILL.md (REAL PROGRESSIVE DISCLOSURE) ----------
+
+pub fn skill_names() -> Vec<str> {
+    ["crop-planner", "mushroom-lab", "livestock-vet", "fiber-lot-qc", "csa-packer", "structure-planner"]
+}
+
+pub fn load_skill_md(name: str) -> Result<str, str> {
+    let k = name.trim()
+    if k == "crop-planner" {
+        return .Ok("# Crop Planner Skill\n1. Always query existing crop_plans on target bed_asset_id before proposing dates.\n2. Reject overlapping non-intercrop successions; require explicit is_intercrop: true for companions.\n3. Check consecutive botanical families and surface a rotation warning if previous planting shares family.\n4. Before logging any harvest, verify occurred_at >= phi_until.\n5. For any spray log with rei_until, publish an active exclusion alert visible in agritourism mode.\n6. All writes (log_pesticide_input, create_crop_plan) require HITL approval.")
+    }
+    if k == "mushroom-lab" {
+        return .Ok("# Mushroom Lab Skill\n1. Validate every specimen payload against WeMush WOLS 1.5 (specimen_id, stage, parents, substrate_recipe, clonalGeneration).\n2. Record all 1-to-N inoculations and expansions in lot_edges with cycle detection.\n3. Compute BE% = (total_fresh_harvest_kg / dry_substrate_kg) * 100 across all flushes.\n4. On contamination, traverse lot_edges upstream to parent grain spawn and liquid culture, and flag sibling fruiting blocks suspect.\n5. Keep sterile lab rooms marked biosecurity_restricted in agritourism mode.")
+    }
+    if k == "livestock-vet" {
+        return .Ok("# Livestock & Veterinary Skill\n1. Compute ADG = (weight_2 - weight_1) / days_elapsed strictly from recorded weights; fail closed if missing.\n2. Record every treatment in vet_treatments with explicit batch_id and withdrawal_days.\n3. Hard-block any meat, milk, or egg sale/slaughter/merge if event_date <= withdrawal_end_date.\n4. Allow variable actual milk fat/SNF overrides per cheese vat instead of static BOM ratios.\n5. Pause on record_vet_treatment via HITL approval before writing.")
+    }
+    if k == "fiber-lot-qc" {
+        return .Ok("# Bast Fiber Lot QC Skill\n1. Enforce ordered stage transitions: HARVESTED_STALK -> RETTING -> BALED_STORAGE -> DECORTICATED -> GRADED_SALEABLE.\n2. Block baling when moisture_pct > 14.0% (safe storage 12-14%).\n3. Flag decortication efficiency warnings when moisture is outside 14.0-16.0%.\n4. Enforce 1-to-N mass balance (bast + tow + hurd + dust within 2% of input bale) and record every co-product edge in lot_edges.")
+    }
+    if k == "csa-packer" {
+        return .Ok("# CSA & Visitor Fulfillment Skill\n1. All stock/slot decrements execute atomically (WHERE id = ? AND qty_available >= ?), rejecting oversells with HTTP 409 INSUFFICIENT_STOCK.\n2. Enforce member swap cutoffs strictly before harvest generation and sweep expired 15-min holds.\n3. Merge base shares, add-ons, swaps, and depot tags into one consolidated row per member on the unified pack list.\n4. Pause via HITL approval before mutating stock or reservations.")
+    }
+    if k == "structure-planner" {
+        return .Ok("# Dual-Mode Structure Planner Skill\n1. Read active focus_mode (production or agritourism) and resolve setbacks, DEM grade, rainfall, and active REI/biosecurity buffers.\n2. In agritourism mode, reject any placement within 30m of active REI spray zone or biosecurity_restricted asset, and enforce ADA grade <= 8%.\n3. Synthesize watertight 3D geometry outputting binary .glb and ISO 10303-21 .step.\n4. Compute deterministic mode-aware stats: rainwater_L_yr = roof_catchment_m2 * annual_rainfall_mm * 0.85, benches/seats, and BOM.\n5. Always pause at HITL approval before committing structure to SQLite.")
+    }
+    .Err("Skill '$k' not found. Available: crop-planner, mushroom-lab, livestock-vet, fiber-lot-qc, csa-packer, structure-planner")
+}
+
+// ---------- HYBRID BM25 + CHARACTER-TRIGRAM COSINE RRF MEMORY ----------
+
+priv fn to_ascii_lower(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let lb: u8 = b + 32
+            let ch = std.text.from_utf8_slice([lb]) catch { _ => " " }
+            out.push(ch)
+        } else {
+            out.push(s[i..(i + 1)])
+        }
+    }
+    out
+}
+
+priv fn tokenize_words(s: str) -> Vec<str> {
+    let low = to_ascii_lower(s)
+    let words: Vec<str> = []
+    let i: u64 = 0
+    let n = low.len()
+    while i < n {
+        let b = low.byte(i)
+        let is_alnum = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if is_alnum {
+            let start = i
+            while i < n {
+                let c = low.byte(i)
+                if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { i += 1 } else { break }
+            }
+            if i - start >= 2 { words.push(low[start..i].clone()) }
+        } else {
+            i += 1
+        }
+    }
+    words
+}
+
+priv fn char_trigrams(s: str) -> Vec<str> {
+    let low = to_ascii_lower(s)
+    let grams: Vec<str> = []
+    if low.len() < 3 {
+        if low.len() > 0 { grams.push(low) }
+        return grams
+    }
+    for i in 0..(low.len() - 2) {
+        let g = low[i..(i + 3)].clone()
+        if !grams.contains(g) { grams.push(move g) }
+    }
+    grams
+}
+
+priv fn approx_sqrt(v: f64) -> f64 {
+    if v <= 0.0 { return 0.0 }
+    let x = v
+    for _ in 0..14 {
+        if x > 0.0 { x = 0.5 * (x + v / x) }
+    }
+    x
+}
+
+/// Hybrid BM25 + Trigram-Cosine Reciprocal Rank Fusion (RRF, k=60) over offline SQLite agent_memory.
+pub fn memory_search(notes: Vec<MemoryNote>, query: str, top_k: u64) -> Vec<MemoryNote> {
+    if notes.is_empty() || query.trim().len() == 0 { return [] }
+    let q_words = tokenize_words(query)
+    let q_grams = char_trigrams(query)
+    let doc_count: f64 = notes.len().to_f64()
+
+    let avg_dl = 0.0
+    let doc_tokens: Vec<Vec<str>> = []
+    for n in notes {
+        let toks = tokenize_words("${n.category} ${n.content}")
+        avg_dl += toks.len().to_f64()
+        doc_tokens.push(move toks)
+    }
+    if doc_count > 0.0 { avg_dl = avg_dl / doc_count }
+    if avg_dl <= 0.0 { avg_dl = 1.0 }
+
+    let bm25_scores: Vec<f64> = []
+    let tri_scores: Vec<f64> = []
+    for i in 0..notes.len() {
+        // BM25 (k1=1.5, b=0.75)
+        let dl: f64 = doc_tokens[i].len().to_f64()
+        let bm = 0.0
+        for qw in q_words {
+            let tf: f64 = 0.0
+            for t in doc_tokens[i] {
+                if t == qw { tf += 1.0 }
+            }
+            if tf > 0.0 {
+                let df: f64 = 0.0
+                for j in 0..doc_tokens.len() {
+                    if doc_tokens[j].contains(qw) { df += 1.0 }
+                }
+                let idf = 1.0 + (doc_count - df + 0.5) / (df + 0.5)
+                let num = tf * 2.5
+                let den = tf + 1.5 * (0.25 + 0.75 * (dl / avg_dl))
+                bm += idf * (num / den)
+            }
+        }
+        bm25_scores.push(bm)
+
+        // Trigram Cosine Similarity
+        let d_grams = char_trigrams("${notes[i].category} ${notes[i].content}")
+        let inter: f64 = 0.0
+        for g in q_grams {
+            if d_grams.contains(g) { inter += 1.0 }
+        }
+        let denom = approx_sqrt(q_grams.len().to_f64()) * approx_sqrt(d_grams.len().to_f64())
+        let cos = if denom > 0.0 { inter / denom } else { 0.0 }
+        tri_scores.push(cos)
+    }
+
+    // Reciprocal Rank Fusion (RRF k=60)
+    let rrf_scores: Vec<f64> = []
+    for i in 0..notes.len() {
+        let r_bm: u64 = 1
+        let r_tri: u64 = 1
+        for j in 0..notes.len() {
+            if bm25_scores[j] > bm25_scores[i] { r_bm += 1 }
+            if tri_scores[j] > tri_scores[i] { r_tri += 1 }
+        }
+        let score = if bm25_scores[i] == 0.0 && tri_scores[i] == 0.0 {
+            0.0
+        } else {
+            (1.0 / (60.0 + r_bm.to_f64())) + (1.0 / (60.0 + r_tri.to_f64()))
+        }
+        rrf_scores.push(score)
+    }
+
+    let picked: Vec<u64> = []
+    let results: Vec<MemoryNote> = []
+    let limit = if top_k < notes.len() { top_k } else { notes.len() }
+    for _ in 0..limit {
+        let best_i: u64 = 0
+        let best_s: f64 = 0.0
+        let has_best = false
+        for i in 0..notes.len() {
+            if picked.contains(i) { continue }
+            if rrf_scores[i] > best_s {
+                best_s = rrf_scores[i]
+                best_i = i
+                has_best = true
+            }
+        }
+        if !has_best { break }
+        picked.push(best_i)
+        results.push(notes[best_i].clone())
+    }
+    results
+}
+
+// ---------- PROVIDERS, MULTI-TURN COMPACTION & TOOL SCHEMAS ----------
+
+pub fn provider_name(p: LlmProvider) -> str {
+    match p {
+        .OnDeviceLlama => "On-Device ARM64 llama.cpp (GGUF)"
+        .LocalLlama => "Local llama-server"
+        .Ollama => "Local Ollama"
+        .Groq => "Groq"
+        .Gemini => "Google Gemini"
+        .OpenRouter => "OpenRouter"
+        .NvidiaNim => "NVIDIA NIM"
+        .Anthropic => "Anthropic Claude"
+        .OpenAI => "OpenAI"
+    }
+}
+
+pub fn provider_is_cloud(p: LlmProvider) -> bool {
+    match p {
+        .OnDeviceLlama | .LocalLlama | .Ollama => false
+        _ => true
+    }
+}
+
+pub fn provider_default_url(p: LlmProvider) -> str {
+    match p {
+        .OnDeviceLlama => "local://gguf"
+        .LocalLlama => "http://127.0.0.1:8080/v1/chat/completions"
+        .Ollama => "http://127.0.0.1:11434/v1/chat/completions"
+        .Groq => "https://api.groq.com/openai/v1/chat/completions"
+        .Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        .OpenRouter => "https://openrouter.ai/api/v1/chat/completions"
+        .NvidiaNim => "https://integrate.api.nvidia.com/v1/chat/completions"
+        .Anthropic => "https://api.anthropic.com/v1/messages"
+        .OpenAI => "https://api.openai.com/v1/chat/completions"
+    }
+}
+
+pub fn provider_default_model(p: LlmProvider) -> str {
+    match p {
+        .OnDeviceLlama => "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        .LocalLlama => "qwen3-8b-q4km"
+        .Ollama => "qwen2.5:7b"
+        .Groq => "llama-3.3-70b-versatile"
+        .Gemini => "gemini-2.5-flash"
+        .OpenRouter => "meta-llama/llama-3.3-70b-instruct:free"
+        .NvidiaNim => "meta/llama-3.3-70b-instruct"
+        .Anthropic => "claude-3-5-sonnet-latest"
+        .OpenAI => "gpt-4o-mini"
+    }
+}
+
+pub fn is_mutating_tool(name: str) -> bool {
+    name == "create_crop_plan" || name == "log_pesticide_input" || name == "log_harvest" || name == "record_vet_treatment" || name == "flag_contamination" || name == "plan_and_commit_structure" || name == "reserve_csa_stock" || name == "memory_save"
+}
+
+pub fn openai_tools_schema_json() -> str {
+    "[{\"type\":\"function\",\"function\":{\"name\":\"query_bed_overlaps\",\"description\":\"List beds, crop plans, and check overlap/rotation conflicts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"trace_lot_lineage\",\"description\":\"Trace M:N lot_edges ancestors and siblings\",\"parameters\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"calc_mushroom_be\",\"description\":\"Calculate multi-flush Biological Efficiency (BE%) across fruiting blocks\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"check_withdrawal_status\",\"description\":\"Check veterinary withdrawal hard-locks for livestock\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"inspect_farm_summary\",\"description\":\"Inspect live SQLite farm KPIs across all 7 domains\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_search\",\"description\":\"Hybrid BM25+Trigram RRF search over persistent farm memory\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_load\",\"description\":\"Load full SKILL.md procedure for a domain skill\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"create_crop_plan\",\"description\":\"MUTATING (HITL): Schedule a crop plan on a bed\",\"parameters\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"},\"family\":{\"type\":\"string\"},\"variety\":{\"type\":\"string\"},\"start_date\":{\"type\":\"string\"},\"end_date\":{\"type\":\"string\"},\"is_intercrop\":{\"type\":\"boolean\"}},\"required\":[\"bed_id\",\"variety\",\"start_date\",\"end_date\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"log_pesticide_input\",\"description\":\"MUTATING (HITL): Record spray REI/PHI lockout\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"product\":{\"type\":\"string\"},\"rei_until\":{\"type\":\"string\"},\"phi_until\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"product\",\"rei_until\",\"phi_until\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"log_harvest\",\"description\":\"MUTATING (HITL): Log harvest (PHI-checked)\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"harvest_date\":{\"type\":\"string\"},\"crop_label\":{\"type\":\"string\"},\"qty_kg\":{\"type\":\"number\"}},\"required\":[\"asset_id\",\"harvest_date\",\"crop_label\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"record_vet_treatment\",\"description\":\"MUTATING (HITL): Record vet treatment & withdrawal lock\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"medicine\":{\"type\":\"string\"},\"withdrawal_end_date\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"medicine\",\"withdrawal_end_date\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"flag_contamination\",\"description\":\"MUTATING (HITL): Flag lot contaminated & quarantine siblings\",\"parameters\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"plan_and_commit_structure\",\"description\":\"MUTATING (HITL): Synthesize and commit a 3D structure (REI/ADA checked)\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"lat\":{\"type\":\"number\"},\"lon\":{\"type\":\"number\"},\"ada_grade_pct\":{\"type\":\"number\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"reserve_csa_stock\",\"description\":\"MUTATING (HITL): Atomically reserve CSA/tour stock with 15-min hold\",\"parameters\":{\"type\":\"object\",\"properties\":{\"item_id\":{\"type\":\"string\"},\"member\":{\"type\":\"string\"},\"qty\":{\"type\":\"integer\"}},\"required\":[\"item_id\",\"qty\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_save\",\"description\":\"MUTATING (HITL): Save a persistent fact into SQLite agent_memory\",\"parameters\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"content\"]}}}]"
+}
+
+pub fn build_farm_system_prompt(ledger: FarmLedger, mode: FocusMode, last_user_query: str) -> str {
+    let mode_str = if mode is .Agritourism { "agritourism" } else { "production" }
+    let out = "You are the Offline-First Agricultural OS Founder Brain (Blood relational SQLite engine). "
+    out.push("Active mode: $mode_str | Today: ${ledger.today}. ")
+    out.push("Live DB: ${ledger.beds.len()} beds, ${ledger.crops.len()} crops, ${ledger.lockouts.len()} REI/PHI lockouts, ${ledger.animals.len()} animals, ${ledger.vets.len()} vet locks, ${ledger.lots.len()} DAG lots, ${ledger.csa.len()} CSA/tour SKUs, ${ledger.structures.len()} structures. ")
+    out.push("Available tools: query_bed_overlaps, trace_lot_lineage, calc_mushroom_be, check_withdrawal_status, inspect_farm_summary, memory_search, skills_load, create_crop_plan, log_pesticide_input, log_harvest, record_vet_treatment, flag_contamination, plan_and_commit_structure, reserve_csa_stock, memory_save. ")
+    out.push("If running on a local model without native function-calling, emit <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> to invoke a tool. ")
+    out.push("Safety laws: fail closed on PHI, vet withdrawal_end_date, 14% baling moisture, 2% fiber mass balance, ADA <= 8%, and 30m REI buffers.")
+    let recalled = memory_search(ledger.memories, last_user_query, 3)
+    if !recalled.is_empty() {
+        out.push("\nRelevant Farm Memory (BM25+Trigram RRF):")
+        for m in recalled {
+            out.push("\n- [${m.category}] ${m.content}")
+        }
+    }
+    out
+}
+
+/// Auto-compacts long chat threads while preserving system context and the most recent 10 turns.
+pub fn compact_thread_messages(msgs: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    if msgs.len() <= 12 { return msgs.clone() }
+    let summary = "Earlier conversation summary (${msgs.len() - 10} compacted turns): "
+    let cut = msgs.len() - 10
+    for i in 0..cut {
+        let preview = if msgs[i].text.len() > 80 { msgs[i].text[0..80] } else { msgs[i].text }
+        summary.push("[${msgs[i].role}: $preview] ")
+    }
+    let out: Vec<ChatMessage> = [
+        ChatMessage { id: "compact-0", thread_id: msgs[0].thread_id.clone(), role: "assistant", text: move summary, meta: "auto-compacted" }
+    ]
+    for i in cut..msgs.len() {
+        out.push(msgs[i].clone())
+    }
+    out
+}
+
+pub fn build_multi_turn_llm_request(
+    p: LlmProvider,
+    policy: NetworkPolicy,
+    custom_url: str,
+    model: str,
+    api_key: str,
+    sys_prompt: str,
+    thread_msgs: Vec<ChatMessage>
+) -> Result<HttpRequestSpec, str> {
+    if policy is .OfflinePrivate && provider_is_cloud(p) {
+        return .Err("OFFLINE_PRIVATE POLICY: Cloud provider '${provider_name(p)}' blocked. Switch Network Policy to Cloud Burst or use On-Device ARM64 llama.cpp / Local llama-server / Ollama.")
+    }
+    let m = if model.trim().len() > 0 { model.trim().clone() } else { provider_default_model(p) }
+    if p is .OpenRouter && !m.contains("/") {
+        return .Err("OpenRouter requires org-prefixed model slug 'author/model[:free]', got '$m'")
+    }
+    let url = if custom_url.trim().len() > 0 { custom_url.trim().clone() } else { provider_default_url(p) }
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    let compacted = compact_thread_messages(thread_msgs)
+
+    if p is .Anthropic {
+        if api_key.trim().len() > 0 { headers.push(("x-api-key", api_key.trim().clone())) }
+        headers.push(("anthropic-version", "2023-06-01"))
+        let msgs_json = "["
+        let first = true
+        for msg in compacted {
+            let role = if msg.role == "user" { "user" } else { "assistant" }
+            if !first { msgs_json.push(",") }
+            first = false
+            msgs_json.push("{\"role\":${sql_quote(role)},\"content\":${sql_quote(msg.text)}}")
+        }
+        msgs_json.push("]")
+        let body = "{\"model\":${sql_quote(m)},\"max_tokens\":900,\"system\":${sql_quote(sys_prompt)},\"messages\":$msgs_json}"
+        return .Ok(HttpRequestSpec { url, method: "POST", body, headers })
+    }
+
+    if api_key.trim().len() > 0 {
+        headers.push(("Authorization", "Bearer ${api_key.trim()}"))
+    }
+    if p is .OpenRouter {
+        headers.push(("HTTP-Referer", "https://agri-os.local"))
+        headers.push(("X-Title", "Offline-First Agricultural OS (Blood)"))
+    }
+
+    let msgs_json = "[{\"role\":\"system\",\"content\":${sql_quote(sys_prompt)}}"
+    for msg in compacted {
+        let role = if msg.role == "user" { "user" } else if msg.role == "tool" { "user" } else { "assistant" }
+        let content = if msg.role == "tool" { "[TOOL_RESULT] ${msg.text}" } else { msg.text.clone() }
+        msgs_json.push(",{\"role\":${sql_quote(role)},\"content\":${sql_quote(content)}}")
+    }
+    msgs_json.push("]")
+
+    // Sanitized OpenAI-compatible payload (n=1, no logprobs/logit_bias/messages[].name for Groq compatibility)
+    let tools = openai_tools_schema_json()
+    let body = "{\"model\":${sql_quote(m)},\"n\":1,\"temperature\":0.25,\"max_tokens\":900,\"tools\":$tools,\"tool_choice\":\"auto\",\"messages\":$msgs_json}"
+    .Ok(HttpRequestSpec { url, method: "POST", body, headers })
+}
+
+pub fn build_ping_request(p: LlmProvider, custom_url: str, model: str, api_key: str) -> Result<HttpRequestSpec, str> {
+    let ping_msg: Vec<ChatMessage> = [ChatMessage { id: "ping", thread_id: "ping", role: "user", text: "Reply with OK" }]
+    build_multi_turn_llm_request(p, .CloudBurst, custom_url, model, api_key, "Health check. Reply OK.", ping_msg)
+}
+
+/// Formats a compact ChatML prompt for the bundled on-device ARM64 llama.cpp GGUF runner.
+pub fn build_on_device_chatml_prompt(sys_prompt: str, thread_msgs: Vec<ChatMessage>) -> str {
+    let compacted = compact_thread_messages(thread_msgs)
+    let out = "<|im_start|>system\n$sys_prompt\n<|im_end|>\n"
+    for msg in compacted {
+        let role = if msg.role == "user" { "user" } else { "assistant" }
+        out.push("<|im_start|>$role\n${msg.text}\n<|im_end|>\n")
+    }
+    out.push("<|im_start|>assistant\n")
+    out
+}
+
+priv fn try_parse_openai_response(raw_json: str) -> Option<ParsedLlmTurn> {
+    try {
+        let raw_bytes = std.bytes.of_str(raw_json)
+        let c = std.json.Cursor.new(raw_bytes.view_of())
+        let choices = c.field("choices")?
+        let first = choices.index(0)?
+        let msg = first.field("message")?
+        let text = try { msg.field("content")?.as_str()? } catch { _ => "" }
+        let calls: Vec<PendingToolCall> = []
+        let has_tcs = try {
+            let tcs = msg.field("tool_calls")?
+            for idx in 0..8 {
+                let tc = tcs.index(idx) catch { _ => break }
+                let tid = try { tc.field("id")?.as_str()? } catch { _ => "tc-$idx" }
+                let fn_obj = tc.field("function")?
+                let name = fn_obj.field("name")?.as_str()?
+                let args = try { fn_obj.field("arguments")?.as_str()? } catch { _ => "{}" }
+                if name.len() > 0 {
+                    calls.push(PendingToolCall { id: move tid, name: name.clone(), args_json: move args, is_mutating: is_mutating_tool(name) })
+                }
+            }
+            !calls.is_empty()
+        } catch { _ => false }
+        if has_tcs { return .Some(.ToolCalls(move calls, move text)) }
+        if text.contains("<tool_call>") { return .Some(parse_inline_tool_calls(text)) }
+        .Some(.FinalText(move text))
+    } catch { _ => .None }
+}
+
+priv fn try_parse_anthropic_response(raw_json: str) -> Option<ParsedLlmTurn> {
+    try {
+        let raw_bytes = std.bytes.of_str(raw_json)
+        let c = std.json.Cursor.new(raw_bytes.view_of())
+        let arr = c.field("content")?
+        let block = arr.index(0)?
+        let txt = block.field("text")?.as_str()?
+        if txt.contains("<tool_call>") { return .Some(parse_inline_tool_calls(txt)) }
+        .Some(.FinalText(move txt))
+    } catch { _ => .None }
+}
+
+/// Parses OpenAI `tool_calls`, Anthropic `content[]`, OR `<tool_call>{...}</tool_call>` blocks.
+pub fn parse_llm_response(raw_json: str) -> ParsedLlmTurn {
+    if try_parse_openai_response(raw_json) is .Some(turn) { return turn }
+    if try_parse_anthropic_response(raw_json) is .Some(turn) { return turn }
+    if raw_json.contains("<tool_call>") { return parse_inline_tool_calls(raw_json) }
+    .FinalText(raw_json.clone())
+}
+
+pub fn parse_inline_tool_calls(text: str) -> ParsedLlmTurn {
+    let calls: Vec<PendingToolCall> = []
+    let parts = text.split("<tool_call>")
+    for i in 1..parts.len() {
+        let seg = parts[i]
+        let end_pos = seg.find("</tool_call>") catch { _ => seg.len() }
+        let inner = seg[0..end_pos].trim().clone()
+        let name = json_field_str(inner, "name", "")
+        let args = "{}"
+        let ap = inner.find("\"arguments\"") catch { _ => 999999u64 }
+        if ap < 999999u64 {
+            let tail = inner[ap..inner.len()]
+            let ob = tail.find("{") catch { _ => 999999u64 }
+            if ob < 999999u64 {
+                let start = ap + ob
+                if inner.len() > start + 1 { args = inner[start..(inner.len() - 1)].trim().clone() }
+            }
+        }
+        if name.len() > 0 {
+            calls.push(PendingToolCall { id: "local-tc-$i", name: name.clone(), args_json: move args, is_mutating: is_mutating_tool(name) })
+        }
+    }
+    if !calls.is_empty() { return .ToolCalls(move calls, parts[0].trim().clone()) }
+    .FinalText(text.clone())
+}
+
+priv fn truncate_tool_output(s: str) -> str {
+    if s.len() <= MAX_TOOL_OUTPUT_CHARS { return s.clone() }
+    "${s[0..MAX_TOOL_OUTPUT_CHARS]}\n...[truncated at 4000 chars]"
+}
+
+priv fn json_field_str(args_json: str, field: str, fallback: str) -> str {
+    try {
+        let b = std.bytes.of_str(args_json)
+        let c = std.json.Cursor.new(b.view_of())
+        c.field(field)?.as_str()?
+    } catch { _ => fallback.clone() }
+}
+
+priv fn json_field_f64(args_json: str, field: str, fallback: f64) -> f64 {
+    try {
+        let b = std.bytes.of_str(args_json)
+        let c = std.json.Cursor.new(b.view_of())
+        c.field(field)?.as_f64()?
+    } catch { _ => fallback }
+}
+
+priv fn json_field_bool(args_json: str, field: str, fallback: bool) -> bool {
+    try {
+        let b = std.bytes.of_str(args_json)
+        let c = std.json.Cursor.new(b.view_of())
+        c.field(field)?.as_bool()?
+    } catch { _ => fallback }
+}
+
+/// Executes any of the 15 Agent OS tools directly against the relational FarmLedger.
+/// Callers MUST gate `is_mutating_tool(call.name)` behind operator HITL Allow/Deny first!
+pub fn execute_agent_tool(mut l: FarmLedger, mode: FocusMode, call: PendingToolCall) -> Result<str, str> {
+    let name = call.name.trim()
+    let a = call.args_json
+
+    // --- READ-ONLY TOOLS ---
+    if name == "query_bed_overlaps" {
+        let out = "BEDS & CROP PLANS:\n"
+        for b in l.beds { out.push("- Bed ${b.id} (${b.name}, ${b.area_m2}m2, last_family=${b.last_family})\n") }
+        for c in l.crops { out.push("- ${c.bed_name}: ${c.variety} [${c.family}] ${c.start_date}..${c.end_date} intercrop=${c.is_intercrop}\n") }
+        for lk in l.lockouts { out.push("- SPRAY LOCKOUT ${lk.asset_name}: REI->${lk.rei_until}, PHI->${lk.phi_until}\n") }
+        return .Ok(truncate_tool_output(out))
+    }
+    if name == "trace_lot_lineage" {
+        let lot_id = json_field_str(a, "lot_id", "blk-1")
+        let roots = trace_upstream_ids(l.edges, lot_id)
+        let joined = if roots.is_empty() { "(root lot)" } else { std.text.join(roots, " -> ") }
+        return .Ok("Lot $lot_id upstream ancestors: $joined")
+    }
+    if name == "calc_mushroom_be" {
+        let out = "MUSHROOM BE%:\n"
+        for n in l.lots {
+            if n.stage == "FRUITING" {
+                let be = compute_be_pct(n.fresh_harvest_kg, n.dry_substrate_kg)
+                out.push("- ${n.tlc} (${n.health}): ${be}% across ${n.flushes} flushes\n")
+            }
+        }
+        return .Ok(truncate_tool_output(out))
+    }
+    if name == "check_withdrawal_status" {
+        if l.vets.is_empty() { return .Ok("No active vet withdrawal locks.") }
+        let out = "ACTIVE VET WITHDRAWAL LOCKS:\n"
+        for v in l.vets { out.push("- ${v.asset_name} (${v.medicine}) locked until after ${v.withdrawal_end_date}\n") }
+        return .Ok(truncate_tool_output(out))
+    }
+    if name == "inspect_farm_summary" {
+        let ms = if mode is .Agritourism { "Agritourism" } else { "Production" }
+        return .Ok("Farm Summary ($ms | ${l.today}): ${l.beds.len()} beds, ${l.crops.len()} crops, ${l.lockouts.len()} lockouts, ${l.animals.len()} animals, ${l.vets.len()} vet locks, ${l.lots.len()} DAG lots, ${l.csa.len()} CSA SKUs, ${l.trails.len()} trails, ${l.structures.len()} structures, ${l.memories.len()} memory notes.")
+    }
+    if name == "memory_search" {
+        let q = json_field_str(a, "query", "")
+        if q.len() == 0 { return .Err("SCHEMA ERROR: memory_search requires non-empty string 'query'") }
+        let hits = memory_search(l.memories, q, 5)
+        if hits.is_empty() { return .Ok("No memory notes matched '$q'.") }
+        let out = "MEMORY HITS (BM25+Trigram RRF):\n"
+        for h in hits { out.push("- [${h.category}] ${h.content}\n") }
+        return .Ok(truncate_tool_output(out))
+    }
+    if name == "skills_load" {
+        let sn = json_field_str(a, "name", "")
+        if sn.len() == 0 { return .Ok("Available skills: ${std.text.join(skill_names(), ", ")}") }
+        return load_skill_md(sn)
+    }
+
+    // --- MUTATING TOOLS (HITL-GATED) ---
+    if name == "create_crop_plan" {
+        let bed_id = json_field_str(a, "bed_id", "")
+        let variety = json_field_str(a, "variety", "")
+        let family = json_field_str(a, "family", "Solanaceae")
+        let sdate = json_field_str(a, "start_date", l.today)
+        let edate = json_field_str(a, "end_date", "2026-08-30")
+        let ic = json_field_bool(a, "is_intercrop", false)
+        if bed_id.len() == 0 || variety.len() == 0 { return .Err("SCHEMA ERROR: create_crop_plan requires 'bed_id' and 'variety'") }
+        return add_crop_plan_checked(mut l, bed_id, family, variety, sdate, edate, ic, 60.0)
+    }
+    if name == "log_pesticide_input" {
+        let aid = json_field_str(a, "asset_id", "")
+        let prod = json_field_str(a, "product", "")
+        let rei = json_field_str(a, "rei_until", "2026-06-04")
+        let phi = json_field_str(a, "phi_until", "2026-06-10")
+        if aid.len() == 0 || prod.len() == 0 { return .Err("SCHEMA ERROR: log_pesticide_input requires 'asset_id' and 'product'") }
+        return log_spray_lockout(mut l, aid, prod, rei, phi, l.parcel_lat, l.parcel_lon, "Agent-logged spray")
+    }
+    if name == "log_harvest" {
+        let aid = json_field_str(a, "asset_id", "")
+        let hd = json_field_str(a, "harvest_date", l.today)
+        let lbl = json_field_str(a, "crop_label", "Produce")
+        let qty = json_field_f64(a, "qty_kg", 10.0)
+        if aid.len() == 0 { return .Err("SCHEMA ERROR: log_harvest requires 'asset_id'") }
+        return log_harvest_checked(mut l, aid, hd, lbl, qty)
+    }
+    if name == "record_vet_treatment" {
+        let aid = json_field_str(a, "asset_id", "")
+        let med = json_field_str(a, "medicine", "")
+        let wend = json_field_str(a, "withdrawal_end_date", "")
+        if aid.len() == 0 || med.len() == 0 || wend.len() == 0 { return .Err("SCHEMA ERROR: record_vet_treatment requires 'asset_id', 'medicine', 'withdrawal_end_date'") }
+        return record_vet_treatment(mut l, aid, med, "AGENT-BATCH", 14, wend)
+    }
+    if name == "flag_contamination" {
+        let lid = json_field_str(a, "lot_id", "")
+        if lid.len() == 0 { return .Err("SCHEMA ERROR: flag_contamination requires 'lot_id'") }
+        let rep = flag_contamination(mut l, lid)
+        if rep.starts_with("ERR:") { return .Err(move rep) }
+        return .Ok(move rep)
+    }
+    if name == "plan_and_commit_structure" {
+        let pr = json_field_str(a, "prompt", "")
+        let ms = json_field_str(a, "mode", if mode is .Agritourism { "agritourism" } else { "production" })
+        let m = if ms == "agritourism" { FocusMode.Agritourism } else { FocusMode.Production }
+        let lat = json_field_f64(a, "lat", if m is .Agritourism { 38.5462 } else { 38.5447 })
+        let lon = json_field_f64(a, "lon", if m is .Agritourism { -121.7378 } else { -121.7403 })
+        let grade = json_field_f64(a, "ada_grade_pct", 4.5)
+        match plan_structure_checked(l, pr, m, lat, lon, grade) {
+            .Err(e) => return .Err(move e)
+            .Ok(st) => {
+                let nm = st.name.clone()
+                let fp = st.footprint_m2
+                l.structures.push(move st)
+                return .Ok("Committed $nm (${fp}m2) to relational SQLite & GIS")
+            }
+        }
+    }
+    if name == "reserve_csa_stock" {
+        let iid = json_field_str(a, "item_id", "")
+        let mem = json_field_str(a, "member", "Walk-In")
+        let qty_f = json_field_f64(a, "qty", 1.0)
+        if iid.len() == 0 { return .Err("SCHEMA ERROR: reserve_csa_stock requires 'item_id'") }
+        return reserve_csa_with_hold(mut l, iid, mem, qty_f.to_u64())
+    }
+    if name == "memory_save" {
+        let cat = json_field_str(a, "category", "farm_fact")
+        let content = json_field_str(a, "content", "")
+        if content.len() == 0 { return .Err("SCHEMA ERROR: memory_save requires 'content'") }
+        l.memories.push(MemoryNote { id: "mem-${l.memories.len() + 1}", category: cat.clone(), content: content.clone(), created_at: l.today.clone() })
+        return .Ok("Saved farm memory [$cat]: $content")
+    }
+
+    .Err("SCHEMA ERROR: unknown tool '$name'")
+}
+
+// ---------- ZERO-LLM DETERMINISTIC OFFLINE SLASH COMMANDS ----------
+
+priv fn unwrap_tool_str(res: Result<str, str>) -> str {
+    match res { .Ok(o) => o.clone(), .Err(e) => e.clone() }
+}
+
+pub fn run_offline_slash_command(mut l: FarmLedger, mode: FocusMode, input: str) -> Option<str> {
+    let cmd = input.trim()
+    if !cmd.starts_with("/") { return .None }
+
+    if cmd == "/status" || cmd == "/help" {
+        let r = unwrap_tool_str(execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "inspect_farm_summary", args_json: "{}", is_mutating: false }))
+        return .Some("$r\nCommands: /status /overlaps /withdrawals /be /trace <lot> /packlist /zpl /kml /geojson /plan <prompt> /memory <query> /skills [name]")
+    }
+    if cmd == "/overlaps" {
+        return .Some(unwrap_tool_str(execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "query_bed_overlaps", args_json: "{}", is_mutating: false })))
+    }
+    if cmd == "/withdrawals" {
+        return .Some(unwrap_tool_str(execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "check_withdrawal_status", args_json: "{}", is_mutating: false })))
+    }
+    if cmd == "/be" {
+        return .Some(unwrap_tool_str(execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "calc_mushroom_be", args_json: "{}", is_mutating: false })))
+    }
+    if cmd.starts_with("/trace") {
+        let parts = cmd.split(" ")
+        let target = if parts.len() > 1 { parts[1].trim() } else { "blk-1" }
+        return .Some(unwrap_tool_str(execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "trace_lot_lineage", args_json: "{\"lot_id\":${sql_quote(target)}}", is_mutating: false })))
+    }
+    if cmd == "/packlist" {
+        return .Some(export_pack_list_csv(l.pack_rows))
+    }
+    if cmd == "/zpl" {
+        if l.lots.is_empty() { return .Some("No lots in ledger.") }
+        let lot = l.lots[l.lots.len() - 1]
+        return .Some(generate_wols_zpl(lot, trace_upstream_ids(l.edges, lot.id)))
+    }
+    if cmd == "/kml" { return .Some(export_kml_mode(l, mode)) }
+    if cmd == "/geojson" { return .Some(export_geojson_mode(l, mode)) }
+    if cmd.starts_with("/plan ") {
+        let pr = cmd[6..cmd.len()].trim()
+        let lat = if mode is .Agritourism { 38.5462 } else { 38.5447 }
+        let lon = if mode is .Agritourism { -121.7378 } else { -121.7403 }
+        match plan_structure_checked(l, pr, mode, lat, lon, 4.8) {
+            .Err(e) => return .Some("PLAN BLOCKED: $e")
+            .Ok(st) => return .Some("DRY-RUN PROPOSAL: ${st.name} (${st.length_m}m x ${st.width_m}m = ${st.footprint_m2}m2, rain=${st.rainwater_l_yr} L/yr, BOM: ${st.bom_summary}). Use 3D/GIS tab to HITL-approve.")
+        }
+    }
+    if cmd.starts_with("/memory") {
+        let q = if cmd.len() > 8 { cmd[8..cmd.len()].trim() } else { "spinosad" }
+        let res = execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "memory_search", args_json: "{\"query\":${sql_quote(q)}}", is_mutating: false })
+        return .Some(match res { .Ok(o) => o, .Err(e) => e })
+    }
+    if cmd.starts_with("/skills") {
+        let parts = cmd.split(" ")
+        let sn = if parts.len() > 1 { parts[1].trim() } else { "" }
+        let res = execute_agent_tool(mut l, mode, PendingToolCall { id: "s", name: "skills_load", args_json: "{\"name\":${sql_quote(sn)}}", is_mutating: false })
+        return .Some(match res { .Ok(o) => o, .Err(e) => e })
+    }
+    .Some("Unknown slash command '$cmd'. Try /status, /overlaps, /withdrawals, /be, /trace blk-1, /packlist, /zpl, /kml, /geojson, /plan <desc>, /memory <q>, or /skills [name].")
+}

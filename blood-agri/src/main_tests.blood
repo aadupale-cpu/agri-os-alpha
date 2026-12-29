@@ -1,0 +1,20 @@
+namespace app
+
+test "app state machine handles mode switch, crop overlap, HITL vet, DAG, CSA, and agent slash commands" {
+    let s = State { ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    on(mut s, .SetMode(.Agritourism), mut cmds)
+    assert s.mode is .Agritourism
+
+    on(mut s, .RunQuickSlash("/withdrawals"), mut cmds)
+    on(mut s, .SendChat, mut cmds)
+    assert s.ledger.threads[0].messages.len() >= 3
+
+    on(mut s, .TestReiExclusionBlock, mut cmds)
+    assert s.error_banner.contains("BIOSECURITY / REI EXCLUSION")
+
+    on(mut s, .ReserveCsa("addon-egg"), mut cmds)
+    assert s.ledger.holds.len() == 1
+    on(mut s, .SweepHolds, mut cmds)
+    assert s.ledger.holds.is_empty()
+}

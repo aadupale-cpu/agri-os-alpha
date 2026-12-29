@@ -1,0 +1,8 @@
+{
+  "version": "0.2.0",
+  "build": 2,
+  "permissions": {
+    "camera": "Scan WeMush WOLS 1.5 QR lot labels in the mushroom lab and packhouse.",
+    "location": "Anchor 3D structures and farm field logs to parcel GPS coordinates."
+  }
+}
