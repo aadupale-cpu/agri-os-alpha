@@ -1,7 +1,7 @@
 namespace app
 
 test "app state machine handles mode switch, crop overlap, HITL vet, DAG, CSA, and agent slash commands" {
-    let s = State { ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let s = State { ready: true, hydrated: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
     let cmds = native.Cmds<Msg> {}
     on(mut s, .SetMode(.Agritourism), mut cmds)
     assert s.mode is .Agritourism
@@ -15,6 +15,264 @@ test "app state machine handles mode switch, crop overlap, HITL vet, DAG, CSA, a
 
     on(mut s, .ReserveCsa("addon-egg"), mut cmds)
     assert s.ledger.holds.len() == 1
+    // SweepHolds uses real now_epoch_min and must NOT prematurely expire a newly created 15-min hold
+    on(mut s, .SweepHolds, mut cmds)
+    assert s.ledger.holds.len() == 1
+
+    // Once 15+ minutes elapse, SweepHolds reclaims the expired hold
+    s.ledger.now_epoch_min += 15
     on(mut s, .SweepHolds, mut cmds)
     assert s.ledger.holds.is_empty()
 }
+
+test "llama actions use keyed v.call state and flip llama_loaded on reply" {
+    let s = State { ready: true, hydrated: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    assert s.llama_act_seq == 0
+    assert !s.llama_loaded
+
+    on(mut s, .LoadOnDeviceGguf, mut cmds)
+    assert s.llama_act_seq == 1
+    assert s.llama_act_method == "load"
+    assert s.llama_act_args.contains("qwen2.5-0.5b-instruct-q4_k_m.gguf")
+
+    on(mut s, .LlamaActionDone(true, "Loaded qwen2.5-0.5b-instruct-q4_k_m.gguf"), mut cmds)
+    assert s.llama_loaded
+    assert s.status_banner.starts_with("Loaded")
+
+    on(mut s, .UnloadOnDeviceGguf, mut cmds)
+    assert s.llama_act_seq == 2
+    assert s.llama_act_method == "unload"
+    on(mut s, .LlamaActionDone(true, "Unloaded model"), mut cmds)
+    assert !s.llama_loaded
+
+    on(mut s, .DownloadSmallGguf, mut cmds)
+    assert s.llama_act_seq == 3
+    assert s.llama_act_method == "download"
+
+    on(mut s, .TestProviderPing, mut cmds)
+    assert s.llama_act_seq == 4
+    assert s.llama_act_method == "info"
+}
+
+test "startup sqlite init does not wipe db before hydration and restores saved snapshot" {
+    let s = State {}
+    let cmds = native.Cmds<Msg> {}
+    assert !s.hydrated
+    assert !s.sql_ready
+    assert s.sql_sync_seq == 0
+
+    // SqlInited while !hydrated must NOT increment sql_sync_seq (wipe race eliminated)
+    on(mut s, .SqlInited(true, "[]"), mut cmds)
+    assert s.sql_ready
+    assert !s.hydrated
+    assert s.sql_sync_seq == 0
+
+    // Hydrate from an existing SQLite snapshot row
+    let saved = agri_core.seed_ledger()
+    saved.field_logs.push(agri_core.FieldLog { id: "fl-persisted", mode: .Production, created_at: "2026-06-02", note: "Persisted SQLite row" })
+    let snap_q = agri_core.sql_quote(std.json.encode(saved))
+    let sql_resp = "{\"columns\":[\"ledger_json\"],\"rows\":[[$snap_q]],\"changes\":0}"
+    on(mut s, .SqlHydrated(true, move sql_resp), mut cmds)
+    assert s.hydrated
+    assert s.ready
+    assert s.sql_sync_seq == 0
+    assert s.ledger.field_logs.len() == 1
+    assert s.ledger.field_logs[0].note == "Persisted SQLite row"
+
+    // Fresh DB with 0 rows falls back to seed_ledger and triggers initial sync
+    let fresh = State { sql_ready: true }
+    on(mut fresh, .SqlHydrated(true, "{\"columns\":[\"ledger_json\"],\"rows\":[],\"changes\":0}"), mut cmds)
+    assert fresh.hydrated
+    assert fresh.ready
+    assert fresh.sql_sync_seq == 1
+    assert !fresh.ledger.beds.is_empty()
+}
+
+test "real wall clock tick and selected structure export wiring" {
+    let s = State { ready: true, hydrated: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Zero timestamp falls back cleanly without clobbering ledger defaults
+    let orig_min = s.ledger.now_epoch_min
+    let orig_day = s.ledger.today.clone()
+    on(mut s, .ClockTick(0, ""), mut cmds)
+    assert s.ledger.now_epoch_min == orig_min
+    assert s.ledger.today == orig_day
+
+    // Real wall clock updates now_epoch_min and today
+    on(mut s, .ClockTick(1781000040000, "2026-06-09"), mut cmds)
+    assert s.ledger.now_epoch_min == 29683334
+    assert s.ledger.today == "2026-06-09"
+
+    // Selecting structure st-2 exports st-2.glb and st-2.step via keyed export_seq
+    on(mut s, .SelectStructure("st-2"), mut cmds)
+    assert s.selected_structure_id == "st-2"
+    on(mut s, .ExportLatestGlb, mut cmds)
+    assert s.export_seq == 1
+    assert s.export_method == "export_file"
+    assert s.export_args.contains("st-2.glb")
+
+    on(mut s, .ExportLatestStep, mut cmds)
+    assert s.export_seq == 2
+    assert s.export_method == "export_file"
+    assert s.export_args.contains("st-2.step")
+
+    on(mut s, .BackupSqliteFile, mut cmds)
+    assert s.export_seq == 3
+    assert s.export_method == "backup_sqlite"
+    on(mut s, .ExportDone(true, "SQLite backup written"), mut cmds)
+    assert s.status_banner == "SQLite backup written"
+}
+
+test "all 12 async host actions route through keyed seq state and draw renders cleanly" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // All 8 agri export/backup actions increment export_seq
+    on(mut s, .ShareSelectedZpl, mut cmds)
+    assert s.export_seq == 1 && s.export_method == "export_file" && s.export_args.contains(".zpl")
+
+    on(mut s, .ExportModeKml, mut cmds)
+    assert s.export_seq == 2 && s.export_method == "export_file" && s.export_args.contains("agri_os_mode.kml")
+
+    on(mut s, .ExportModeGeojson, mut cmds)
+    assert s.export_seq == 3 && s.export_method == "export_file" && s.export_args.contains("agri_os_mode.geojson")
+
+    on(mut s, .ExportPackCsv, mut cmds)
+    assert s.export_seq == 4 && s.export_method == "export_file" && s.export_args.contains("pack_list.csv")
+
+    on(mut s, .ExportPackHtml, mut cmds)
+    assert s.export_seq == 5 && s.export_method == "export_file" && s.export_args.contains("pack_list.html")
+
+    on(mut s, .ExportLatestGlb, mut cmds)
+    assert s.export_seq == 6 && s.export_method == "export_file" && s.export_args.contains("st-1.glb")
+
+    on(mut s, .ExportLatestStep, mut cmds)
+    assert s.export_seq == 7 && s.export_method == "export_file" && s.export_args.contains("st-1.step")
+
+    on(mut s, .BackupSqliteFile, mut cmds)
+    assert s.export_seq == 8 && s.export_method == "backup_sqlite" && s.export_args == "[]"
+
+    // Verify draw() executes cleanly across startup, Map3D, and Config tabs
+    let v = native.View.new<Msg>()
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+
+    s.tab = .Map3D
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+
+    s.tab = .Config
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+}
+
+test "adaptive portrait and landscape draw across all 6 tabs with safe area insets" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, qr_open: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let port = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0 }
+    let tabs: Vec<Tab> = [.Ops, .Dag, .Map3D, .Csa, .Agent, .Config]
+    let v = native.View.new<Msg>()
+    for t in tabs {
+        s.tab = t
+        v.start(port)
+        draw(s, mut v)
+        v.finish()
+
+        v.start(land)
+        draw(s, mut v)
+        v.finish()
+    }
+    // Dark mode AMOLED in landscape also renders cleanly
+    s.dark = true
+    s.tab = .Map3D
+    v.start(land)
+    draw(s, mut v)
+    v.finish()
+}
+
+test "P2-P5 integration: WOLS QR scan, Zebra TCP print, FSMA recall CSV, dairy vat, audit chain, and biosecurity lab-1 block" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // (b) QrScanned with raw WOLS 1.5 JSON selects matching lot blk-2
+    s.qr_open = true
+    on(mut s, .QrScanned("{\"schema\":\"wols-1.5\",\"specimen_id\":\"WOLS-BLK-LM12\",\"stage\":\"FRUITING\",\"parents\":[\"WOLS-JAR-LM01\"]}"), mut cmds)
+    assert s.selected_lot_id == "blk-2"
+    assert !s.qr_open
+    assert s.error_banner == ""
+
+    // Also accepts ExpoCamera wrapped topBarcodeScanned event {"type":"qr","data":"..."}
+    on(mut s, .QrScanned("{\"type\":\"qr\",\"data\":\"{\\\"schema\\\":\\\"wols-1.5\\\",\\\"specimen_id\\\":\\\"WOLS-BLK-LM21\\\",\\\"stage\\\":\\\"FRUITING\\\"}\"}"), mut cmds)
+    assert s.selected_lot_id == "blk-3"
+
+    // FSMA 24h Recall CSV export routes through export_seq
+    on(mut s, .ExportFsmaRecallCsv, mut cmds)
+    assert s.export_seq == 1
+    assert s.export_args.contains("fsma_recall_blk-3.csv")
+
+    // Direct Zebra TCP :9100 print routes through print_seq with valid ^XA...^XZ ZPL
+    on(mut s, .EditPrinterHost("192.168.1.210"), mut cmds)
+    on(mut s, .PrintZplTcp, mut cmds)
+    assert s.print_seq == 1
+    assert s.print_zpl.starts_with("^XA") && s.print_zpl.ends_with("^XZ")
+    on(mut s, .PrintDone(true, "Printed ZPL to 192.168.1.210:9100"), mut cmds)
+    assert s.status_banner.contains("192.168.1.210:9100")
+
+    // Dairy vat logging + hash-chained audit verification
+    on(mut s, .EditDairyVat("VAT-09"), mut cmds)
+    on(mut s, .LogDairyVat, mut cmds)
+    assert s.ledger.dairy_batches.len() == 1
+    assert s.ledger.audit_events.len() >= 1
+    on(mut s, .VerifyAuditChain, mut cmds)
+    assert s.status_banner.contains("VERIFIED")
+
+    // (e) SynthesizeStructure blocks Agritourism placement ~20m from lab-1 (38.5455, -121.7408)
+    s.mode = .Agritourism
+    s.cursor_lat = 38.54565
+    s.cursor_lon = -121.7408
+    s.struct_prompt = "Place an 8m x 6m open timber tasting pavilion"
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.error_banner.contains("BIOSECURITY EXCLUSION")
+    assert s.pending_structure is .None
+}
+
+test "on-device llama.cpp token streaming accumulation, EOF finalization, and cancel" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, llama_loaded: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    let before_msgs = s.ledger.threads[0].messages.len()
+
+    // Start on-device LLM turn -> populates lazy GBNF grammar & sets chat_busy
+    on(mut s, .EditChatInput("How are the lion's mane blocks?"), mut cmds)
+    on(mut s, .SendChat, mut cmds)
+    assert s.chat_busy
+    assert s.llama_gen_seq == 1
+    assert s.llama_gen_grammar.contains("<tool_call>")
+
+    // (c) Accumulate streamed tokens and finalize on empty EOF chunk
+    on(mut s, .LlamaStreamChunk(true, "All lion's mane "), mut cmds)
+    on(mut s, .LlamaStreamChunk(true, "blocks are clean."), mut cmds)
+    assert s.llama_stream_buf == "All lion's mane blocks are clean."
+    assert s.chat_busy
+    on(mut s, .LlamaStreamChunk(true, ""), mut cmds)
+    assert !s.chat_busy
+    assert s.llama_stream_buf == ""
+    assert s.ledger.threads[0].messages.len() == before_msgs + 2
+    assert s.ledger.threads[0].messages[s.ledger.threads[0].messages.len() - 1].text == "All lion's mane blocks are clean."
+
+    // (d) CancelLlmGen clears chat_busy and resets llama_gen_seq so Blood Native emits OP_CANCEL
+    on(mut s, .EditChatInput("Generate long report"), mut cmds)
+    on(mut s, .SendChat, mut cmds)
+    assert s.chat_busy && s.llama_gen_seq == 2
+    on(mut s, .LlamaStreamChunk(true, "Partial token..."), mut cmds)
+    on(mut s, .CancelLlmGen, mut cmds)
+    assert !s.chat_busy
+    assert s.llama_gen_seq == 0
+    assert s.llama_stream_buf == ""
+    assert s.ledger.threads[0].messages[s.ledger.threads[0].messages.len() - 1].text.contains("[stopped]")
+}
+

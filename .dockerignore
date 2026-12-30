@@ -1,7 +1,6 @@
 .git
 .venv
-frontend/node_modules
-frontend/android
+legacy
 vendor
 blood-agri/build
 *.sqlite

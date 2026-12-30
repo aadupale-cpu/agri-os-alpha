@@ -2,11 +2,12 @@ package dev.bloodnative.tour;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
@@ -16,13 +17,19 @@ import org.json.JSONArray;
 final class AgriExport implements AutoCloseable {
     private final Activity activity;
     private final Engine engine;
+    private final AgriDatabase database;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean closed;
 
     AgriExport(Activity activity, Engine engine) {
+        this(activity, engine, null);
+    }
+
+    AgriExport(Activity activity, Engine engine, AgriDatabase database) {
         this.activity = activity;
         this.engine = engine;
+        this.database = database;
     }
 
     private File exportsDir() {
@@ -40,7 +47,9 @@ final class AgriExport implements AutoCloseable {
 
     boolean call(int token, String module, String method, JSONArray args) {
         if (!"agri".equals(module)) return false;
+        if (closed) return true;
         worker.execute(() -> {
+            if (closed) return;
             try {
                 if ("export_file".equals(method)) {
                     String filename = args.optString(0, "export.txt").trim();
@@ -75,15 +84,22 @@ final class AgriExport implements AutoCloseable {
                         return;
                     }
                     File dst = new File(exportsDir(), "agri-os-backup.sqlite");
-                    try (FileInputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(dst)) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    long sizeBytes;
+                    if (database != null) {
+                        sizeBytes = database.backupTo(dst);
+                    } else {
+                        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                                src.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                            AgriDatabase.checkpointWal(db);
+                        }
+                        sizeBytes = AgriDatabase.copyAtomic(src, dst);
                     }
-                    reply(token, true, 200, "SQLite backup written: " + dst.getAbsolutePath() + " (" + dst.length() + " bytes)");
+                    reply(token, true, 200, "SQLite backup written: " + dst.getAbsolutePath() + " (" + sizeBytes + " bytes)");
                     return;
                 }
                 reply(token, false, 404, "Unknown agri method");
+            } catch (FileNotFoundException e) {
+                reply(token, false, 404, e.getMessage());
             } catch (Throwable e) {
                 reply(token, false, 500, "Export error: " + e.getMessage());
             }

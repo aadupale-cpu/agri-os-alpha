@@ -1,0 +1,260 @@
+namespace agri_core
+
+// ---------- OT TELEMETRY, WOLS 1.5 QR & ISO 11784 RFID ----------
+
+@derive(Eq, std.Json)
+pub struct SensorReading {
+    pub ts_ms: i64
+    pub temp_c: f64
+    pub rh_pct: f64
+    pub co2_ppm: f64
+}
+
+@derive(Eq, std.Json)
+pub struct SensorThreshold {
+    pub min_temp_c: f64
+    pub max_temp_c: f64
+    pub min_rh_pct: f64
+    pub max_rh_pct: f64
+    pub max_co2_ppm: f64
+}
+
+@derive(Eq, std.Json)
+pub struct ClimateRollup {
+    pub id: str
+    pub room_id: str
+    pub lot_id: str
+    pub window_start: str
+    pub window_end: str
+    pub sample_count: u64
+    pub temp_min: f64
+    pub temp_avg: f64
+    pub temp_max: f64
+    pub rh_min: f64
+    pub rh_avg: f64
+    pub rh_max: f64
+    pub co2_max: f64
+    pub breach_count: u64
+    pub breach_summary: str
+}
+
+@derive(Eq, std.Json)
+pub struct WolsQrPayload {
+    pub schema: str
+    pub specimen_id: str
+    pub stage: str
+    pub parents: Vec<str> = []
+    pub substrate_recipe: str = ""
+    pub clonalGeneration: u64 = 0
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Aggregates N raw telemetry sensor samples into 1 deterministic `ClimateRollup`
+/// with exact min/avg/max bounds and threshold breach counts.
+pub fn aggregate_climate_window(
+    room_id: str,
+    lot_id: str,
+    window_start: str,
+    window_end: str,
+    readings: Vec<SensorReading>,
+    thresh: SensorThreshold
+) -> Result<ClimateRollup, str> {
+    let rid = room_id.trim().clone()
+    let lid = lot_id.trim().clone()
+    let ws = window_start.trim().clone()
+    let we = window_end.trim().clone()
+    if rid.len() == 0 {
+        return .Err("ERR: room_id is required")
+    }
+    if ws.len() == 0 || we.len() == 0 {
+        return .Err("ERR: window_start and window_end are required")
+    }
+    if readings.is_empty() {
+        return .Err("ERR: cannot aggregate empty sensor readings window")
+    }
+    if thresh.min_temp_c > thresh.max_temp_c ||
+       thresh.min_rh_pct > thresh.max_rh_pct ||
+       thresh.max_co2_ppm <= 0.0 {
+        return .Err("ERR: invalid sensor threshold bounds")
+    }
+
+    let first = readings[0]
+    let temp_min: f64 = first.temp_c
+    let temp_max: f64 = first.temp_c
+    let temp_sum: f64 = 0.0
+    let rh_min: f64 = first.rh_pct
+    let rh_max: f64 = first.rh_pct
+    let rh_sum: f64 = 0.0
+    let co2_max: f64 = first.co2_ppm
+
+    let temp_low: u64 = 0
+    let temp_high: u64 = 0
+    let rh_low: u64 = 0
+    let rh_high: u64 = 0
+    let co2_high: u64 = 0
+    let breach_count: u64 = 0
+
+    for i in 0..readings.len() {
+        let r = readings[i]
+        if r.temp_c < temp_min { temp_min = r.temp_c }
+        if r.temp_c > temp_max { temp_max = r.temp_c }
+        temp_sum += r.temp_c
+
+        if r.rh_pct < rh_min { rh_min = r.rh_pct }
+        if r.rh_pct > rh_max { rh_max = r.rh_pct }
+        rh_sum += r.rh_pct
+
+        if r.co2_ppm > co2_max { co2_max = r.co2_ppm }
+
+        let breached = false
+        if r.temp_c < thresh.min_temp_c {
+            temp_low += 1
+            breached = true
+        }
+        if r.temp_c > thresh.max_temp_c {
+            temp_high += 1
+            breached = true
+        }
+        if r.rh_pct < thresh.min_rh_pct {
+            rh_low += 1
+            breached = true
+        }
+        if r.rh_pct > thresh.max_rh_pct {
+            rh_high += 1
+            breached = true
+        }
+        if r.co2_ppm > thresh.max_co2_ppm {
+            co2_high += 1
+            breached = true
+        }
+        if breached {
+            breach_count += 1
+        }
+    }
+
+    let sample_count: u64 = readings.len()
+    let denom: f64 = sample_count.to_f64()
+    let temp_avg: f64 = temp_sum / denom
+    let rh_avg: f64 = rh_sum / denom
+
+    let parts: Vec<str> = []
+    if temp_low > 0 { parts.push("temp_low:$temp_low") }
+    if temp_high > 0 { parts.push("temp_high:$temp_high") }
+    if rh_low > 0 { parts.push("rh_low:$rh_low") }
+    if rh_high > 0 { parts.push("rh_high:$rh_high") }
+    if co2_high > 0 { parts.push("co2_high:$co2_high") }
+    let summary = if parts.is_empty() { "ok" } else { std.text.join(parts, "; ") }
+
+    let rollup_id = if lid.len() > 0 {
+        "rollup-$rid-$lid-$ws"
+    } else {
+        "rollup-$rid-$ws"
+    }
+
+    .Ok(ClimateRollup {
+        id: move rollup_id,
+        room_id: move rid,
+        lot_id: move lid,
+        window_start: move ws,
+        window_end: move we,
+        sample_count,
+        temp_min,
+        temp_avg,
+        temp_max,
+        rh_min,
+        rh_avg,
+        rh_max,
+        co2_max,
+        breach_count,
+        breach_summary: move summary
+    })
+}
+
+/// Validates and parses a WOLS 1.5 QR JSON payload (as emitted by `generate_wols_zpl`
+/// and scanned by Blood Native `ExpoCamera` `topBarcodeScanned`).
+pub fn parse_wols_qr_json(raw: str) -> Result<WolsQrPayload, str> {
+    let trimmed = raw.trim()
+    if trimmed.len() < 2 || !trimmed.starts_with("{") || !trimmed.ends_with("}") {
+        return .Err("ERR: WOLS QR payload must be a JSON object")
+    }
+    let decoded = std.json.decode<WolsQrPayload>(trimmed) catch {
+        _ => return .Err("ERR: malformed WOLS 1.5 QR JSON")
+    }
+    if decoded.schema != "wols-1.5" {
+        return .Err("ERR: unsupported WOLS schema '${decoded.schema}' (expected 'wols-1.5')")
+    }
+    if decoded.specimen_id.trim().len() == 0 {
+        return .Err("ERR: WOLS QR missing specimen_id")
+    }
+    if decoded.stage.trim().len() == 0 {
+        return .Err("ERR: WOLS QR missing stage")
+    }
+    for i in 0..decoded.parents.len() {
+        if decoded.parents[i].trim().len() == 0 {
+            return .Err("ERR: WOLS QR contains empty parent TLC")
+        }
+    }
+    .Ok(move decoded)
+}
+
+/// Validates and canonicalizes a 15-digit ISO 11784/11785 FDX-B ear tag into
+/// `CCC-NNNNNNNNNNNN` (3-digit country/manufacturer code + 12-digit national ID).
+/// Accepts `CCC-NNNNNNNNNNNN`, `CCCNNNNNNNNNNNN`, or `CCC NNNNNNNNNNNN`.
+pub fn parse_iso11784_tag(raw: str) -> Result<str, str> {
+    let trimmed = raw.trim()
+    let len = trimmed.len()
+    let country = ""
+    let national = ""
+
+    if len == 16 {
+        let sep = trimmed.byte(3)
+        if sep != '-' && sep != ' ' {
+            return .Err("ERR: invalid ISO 11784 separator in '$trimmed'")
+        }
+        for i in 0..3 {
+            if !is_ascii_digit(trimmed.byte(i)) {
+                return .Err("ERR: non-digit in ISO 11784 country code '$trimmed'")
+            }
+        }
+        for i in 4..16 {
+            if !is_ascii_digit(trimmed.byte(i)) {
+                return .Err("ERR: non-digit in ISO 11784 national ID '$trimmed'")
+            }
+        }
+        country = trimmed[0..3].clone()
+        national = trimmed[4..16].clone()
+    } else if len == 15 {
+        for i in 0..15 {
+            if !is_ascii_digit(trimmed.byte(i)) {
+                return .Err("ERR: non-digit in 15-digit ISO 11784 tag '$trimmed'")
+            }
+        }
+        country = trimmed[0..3].clone()
+        national = trimmed[3..15].clone()
+    } else {
+        return .Err("ERR: ISO 11784 tag must be 15 digits (CCC-NNNNNNNNNNNN), got '$trimmed'")
+    }
+
+    if country == "000" {
+        return .Err("ERR: ISO 11784 country code cannot be 000")
+    }
+    if national == "000000000000" {
+        return .Err("ERR: ISO 11784 national ID cannot be all zeros")
+    }
+    .Ok("$country-$national")
+}
+
+/// Returns `true` when `new_tag` is a duplicate of `last_tag` read within the
+/// 3,000 ms livestock chute debounce window.
+pub fn should_debounce_rfid(last_tag: str, last_ms: i64, new_tag: str, now_ms: i64) -> bool {
+    if last_tag.len() == 0 || last_tag != new_tag {
+        return false
+    }
+    if now_ms < last_ms {
+        return false
+    }
+    (now_ms - last_ms) < 3000i64
+}

@@ -1,0 +1,274 @@
+namespace agri_core
+
+// ---------- OGC GEOPACKAGE BINARY (GPB + ISO WKB v1.4.0) ----------
+
+priv fn gpkg_push_u32_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255u64).to_u8())
+    out.push(((v >> 8) & 255u64).to_u8())
+    out.push(((v >> 16) & 255u64).to_u8())
+    out.push(((v >> 24) & 255u64).to_u8())
+}
+
+priv fn gpkg_push_u64_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255u64).to_u8())
+    out.push(((v >> 8) & 255u64).to_u8())
+    out.push(((v >> 16) & 255u64).to_u8())
+    out.push(((v >> 24) & 255u64).to_u8())
+    out.push(((v >> 32) & 255u64).to_u8())
+    out.push(((v >> 40) & 255u64).to_u8())
+    out.push(((v >> 48) & 255u64).to_u8())
+    out.push(((v >> 56) & 255u64).to_u8())
+}
+
+priv fn gpkg_push_i32_le(mut out: Vec<u8>, v: i32) {
+    let u: u64 = if v < 0 {
+        let neg: i64 = v.to_i64()
+        let shifted: i64 = neg + 4294967296i64
+        shifted.to_u64()
+    } else {
+        v.to_u64()
+    }
+    gpkg_push_u32_le(mut out, u)
+}
+
+priv fn gpkg_read_u32_le(blob: Vec<u8>, off: u64) -> u64 {
+    let b0: u64 = blob[off].to_u64()
+    let b1: u64 = blob[off + 1].to_u64()
+    let b2: u64 = blob[off + 2].to_u64()
+    let b3: u64 = blob[off + 3].to_u64()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn gpkg_read_u32_be(blob: Vec<u8>, off: u64) -> u64 {
+    let b0: u64 = blob[off].to_u64()
+    let b1: u64 = blob[off + 1].to_u64()
+    let b2: u64 = blob[off + 2].to_u64()
+    let b3: u64 = blob[off + 3].to_u64()
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+priv fn gpkg_read_u64_le(blob: Vec<u8>, off: u64) -> u64 {
+    let lo = gpkg_read_u32_le(blob, off)
+    let hi = gpkg_read_u32_le(blob, off + 4)
+    lo | (hi << 32)
+}
+
+priv fn gpkg_read_u64_be(blob: Vec<u8>, off: u64) -> u64 {
+    let hi = gpkg_read_u32_be(blob, off)
+    let lo = gpkg_read_u32_be(blob, off + 4)
+    (hi << 32) | lo
+}
+
+/// Pure-Blood IEEE-754 double-precision (f64) bit-exact encoder to u64.
+priv fn f64_to_ieee_bits(v: f64) -> u64 {
+    v.to_bits()
+}
+
+/// Pure-Blood IEEE-754 double-precision (f64) bit-exact decoder from u64.
+priv fn ieee_bits_to_f64(bits: u64) -> f64 {
+    let sign_bit = (bits >> 63) & 1u64
+    let exp_bits = (bits >> 52) & 0x7FFu64
+    let frac_bits = bits & 0x000FFFFFFFFFFFFFu64
+
+    if exp_bits == 0u64 && frac_bits == 0u64 {
+        return 0.0
+    }
+    if exp_bits == 0x7FFu64 {
+        return 0.0
+    }
+
+    let mant: f64 = 0.0
+    let exp_i: i64 = 0
+    let two_52: f64 = 4503599627370496.0
+    if exp_bits == 0u64 {
+        mant = frac_bits.to_f64() / two_52
+        exp_i = -1022
+    } else {
+        mant = 1.0 + (frac_bits.to_f64() / two_52)
+        exp_i = exp_bits.to_i64() - 1023
+    }
+
+    let val = mant
+    while exp_i > 0 {
+        val = val * 2.0
+        exp_i -= 1
+    }
+    while exp_i < 0 {
+        val = val * 0.5
+        exp_i += 1
+    }
+    if sign_bit == 1u64 { -val } else { val }
+}
+
+priv fn gpkg_push_f64_le(mut out: Vec<u8>, v: f64) {
+    let bits = f64_to_ieee_bits(v)
+    gpkg_push_u64_le(mut out, bits)
+}
+
+/// Encodes a WGS 84 Point `(lon, lat)` as little-endian ISO WKB (21 bytes).
+pub fn encode_wkb_point(lon: f64, lat: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(1u8)
+    gpkg_push_u32_le(mut out, 1u64)
+    gpkg_push_f64_le(mut out, lon)
+    gpkg_push_f64_le(mut out, lat)
+    out
+}
+
+/// Encodes a LineString of `(lon, lat)` vertices as little-endian ISO WKB.
+pub fn encode_wkb_linestring(pts: Vec<(f64, f64)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(1u8)
+    gpkg_push_u32_le(mut out, 2u64)
+    gpkg_push_u32_le(mut out, pts.len())
+    for p in pts {
+        gpkg_push_f64_le(mut out, p.0)
+        gpkg_push_f64_le(mut out, p.1)
+    }
+    out
+}
+
+/// Encodes an exterior-ring Polygon of `(lon, lat)` vertices as little-endian ISO WKB,
+/// automatically closing the linear ring if the final vertex differs from the first.
+pub fn encode_wkb_polygon(ring: Vec<(f64, f64)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(1u8)
+    gpkg_push_u32_le(mut out, 3u64)
+    if ring.is_empty() {
+        gpkg_push_u32_le(mut out, 0u64)
+        return out
+    }
+    let closed: Vec<(f64, f64)> = []
+    for p in ring { closed.push(p) }
+    let last = closed[closed.len() - 1]
+    if closed.len() >= 3 && (closed[0].0 != last.0 || closed[0].1 != last.1) {
+        closed.push(closed[0])
+    }
+    gpkg_push_u32_le(mut out, 1u64)
+    gpkg_push_u32_le(mut out, closed.len())
+    for p in closed {
+        gpkg_push_f64_le(mut out, p.0)
+        gpkg_push_f64_le(mut out, p.1)
+    }
+    out
+}
+
+/// Wraps an ISO WKB payload in an OGC GeoPackage Binary (GPB v1.4.0) header:
+/// magic `0x47 0x50` ("GP"), version `0`, flags (`0x01` little-endian, no envelope), SRID (i32 LE), + WKB.
+pub fn encode_gpkg_geom(srid: i32, wkb: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // Magic "GP"
+    out.push(0x47u8)
+    out.push(0x50u8)
+    // Version 0 (GeoPackage 1.x)
+    out.push(0x00u8)
+    // Flags: bit 0 = 1 (little-endian header), bits 1..3 = 0 (no envelope), bit 4 = empty, bit 5 = 0 (standard)
+    let flags: u8 = if wkb.is_empty() { 0x11u8 } else { 0x01u8 }
+    out.push(flags)
+    // SRID (e.g. 4326 for WGS 84)
+    gpkg_push_i32_le(mut out, srid)
+    for b in wkb {
+        out.push(b)
+    }
+    out
+}
+
+/// Decodes an OGC GeoPackage Binary (GPB) Point blob back into `(lon, lat)` for lossless round-trip verification.
+pub fn decode_gpkg_point(blob: Vec<u8>) -> Result<(f64, f64), str> {
+    if blob.len() < 29 {
+        return .Err("GPKG ERROR: blob too short (${blob.len()} bytes, need >= 29)")
+    }
+    if blob[0] != 0x47u8 || blob[1] != 0x50u8 {
+        return .Err("GPKG ERROR: invalid GPB magic bytes (expected 0x47 0x50)")
+    }
+    if blob[2] != 0x00u8 {
+        return .Err("GPKG ERROR: unsupported GPB version ${blob[2]}")
+    }
+    let flags: u64 = blob[3].to_u64()
+    let is_empty = ((flags >> 4) & 1u64) == 1u64
+    if is_empty {
+        return .Err("GPKG ERROR: geometry is marked empty")
+    }
+    let env_code = (flags >> 1) & 7u64
+    let env_bytes: u64 = if env_code == 0 { 0 }
+        else if env_code == 1 { 32 }
+        else if env_code == 2 || env_code == 3 { 48 }
+        else if env_code == 4 { 64 }
+        else { return .Err("GPKG ERROR: invalid GPB envelope indicator $env_code") }
+
+    let wkb_off = 8u64 + env_bytes
+    if blob.len() < wkb_off + 21 {
+        return .Err("GPKG ERROR: truncated WKB Point payload")
+    }
+    let wkb_order = blob[wkb_off]
+    if wkb_order != 0u8 && wkb_order != 1u8 {
+        return .Err("GPKG ERROR: invalid WKB byte order $wkb_order")
+    }
+    let wkb_le = wkb_order == 1u8
+    let wkb_type = if wkb_le { gpkg_read_u32_le(blob, wkb_off + 1) } else { gpkg_read_u32_be(blob, wkb_off + 1) }
+    if wkb_type != 1u64 {
+        return .Err("GPKG ERROR: expected WKB Point type 1, got $wkb_type")
+    }
+    let lon_bits = if wkb_le { gpkg_read_u64_le(blob, wkb_off + 5) } else { gpkg_read_u64_be(blob, wkb_off + 5) }
+    let lat_bits = if wkb_le { gpkg_read_u64_le(blob, wkb_off + 13) } else { gpkg_read_u64_be(blob, wkb_off + 13) }
+    .Ok((ieee_bits_to_f64(lon_bits), ieee_bits_to_f64(lat_bits)))
+}
+
+/// Complete OGC GeoPackage v1.4.0 SQLite DDL (`PRAGMA application_id = 1196444487` = `0x47504B47`)
+/// defining required GeoPackage metadata tables and AgriOS spatial feature tables.
+pub fn gpkg_schema_ddl() -> Vec<str> {
+    [
+        "PRAGMA application_id = 1196444487"
+        "PRAGMA user_version = 10400"
+        "CREATE TABLE IF NOT EXISTS gpkg_spatial_ref_sys (srs_name TEXT NOT NULL, srs_id INTEGER NOT NULL PRIMARY KEY, organization TEXT NOT NULL, organization_coordsys_id INTEGER NOT NULL, definition TEXT NOT NULL, description TEXT)"
+        "CREATE TABLE IF NOT EXISTS gpkg_contents (table_name TEXT NOT NULL PRIMARY KEY, data_type TEXT NOT NULL, identifier TEXT UNIQUE, description TEXT DEFAULT '', last_change DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE, srs_id INTEGER, CONSTRAINT fk_gc_r_srs_id FOREIGN KEY (srs_id) REFERENCES gpkg_spatial_ref_sys(srs_id))"
+        "CREATE TABLE IF NOT EXISTS gpkg_geometry_columns (table_name TEXT NOT NULL, column_name TEXT NOT NULL, geometry_type_name TEXT NOT NULL, srs_id INTEGER NOT NULL, z TINYINT NOT NULL, m TINYINT NOT NULL, CONSTRAINT pk_geom_cols PRIMARY KEY (table_name, column_name), CONSTRAINT uk_gc_table_name UNIQUE (table_name), CONSTRAINT fk_gc_tn FOREIGN KEY (table_name) REFERENCES gpkg_contents(table_name), CONSTRAINT fk_gc_srs FOREIGN KEY (srs_id) REFERENCES gpkg_spatial_ref_sys(srs_id))"
+        "INSERT OR IGNORE INTO gpkg_spatial_ref_sys (srs_name, srs_id, organization, organization_coordsys_id, definition, description) VALUES ('WGS 84 geodetic', 4326, 'EPSG', 4326, 'GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433]]', 'longitude/latitude coordinates in decimal degrees on the WGS 84 spheroid')"
+        "CREATE TABLE IF NOT EXISTS structures_geom (fid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, structure_kind TEXT NOT NULL, mode TEXT NOT NULL, footprint_m2 REAL NOT NULL, geom BLOB NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS trails_geom (fid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, length_m REAL NOT NULL, grade_pct REAL NOT NULL, ada_compliant INTEGER NOT NULL, geom BLOB NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS lockouts_geom (fid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, asset_name TEXT NOT NULL, rei_until TEXT NOT NULL, phi_until TEXT NOT NULL, radius_m REAL NOT NULL DEFAULT 30.0, geom BLOB NOT NULL)"
+        "INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id) VALUES ('structures_geom', 'features', 'AgriOS Structures', 'Farm structures WGS 84 footprints', 4326)"
+        "INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id) VALUES ('trails_geom', 'features', 'AgriOS Trails', 'ADA trail centerlines', 4326)"
+        "INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier, description, srs_id) VALUES ('lockouts_geom', 'features', 'AgriOS REI Lockouts', '30m pesticide REI exclusion polygons', 4326)"
+        "INSERT OR IGNORE INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, srs_id, z, m) VALUES ('structures_geom', 'geom', 'POLYGON', 4326, 0, 0)"
+        "INSERT OR IGNORE INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, srs_id, z, m) VALUES ('trails_geom', 'geom', 'LINESTRING', 4326, 0, 0)"
+        "INSERT OR IGNORE INTO gpkg_geometry_columns (table_name, column_name, geometry_type_name, srs_id, z, m) VALUES ('lockouts_geom', 'geom', 'POLYGON', 4326, 0, 0)"
+    ]
+}
+
+// ---------- DEM SLOPE / ADA GRADE CALCULATOR ----------
+
+/// Computes absolute ground slope grade (%) between two DEM elevation samples `(lat, lon, elev_m)`
+/// using latitude-aware Haversine horizontal run distance.
+pub fn compute_dem_grade_pct(elev_a_m: f64, elev_b_m: f64, lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let run_m = parcel_distance_m(lat1, lon1, lat2, lon2)
+    let rise_m = gis_abs_f64(elev_b_m - elev_a_m)
+    if run_m <= 0.000001 {
+        if rise_m <= 0.000001 { return 0.0 }
+        return 100.0
+    }
+    (rise_m / run_m) * 100.0
+}
+
+/// Validates a sampled DEM path `Vec<(lat, lon, elev_m)>` against the 8.0% ADA maximum slope rule.
+/// Returns `Ok(max_grade_pct)` if every segment is `<= 8.0%`, or fails closed with `Err(...)` if any segment exceeds `8.0%`.
+pub fn validate_dem_ada_path(samples: Vec<(f64, f64, f64)>) -> Result<f64, str> {
+    if samples.len() < 2 {
+        return .Err("ADA DEM ERROR: at least 2 elevation samples are required")
+    }
+    let max_grade = 0.0
+    let worst_seg: u64 = 0
+    for i in 0..(samples.len() - 1) {
+        let a = samples[i]
+        let b = samples[i + 1]
+        let g = compute_dem_grade_pct(a.2, b.2, a.0, a.1, b.0, b.1)
+        if g > max_grade {
+            max_grade = g
+            worst_seg = i
+        }
+    }
+    if max_grade > 8.0 {
+        return .Err("ADA GRADE BLOCKED: DEM segment $worst_seg slope ${max_grade}% exceeds 8.0% ADA maximum")
+    }
+    .Ok(max_grade)
+}

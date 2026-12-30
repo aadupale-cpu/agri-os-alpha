@@ -1,15 +1,37 @@
 namespace agri_core
 
-test "relational schema DDL defines all normalized tables and Android batch JSON" {
+test "relational schema DDL defines all 28 Schema v3 tables and Android batch JSON" {
     let stmts = schema_ddl_statements()
-    assert stmts.len() >= 20
+    assert stmts.len() == 28
     let batch = android_sqlite_init_batch_json()
     assert batch.contains("CREATE TABLE IF NOT EXISTS beds")
     assert batch.contains("CREATE TABLE IF NOT EXISTS lot_edges")
     assert batch.contains("CREATE TABLE IF NOT EXISTS agent_memory")
-    let sync = android_sqlite_sync_batch_json(seed_ledger())
+    assert batch.contains("CREATE TABLE IF NOT EXISTS pack_rows")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS schema_migrations")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS device_meta")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS audit_events")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS mutation_outbox")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS sync_cursors")
+    assert batch.contains("CREATE TABLE IF NOT EXISTS sync_conflicts")
+    assert batch.contains("source_asset_id")
+    assert batch.contains("substrate_recipe")
+
+    let l = seed_ledger()
+    assert l.schema_version == 3
+    assert l.id_counter == 100
+    assert l.device_id == "hub-01"
+    assert reserve_csa_with_hold(mut l, "addon-egg", "Alice", 1).is_ok()
+    assert apply_member_swap_checked(mut l, "Elena Morales", "Radish", "Basil", "2026-06-05").is_ok()
+    let sync = android_sqlite_sync_batch_json(l)
     assert sync.contains("INSERT OR REPLACE INTO crop_plans")
     assert sync.contains("INSERT OR REPLACE INTO agent_memory")
+    assert sync.contains("INSERT OR REPLACE INTO pack_rows")
+    assert sync.contains("INSERT OR REPLACE INTO cut_flower_logs")
+    assert sync.contains("INSERT OR REPLACE INTO csa_holds")
+    assert sync.contains("INSERT OR REPLACE INTO csa_swaps")
+    assert sync.contains("source_asset_id")
+    assert sync.contains("coop-a")
 }
 
 test "crops CRUD, overlap rejection, botanical rotation warning, spray and PHI hard block" {
@@ -119,4 +141,247 @@ test "hybrid BM25+Trigram RRF memory, real SKILL.md loading, multi-turn tool par
         }
         .FinalText(_) => assert false
     }
+}
+
+test "P0 strict ISO-8601 date validation fails closed on 6/5/2026 and TBD for PHI, vet, crops, swaps, REI" {
+    assert parse_iso_day("2026-06-05").is_ok()
+    assert parse_iso_day("6/5/2026").is_err()
+    assert parse_iso_day("TBD").is_err()
+    assert parse_iso_day("2026-02-30").is_err()
+    assert parse_iso_day("").is_err()
+
+    let l = seed_ledger()
+    // PHI fails closed on malformed harvest dates ("6/5/2026" and "TBD")
+    assert check_phi_harvest(l.lockouts, "bed-2", "6/5/2026").starts_with("PHI HARD BLOCK:")
+    assert check_phi_harvest(l.lockouts, "bed-2", "TBD").starts_with("PHI HARD BLOCK:")
+    assert log_harvest_checked(mut l, "bed-2", "6/5/2026", "Kale", 5.0).is_err()
+    assert log_harvest_checked(mut l, "bed-2", "TBD", "Kale", 5.0).is_err()
+
+    // Vet withdrawal fails closed on malformed sale dates ("6/5/2026" and "TBD")
+    assert check_vet_withdrawal(l.vets, "steer-104", "6/5/2026").starts_with("VET WITHDRAWAL LOCK:")
+    assert check_vet_withdrawal(l.vets, "steer-104", "TBD").starts_with("VET WITHDRAWAL LOCK:")
+
+    // Crop overlap and swap cutoff fail closed on malformed dates
+    assert check_crop_overlap(l.crops, "bed-1", "6/5/2026", "2026-08-20", false).len() > 0
+    assert check_crop_overlap(l.crops, "bed-1", "2026-06-05", "TBD", false).len() > 0
+    assert apply_member_swap_checked(mut l, "Elena Morales", "Kale", "Basil", "6/5/2026").is_err()
+    assert apply_member_swap_checked(mut l, "Elena Morales", "Kale", "Basil", "TBD").is_err()
+
+    // Source asset vet lock propagation on egg-a -> coop-a
+    assert record_vet_treatment(mut l, "coop-a", "Amprolium", "B-9", 7, "2026-06-15").is_ok()
+    assert merge_lots_checked(mut l, ["egg-a", "egg-b"], "FSMA-BLOCKED", "livestock", "Gallus gallus", "PACKED", "eggs").is_err()
+}
+
+test "P0 monotonic UUIDv7 prevents delete+reinsert collisions and unknown FK bed_id is rejected" {
+    let l = seed_ledger()
+    assert add_bed(mut l, "Bed Temp 1", 20.0, false).is_ok()
+    let id1 = l.beds[l.beds.len() - 1].id.clone()
+    assert id1.starts_with("bed-")
+    assert delete_bed(mut l, id1).is_ok()
+
+    assert add_bed(mut l, "Bed Temp 2", 20.0, false).is_ok()
+    let id2 = l.beds[l.beds.len() - 1].id.clone()
+    assert id2.starts_with("bed-")
+    assert id1 != id2
+    assert id2 > id1
+
+    // Pure canonical UUIDv7 format check (no prefix -> 36 chars, version '7' at index 14)
+    let raw_uuid = next_uuid_v7(mut l, "")
+    assert raw_uuid.len() == 36
+    assert raw_uuid.byte(8) == '-' && raw_uuid.byte(13) == '-' && raw_uuid.byte(14) == '7' && raw_uuid.byte(18) == '-' && raw_uuid.byte(23) == '-'
+
+    // Unknown bed_id rejected by add_crop_plan_checked and log_spray_lockout
+    assert add_crop_plan_checked(mut l, "bed-does-not-exist", "Solanaceae", "Tomato", "2026-06-05", "2026-08-20", false, 50.0).is_err()
+    assert log_spray_lockout(mut l, "bed-does-not-exist", "Neem", "2026-06-04", "2026-06-08", 38.545, -121.741, "test").is_err()
+}
+
+test "P0 15-min CSA hold is NOT reclaimed at created+5 and IS reclaimed at created+15" {
+    let l = seed_ledger()
+    let created = l.now_epoch_min
+    let before = l.csa[0].qty_available
+    assert reserve_csa_with_hold(mut l, "csa-veg", "Charlie", 3).is_ok()
+    assert l.csa[0].qty_available == before - 3
+    assert l.holds.len() == 1
+    assert l.holds[0].created_epoch_min == created
+    assert l.holds[0].expires_epoch_min == created + 15
+
+    // At created + 5: hold is still active, 0 reclaimed
+    let rec5 = sweep_expired_holds(mut l, created + 5)
+    assert rec5 == 0
+    assert l.csa[0].qty_available == before - 3
+    assert l.holds.len() == 1
+
+    // At created + 15: hold expires and all 3 units are reclaimed
+    let rec15 = sweep_expired_holds(mut l, created + 15)
+    assert rec15 == 3
+    assert l.csa[0].qty_available == before
+    assert l.holds.is_empty()
+}
+
+test "P0 HTML and XML escaping neutralizes <script> payloads in pack list HTML and KML" {
+    let xss = "<script>alert('xss')</script> & \"quote\""
+    let rows: Vec<PackRow> = [
+        PackRow { member: xss.clone(), depot: "North <Depot>", base_share: "Veg & Fruit", addons: "Eggs", swaps: "A -> B" }
+    ]
+    let html = export_pack_list_html(rows, "2026-06-01")
+    assert !html.contains("<script>")
+    assert html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;")
+    assert html.contains("&amp; &quot;quote&quot;")
+
+    let l = seed_ledger()
+    l.structures.push(StructureItem {
+        id: "st-xss",
+        name: xss.clone(),
+        structure_kind: "pavilion",
+        mode: .Agritourism,
+        prompt: "test",
+        length_m: 8.0, width_m: 6.0, eave_m: 3.0,
+        lat: 38.546, lon: -121.738,
+        footprint_m2: 48.0, volume_m3: 180.0, rainwater_l_yr: 40000.0,
+        bom_summary: "<tag>&\"test\"</tag>"
+    })
+    let kml = export_kml_mode(l, .Agritourism)
+    assert !kml.contains("<script>")
+    assert kml.contains("&lt;script&gt;alert(&apos;xss&apos;)&lt;/script&gt;")
+    assert kml.contains("&lt;tag&gt;&amp;&quot;test&quot;&lt;/tag&gt;")
+}
+
+test "P1 HLC formatting, parsing, ticking, merging, and total ordering" {
+    let a = Hlc { physical_ms: 1780272000000u64, counter: 0, node_id: "phone-a" }
+    let a_str = hlc_format(a)
+    match hlc_parse(a_str) {
+        .Ok(parsed) => assert parsed == a
+        .Err(_) => assert false
+    }
+    let a2 = hlc_tick(a, 1780272000000u64, "phone-a")
+    assert a2.physical_ms == a.physical_ms && a2.counter == 1
+    assert hlc_gt(a2, a)
+    assert hlc_str_gt(hlc_format(a2), a_str)
+
+    let b = Hlc { physical_ms: 1780272005000u64, counter: 3, node_id: "phone-b" }
+    let merged = hlc_merge(a2, b, 1780272001000u64, "hub-01")
+    assert merged.physical_ms == 1780272005000u64 && merged.counter == 4 && merged.node_id == "hub-01"
+    assert hlc_gt(merged, b) && hlc_gt(merged, a2)
+}
+
+test "P1 2-device commutative convergence (A,B vs B,A) preserves safety rows and surfaces crop conflict" {
+    let vet_a = VetTreatment {
+        id: "vet-phone-a",
+        asset_id: "steer-104",
+        asset_name: "Steer #104",
+        medicine: "Oxytetracycline",
+        batch_id: "PA-01",
+        treated_at: "2026-06-02",
+        withdrawal_days: 21,
+        withdrawal_end_date: "2026-06-23"
+    }
+    let crop_a = CropPlan {
+        id: "cp-a-autumn",
+        bed_id: "bed-2",
+        bed_name: "Bed A2",
+        family: "Apiaceae",
+        variety: "Nantes Carrot",
+        start_date: "2026-09-01",
+        end_date: "2026-11-01",
+        is_intercrop: false,
+        planned_yield_kg: 90.0
+    }
+    let spray_b = SprayLockout {
+        id: "spray-phone-b",
+        asset_id: "bed-1",
+        asset_name: "Bed A1",
+        product: "Copper Fungicide",
+        occurred_at: "2026-06-02",
+        rei_until: "2026-06-04",
+        phi_until: "2026-06-12",
+        lat: 38.5450,
+        lon: -121.7410,
+        notes: "Phone B offline spray"
+    }
+    let crop_b = CropPlan {
+        id: "cp-b-autumn",
+        bed_id: "bed-2",
+        bed_name: "Bed A2",
+        family: "Brassicaceae",
+        variety: "Purple Broccoli",
+        start_date: "2026-09-15",
+        end_date: "2026-11-20",
+        is_intercrop: false,
+        planned_yield_kg: 75.0
+    }
+
+    let h1 = hlc_format(Hlc { physical_ms: 1780358400000u64, counter: 1, node_id: "phone-a" })
+    let h2 = hlc_format(Hlc { physical_ms: 1780358400000u64, counter: 2, node_id: "phone-a" })
+    let h3 = hlc_format(Hlc { physical_ms: 1780358400000u64, counter: 1, node_id: "phone-b" })
+    let h4 = hlc_format(Hlc { physical_ms: 1780358400000u64, counter: 2, node_id: "phone-b" })
+
+    let batch_a: Vec<OutboxEntry> = [
+        OutboxEntry { id: "mut-a-1", hlc: h1.clone(), device_id: "phone-a", entity_type: "vet_treatment", entity_id: "vet-phone-a", payload_json: std.json.encode(vet_a) }
+        OutboxEntry { id: "mut-a-2", hlc: h2, device_id: "phone-a", entity_type: "crop_plan", entity_id: "cp-a-autumn", payload_json: std.json.encode(crop_a) }
+    ]
+    let batch_b: Vec<OutboxEntry> = [
+        OutboxEntry { id: "mut-b-1", hlc: h3, device_id: "phone-b", entity_type: "spray_lockout", entity_id: "spray-phone-b", payload_json: std.json.encode(spray_b) }
+        OutboxEntry { id: "mut-b-2", hlc: h4, device_id: "phone-b", entity_type: "crop_plan", entity_id: "cp-b-autumn", payload_json: std.json.encode(crop_b) }
+    ]
+
+    // Order (A, B)
+    let ab = seed_ledger()
+    let r_ab1 = apply_sync_batch(mut ab, batch_a)
+    let r_ab2 = apply_sync_batch(mut ab, batch_b)
+    assert r_ab1.applied == 2 && r_ab1.conflicts_added == 0
+    assert r_ab2.applied == 2 && r_ab2.conflicts_added == 1
+
+    // Order (B, A)
+    let ba = seed_ledger()
+    let r_ba1 = apply_sync_batch(mut ba, batch_b)
+    let r_ba2 = apply_sync_batch(mut ba, batch_a)
+    assert r_ba1.applied == 2 && r_ba1.conflicts_added == 0
+    assert r_ba2.applied == 2 && r_ba2.conflicts_added == 1
+
+    // Both orders converge to identical safety records, identical active crop winner, identical conflict, and identical head HLC
+    assert ab.vets.len() == ba.vets.len() && ab.vets.len() == 2
+    assert ab.lockouts.len() == ba.lockouts.len() && ab.lockouts.len() == 2
+    assert ab.crops == ba.crops
+    assert ab.conflicts == ba.conflicts
+    assert ab.conflicts.len() == 1
+    assert ab.conflicts[0].local_json.contains("Nantes Carrot")
+    assert ab.conflicts[0].remote_json.contains("Purple Broccoli")
+    assert ab.last_hlc == ba.last_hlc
+    assert ab.outbox == ba.outbox
+
+    // Verify pull since h1 returns strictly newer entries
+    let pull = query_outbox_since(ab.outbox, h1, 10)
+    assert pull.entries.len() == 3
+    assert !pull.has_more
+    assert pull.head_hlc == ab.last_hlc
+}
+
+test "P1 5x sync push replay is strictly idempotent with 0 duplicates and 0 double stock decrements" {
+    let l = seed_ledger()
+    let initial_stock = l.csa[1].qty_available
+    let fl = FieldLog { id: "fl-sync-1", mode: .Production, created_at: "2026-06-02", note: "Offline walk" }
+    let rsv = CsaReserveSyncPayload { item_id: "addon-egg", member: "Offline Buyer", qty: 2 }
+    let h1 = hlc_format(Hlc { physical_ms: 1780359000000u64, counter: 1, node_id: "phone-a" })
+    let h2 = hlc_format(Hlc { physical_ms: 1780359000000u64, counter: 2, node_id: "phone-a" })
+
+    let batch: Vec<OutboxEntry> = [
+        OutboxEntry { id: "mut-replay-1", hlc: h1, device_id: "phone-a", entity_type: "field_log", entity_id: "fl-sync-1", payload_json: std.json.encode(fl) }
+        OutboxEntry { id: "mut-replay-2", hlc: h2, device_id: "phone-a", entity_type: "csa_reserve", entity_id: "addon-egg", payload_json: std.json.encode(rsv) }
+    ]
+
+    let first = apply_sync_batch(mut l, batch)
+    assert first.applied == 2 && first.duplicates == 0
+    assert l.field_logs.len() == 1
+    assert l.csa[1].qty_available == initial_stock - 2
+
+    // Replay the exact same batch 4 more times (total 5x)
+    for _ in 0..4 {
+        let rep = apply_sync_batch(mut l, batch)
+        assert rep.applied == 0
+        assert rep.duplicates == 2
+    }
+    assert l.field_logs.len() == 1
+    assert l.csa[1].qty_available == initial_stock - 2
+    assert l.holds.len() == 1
+    assert l.outbox.len() == 2
 }

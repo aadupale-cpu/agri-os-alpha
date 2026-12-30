@@ -26,6 +26,9 @@ pub struct Bed {
     pub area_m2: f64
     pub last_family: str = ""
     pub biosecurity_restricted: bool = false
+    pub lat: f64 = 38.5450
+    pub lon: f64 = -121.7400
+    pub polygon_geojson: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -136,6 +139,8 @@ pub struct LotNode {
     pub fresh_harvest_kg: f64 = 0.0
     pub flushes: u64 = 0
     pub clonal_gen: u64 = 1
+    pub source_asset_id: str = ""
+    pub substrate_recipe: str = "Oak+Soy 50/50"
 }
 
 @derive(Eq, std.Json)
@@ -259,10 +264,61 @@ pub struct MemoryNote {
 }
 
 @derive(Eq, std.Json)
+pub struct DairyBatch {
+    pub id: str
+    pub vat_code: str
+    pub milk_kg: f64
+    pub milk_fat_pct: f64
+    pub snf_pct: f64
+    pub protein_pct: f64
+    pub yield_kg: f64
+    pub date: str
+}
+
+@derive(Eq, std.Json)
+pub struct FsmaLocation {
+    pub id: str
+    pub gln: str
+    pub fda_facility_id: str
+    pub name: str
+    pub address: str
+    pub contact_phone: str
+}
+
+@derive(Eq, std.Json)
+pub struct CriticalTrackingEvent {
+    pub id: str
+    pub cte_type: str
+    pub lot_id: str
+    pub tlc: str
+    pub location_id: str
+    pub event_date: str
+    pub qty: f64
+    pub unit: str
+    pub ref_doc_type: str = ""
+    pub ref_doc_num: str = ""
+    pub notes: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct AuditEvent {
+    pub id: str
+    pub ts: str
+    pub actor: str
+    pub action: str
+    pub target_id: str
+    pub detail: str
+    pub prev_hash: str
+    pub entry_hash: str
+}
+
+@derive(Eq, std.Json)
 pub struct FarmLedger {
-    pub schema_version: u64 = 2
+    pub schema_version: u64 = 3
     pub today: str = "2026-06-01"
     pub now_epoch_min: u64 = 29671200
+    pub id_counter: u64 = 100
+    pub device_id: str = "hub-01"
     pub parcel_lat: f64 = 38.5450
     pub parcel_lon: f64 = -121.7400
     pub annual_rainfall_mm: f64 = 950.0
@@ -286,6 +342,14 @@ pub struct FarmLedger {
     pub field_logs: Vec<FieldLog> = []
     pub threads: Vec<ChatThread> = []
     pub memories: Vec<MemoryNote> = []
+    pub applied_mutation_ids: Vec<str> = []
+    pub outbox: Vec<OutboxEntry> = []
+    pub conflicts: Vec<SyncConflict> = []
+    pub last_hlc: str = ""
+    pub dairy_batches: Vec<DairyBatch> = []
+    pub locations: Vec<FsmaLocation> = []
+    pub ctes: Vec<CriticalTrackingEvent> = []
+    pub audit_events: Vec<AuditEvent> = []
 }
 
 pub fn blank_ledger() -> FarmLedger {
@@ -312,10 +376,10 @@ pub fn blank_ledger() -> FarmLedger {
 
 pub fn seed_ledger() -> FarmLedger {
     let beds: Vec<Bed> = [
-        Bed { id: "bed-1", name: "Bed A1", area_m2: 30.0, last_family: "Solanaceae", biosecurity_restricted: false }
-        Bed { id: "bed-2", name: "Bed A2", area_m2: 30.0, last_family: "Brassicaceae", biosecurity_restricted: false }
-        Bed { id: "bed-3", name: "Bed A3", area_m2: 24.0, last_family: "Asteraceae", biosecurity_restricted: false }
-        Bed { id: "lab-1", name: "Sterile Myco Lab", area_m2: 18.0, last_family: "", biosecurity_restricted: true }
+        Bed { id: "bed-1", name: "Bed A1", area_m2: 30.0, last_family: "Solanaceae", biosecurity_restricted: false, lat: 38.5448, lon: -121.7412 }
+        Bed { id: "bed-2", name: "Bed A2", area_m2: 30.0, last_family: "Brassicaceae", biosecurity_restricted: false, lat: 38.5451, lon: -121.7414 }
+        Bed { id: "bed-3", name: "Bed A3", area_m2: 24.0, last_family: "Asteraceae", biosecurity_restricted: false, lat: 38.5453, lon: -121.7411 }
+        Bed { id: "lab-1", name: "Sterile Myco Lab", area_m2: 18.0, last_family: "", biosecurity_restricted: true, lat: 38.5455, lon: -121.7408 }
     ]
     let crops: Vec<CropPlan> = [
         CropPlan { id: "cp-1", bed_id: "bed-1", bed_name: "Bed A1", family: "Solanaceae", variety: "Sungold Tomato", start_date: "2026-04-20", end_date: "2026-08-25", is_intercrop: false, planned_yield_kg: 180.0 }
@@ -354,8 +418,8 @@ pub fn seed_ledger() -> FarmLedger {
         LotNode { id: "blk-1", tlc: "WOLS-BLK-LM11", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.96, flushes: 2, clonal_gen: 2 }
         LotNode { id: "blk-2", tlc: "WOLS-BLK-LM12", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.58, flushes: 1, clonal_gen: 2 }
         LotNode { id: "blk-3", tlc: "WOLS-BLK-LM21", domain: "mushroom", taxon: "Hericium erinaceus", stage: "FRUITING", qty: 2.5, unit: "kg", health: "clean", dry_substrate_kg: 1.0, fresh_harvest_kg: 0.62, flushes: 1, clonal_gen: 2 }
-        LotNode { id: "egg-a", tlc: "FSMA-EGG-COOPA-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 120.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 }
-        LotNode { id: "egg-b", tlc: "FSMA-EGG-COOPB-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 96.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 }
+        LotNode { id: "egg-a", tlc: "FSMA-EGG-COOPA-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 120.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0, source_asset_id: "coop-a" }
+        LotNode { id: "egg-b", tlc: "FSMA-EGG-COOPB-0601", domain: "livestock", taxon: "Gallus gallus", stage: "COLLECTED", qty: 96.0, unit: "eggs", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0, source_asset_id: "coop-b" }
     ]
     let edges: Vec<LotEdge> = [
         LotEdge { id: "e-1", parent_id: "lc-1", child_id: "jar-1", qty_used: 12.0, unit: "mL", edge_type: "inoculate" }
@@ -418,5 +482,21 @@ pub fn seed_ledger() -> FarmLedger {
         MemoryNote { id: "mem-3", category: "mycology", content: "Lion's Mane grain spawn WOLS-JAR-LM01 expanded into fruiting blocks blk-1 and blk-2 using Oak+Soy 50/50 substrate.", created_at: "2026-05-20" }
         MemoryNote { id: "mem-4", category: "agritourism", content: "East Pond Tasting Pavilion has 32 guest seats, 4.8% ADA boardwalk grade, and 348m clearance from sprayed brassica beds.", created_at: "2026-05-18" }
     ]
-    FarmLedger { beds, crops, lockouts, benches, cut_flowers, fibers, animals, paddock_moves, vets, lots, edges, csa, pack_rows, trails, structures, threads, memories }
+    let locations: Vec<FsmaLocation> = [
+        FsmaLocation {
+            id: "loc-farm-1",
+            gln: "0614141000018",
+            fda_facility_id: "FDA-FFR-2026-001",
+            name: "AgriOS Home Farm & Packhouse",
+            address: "1420 Orchard Lane, Davis, CA 95616",
+            contact_phone: "+1-530-555-0142"
+        }
+    ]
+    let ctes: Vec<CriticalTrackingEvent> = [
+        CriticalTrackingEvent { id: "cte-1", cte_type: "TRANSFORMATION", lot_id: "lc-1", tlc: "WOLS-LC-LM01", location_id: "loc-farm-1", event_date: "2026-05-01", qty: 500.0, unit: "mL", ref_doc_type: "LAB_LOG", ref_doc_num: "LAB-2026-01", notes: "Master liquid culture" }
+        CriticalTrackingEvent { id: "cte-2", cte_type: "TRANSFORMATION", lot_id: "jar-1", tlc: "WOLS-JAR-LM01", location_id: "loc-farm-1", event_date: "2026-05-10", qty: 1.5, unit: "kg", ref_doc_type: "INOC_SHEET", ref_doc_num: "INOC-2026-11", notes: "Grain spawn inoculation" }
+        CriticalTrackingEvent { id: "cte-3", cte_type: "HARVEST", lot_id: "blk-1", tlc: "WOLS-BLK-LM11", location_id: "loc-farm-1", event_date: "2026-06-01", qty: 0.96, unit: "kg", ref_doc_type: "HARVEST_TICKET", ref_doc_num: "HARV-2026-0601", notes: "Flush 1-2 fruiting harvest" }
+        CriticalTrackingEvent { id: "cte-4", cte_type: "INITIAL_PACKING", lot_id: "egg-a", tlc: "FSMA-EGG-COOPA-0601", location_id: "loc-farm-1", event_date: "2026-06-01", qty: 120.0, unit: "eggs", ref_doc_type: "PACK_LOG", ref_doc_num: "EGG-2026-0601A", notes: "Coop A morning collection" }
+    ]
+    FarmLedger { beds, crops, lockouts, benches, cut_flowers, fibers, animals, paddock_moves, vets, lots, edges, csa, pack_rows, trails, structures, threads, memories, locations, ctes }
 }

@@ -41,14 +41,18 @@ RUN blood pkg lock && blood check && blood test && blood build agri_server.main 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /data
+    && groupadd -r agrios && useradd -r -g agrios -u 10001 agrios \
+    && mkdir -p /data \
+    && chown -R agrios:agrios /data
 
-COPY --from=builder /usr/local/bin/agri-os-server /usr/local/bin/agri-os-server
+COPY --from=builder --chmod=0755 /usr/local/bin/agri-os-server /usr/local/bin/agri-os-server
 
 ENV PORT=8080
 ENV AGRI_DB_PATH=/data/agri_os.sqlite
 EXPOSE 8080
 VOLUME ["/data"]
+
+USER agrios
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/health || exit 1

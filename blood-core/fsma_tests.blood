@@ -1,0 +1,150 @@
+namespace agri_core
+
+test "P2 vet withdrawal on coop-a AND group_id layers both block egg merge, and LotEdge records real qty" {
+    // 1. Clean merge succeeds and records each parent's real qty (120.0 and 96.0, not hardcoded 1.0)
+    let l0 = seed_ledger()
+    let edges_before = l0.edges.len()
+    assert merge_lots_checked(mut l0, ["egg-a", "egg-b"], "FSMA-EGG-PACK-OK", "livestock", "Gallus gallus", "PACKED", "eggs").is_ok()
+    assert l0.edges.len() == edges_before + 2
+    assert l0.edges[edges_before].qty_used == 120.0
+    assert l0.edges[edges_before + 1].qty_used == 96.0
+
+    // 2. Vet treatment directly on source asset `coop-a` hard-blocks merging `["egg-a", "egg-b"]`
+    let l1 = seed_ledger()
+    assert record_vet_treatment(mut l1, "coop-a", "Amprolium", "B-COOP", 7, "2026-06-15").is_ok()
+    assert merge_lots_checked(mut l1, ["egg-a", "egg-b"], "FSMA-EGG-BLOCK1", "livestock", "Gallus gallus", "PACKED", "eggs").is_err()
+
+    // 3. Vet treatment on animal `group_id = "layers"` ALSO hard-blocks merging `["egg-a", "egg-b"]`
+    let l2 = seed_ledger()
+    assert record_vet_treatment(mut l2, "layers", "Tylosin", "B-GRP", 10, "2026-06-18").is_ok()
+    assert merge_lots_checked(mut l2, ["egg-a", "egg-b"], "FSMA-EGG-BLOCK2", "livestock", "Gallus gallus", "PACKED", "eggs").is_err()
+}
+
+test "P2 flagging jar-1 contaminated quarantines downstream blk-1 and blk-2 and blocks merge" {
+    let l = seed_ledger()
+    let report = flag_contamination(mut l, "jar-1")
+    assert report.contains("CONTAMINATION TRACED: jar-1")
+    assert report.contains("quarantined 2 downstream")
+
+    let jar1_health = ""
+    let jar2_health = ""
+    let blk1_health = ""
+    let blk2_health = ""
+    let blk3_health = ""
+    for n in l.lots {
+        if n.id == "jar-1" { jar1_health = n.health.clone() }
+        if n.id == "jar-2" { jar2_health = n.health.clone() }
+        if n.id == "blk-1" { blk1_health = n.health.clone() }
+        if n.id == "blk-2" { blk2_health = n.health.clone() }
+        if n.id == "blk-3" { blk3_health = n.health.clone() }
+    }
+    assert jar1_health == "contaminated"
+    assert jar2_health == "suspect"
+    assert blk1_health == "quarantined"
+    assert blk2_health == "quarantined"
+    assert blk3_health == "clean"
+
+    // Quarantined blocks cannot be merged into a harvest batch
+    assert merge_lots_checked(mut l, ["blk-1", "blk-3"], "WOLS-BAD-MERGE", "mushroom", "Hericium erinaceus", "HARVEST_BATCH", "kg").is_err()
+}
+
+test "P2 WOLS 1.5 ZPL uses custom substrate_recipe, escapes quotes, and emits only direct parent TLCs" {
+    let l = seed_ledger()
+    for i in 0..l.lots.len() {
+        if l.lots[i].id == "blk-1" {
+            l.lots[i].substrate_recipe = "Master's \"Hardwood\" + Soy 60/40"
+        }
+    }
+    let zpl = match generate_wols_zpl_for_ledger(l, "blk-1") {
+        .Ok(z) => z
+        .Err(_) => ""
+    }
+    assert zpl.starts_with("^XA")
+    assert zpl.ends_with("^XZ")
+    assert zpl.contains("Master's \\\"Hardwood\\\" + Soy 60/40")
+    assert !zpl.contains("Oak+Soy 50/50")
+    // Direct parent of blk-1 is WOLS-JAR-LM01 only (NOT grandparent WOLS-LC-LM01)
+    assert zpl.contains("\"parents\":[\"WOLS-JAR-LM01\"]")
+    assert !zpl.contains("WOLS-LC-LM01")
+}
+
+test "P2 haversine_distance_m is accurate within 0.2% at lat 0, 38.5, and 60 deg, and lab-1 29m buffer fails closed" {
+    // 1.0 deg longitude at lat 0, 38.5, 60.0 (WGS-84 / mean-sphere reference: 111195.08m * cos(lat))
+    let d0 = haversine_distance_m(0.0, 0.0, 0.0, 1.0)
+    let err0 = if d0 >= 111195.08 { d0 - 111195.08 } else { 111195.08 - d0 }
+    assert (err0 / 111195.08) < 0.002
+
+    let d38 = haversine_distance_m(38.5, -121.0, 38.5, -120.0)
+    let ref38 = 87022.45
+    let err38 = if d38 >= ref38 { d38 - ref38 } else { ref38 - d38 }
+    assert (err38 / ref38) < 0.002
+
+    let d60 = haversine_distance_m(60.0, 10.0, 60.0, 11.0)
+    let ref60 = 55597.54
+    let err60 = if d60 >= ref60 { d60 - ref60 } else { ref60 - d60 }
+    assert (err60 / ref60) < 0.002
+
+    // Pavilion placed ~29m north of lab-1 (38.5455, -121.7408): +0.00026 deg lat ~= 28.9m -> FAIL CLOSED in Agritourism
+    let l = seed_ledger()
+    let dist_to_lab = haversine_distance_m(38.54576, -121.7408, 38.5455, -121.7408)
+    assert dist_to_lab > 27.0 && dist_to_lab < 30.0
+    assert check_biosecurity_buffers(l, .Agritourism, 38.54576, -121.7408).is_err()
+
+    // Same location in Production mode is allowed (returns clearance), and >30m away in Agritourism succeeds
+    assert check_biosecurity_buffers(l, .Production, 38.54576, -121.7408).is_ok()
+    assert check_biosecurity_buffers(l, .Agritourism, 38.5460, -121.7380).is_ok()
+}
+
+test "P2 dairy cheese-vat variable fat/SNF overrides and 3-hop FSMA 204 recall CSV KDEs" {
+    let l = seed_ledger()
+    // Variable fat/SNF yield: richer milk yields strictly more cheese than leaner milk
+    assert record_dairy_batch(mut l, "VAT-01", 100.0, 3.5, 8.6, 3.1).is_ok()
+    assert record_dairy_batch(mut l, "VAT-02", 100.0, 4.8, 9.2, 3.6).is_ok()
+    assert l.dairy_batches.len() == 2
+    assert l.dairy_batches[1].yield_kg > l.dairy_batches[0].yield_kg
+    // Invalid percentages fail closed
+    assert record_dairy_batch(mut l, "VAT-BAD", 100.0, 0.0, 8.5, 3.2).is_err()
+    assert record_dairy_batch(mut l, "VAT-BAD2", 100.0, 4.0, 3.0, 5.0).is_err()
+
+    // Build a 3-hop chain: lc-1 -> jar-1 -> blk-1 -> packed harvest lot, then record SHIPPING CTE
+    assert merge_lots_checked(mut l, ["blk-1", "blk-2"], "WOLS-SHIP-2026-01", "mushroom", "Hericium erinaceus", "SHIPPED", "kg").is_ok()
+    let ship_lot_id = l.lots[l.lots.len() - 1].id.clone()
+    assert record_cte(mut l, "SHIPPING", ship_lot_id.clone(), "loc-farm-1", "2026-06-02", 1.54, "kg", "BOL", "BOL-2026-0099", "Farmers market truck").is_ok()
+    // Invalid CTE type & malformed date fail closed
+    assert record_cte(mut l, "TELEPORT", ship_lot_id.clone(), "loc-farm-1", "2026-06-02", 1.0, "kg", "BOL", "X", "").is_err()
+    assert record_cte(mut l, "SHIPPING", ship_lot_id.clone(), "loc-farm-1", "6/2/2026", 1.0, "kg", "BOL", "X", "").is_err()
+
+    // Export 3-hop recall CSV starting from jar-1: must include lc-1 (upstream), jar-1, blk-1/blk-2, and WOLS-SHIP-2026-01 (downstream)
+    let csv = export_fsma_recall_csv(l, "jar-1")
+    assert csv.starts_with("tlc,lot_id,domain,taxon,stage,health,cte_type,event_date,qty,unit,location_gln,fda_facility_id,location_name,ref_doc_type,ref_doc_num,parent_tlcs,child_tlcs\n")
+    assert csv.contains("WOLS-LC-LM01")
+    assert csv.contains("WOLS-JAR-LM01")
+    assert csv.contains("WOLS-BLK-LM11")
+    assert csv.contains("WOLS-SHIP-2026-01")
+    assert csv.contains("0614141000018")
+    assert csv.contains("FDA-FFR-2026-001")
+    assert csv.contains("BOL-2026-0099")
+}
+
+test "P2 hash-chained audit_events verifies valid chain and detects tampering" {
+    let l = seed_ledger()
+    let h1 = append_audit_event(mut l, "owner", "log_spray", "bed-2", "Organic Spinosad")
+    let h2 = append_audit_event(mut l, "operator", "record_vet", "steer-104", "Flunixin")
+    let h3 = append_audit_event(mut l, "lab", "flag_contamination", "jar-1", "Trichoderma")
+    assert h1.len() == 32 && h2.len() == 32 && h3.len() == 32
+    assert h1 != h2 && h2 != h3
+    assert l.audit_events.len() == 3
+    assert l.audit_events[0].prev_hash == AUDIT_GENESIS_HASH
+    assert l.audit_events[1].prev_hash == h1
+    assert l.audit_events[2].prev_hash == h2
+    assert verify_audit_chain(l.audit_events)
+
+    // Tamper with middle event detail -> chain verification MUST fail!
+    let tampered = l.audit_events.clone()
+    tampered[1].detail = "Tampered medicine record"
+    assert !verify_audit_chain(tampered)
+
+    // Deleting the first event breaks genesis linkage -> MUST fail!
+    let truncated: Vec<AuditEvent> = [l.audit_events[1].clone(), l.audit_events[2].clone()]
+    assert !verify_audit_chain(truncated)
+}

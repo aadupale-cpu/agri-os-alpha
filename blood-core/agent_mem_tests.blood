@@ -1,0 +1,192 @@
+namespace agri_core
+
+test "P5 parse_inline_tool_calls handles arguments BEFORE name, nested braces, and brace chars in strings" {
+    let raw = "Let me check that crop plan.\n<tool_call>{\"arguments\":{\"bed_id\":\"bed-1\",\"variety\":\"Sungold {F1}\",\"meta\":{\"nested\":{\"depth\":2,\"tags\":[\"organic\",\"heirloom\"]}},\"start_date\":\"2026-06-10\",\"end_date\":\"2026-08-20\"},\"name\":\"create_crop_plan\"}</tool_call>"
+    match parse_inline_tool_calls(raw) {
+        .ToolCalls(calls, prefix) => {
+            assert prefix == "Let me check that crop plan."
+            assert calls.len() == 1
+            assert calls[0].name == "create_crop_plan"
+            assert calls[0].is_mutating
+            assert calls[0].args_json.contains("\"bed_id\":\"bed-1\"")
+            assert calls[0].args_json.contains("\"Sungold {F1}\"")
+            assert calls[0].args_json.contains("\"depth\":2")
+            assert !calls[0].args_json.contains("\"create_crop_plan\"")
+        }
+        .FinalText(_) => assert false
+    }
+
+    // Also verify multiple inline tool calls in one response
+    let multi = "Running two checks.\n<tool_call>{\"arguments\":{\"lot_id\":\"blk-1\"},\"name\":\"trace_lot_lineage\"}</tool_call>\n<tool_call>{\"name\":\"memory_search\",\"arguments\":{\"query\":\"spinosad\"}}</tool_call>"
+    match parse_llm_response(multi) {
+        .ToolCalls(calls, _) => {
+            assert calls.len() == 2
+            assert calls[0].name == "trace_lot_lineage"
+            assert calls[0].args_json == "{\"lot_id\":\"blk-1\"}"
+            assert !calls[0].is_mutating
+            assert calls[1].name == "memory_search"
+            assert calls[1].args_json == "{\"query\":\"spinosad\"}"
+        }
+        .FinalText(_) => assert false
+    }
+}
+
+test "P5 Anthropic tool_use parsing, tools input_schema request, and OpenAI tool-role preservation" {
+    // (a) Anthropic response with text + tool_use block (including nested input object)
+    let anth_resp = "{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Checking livestock withdrawal locks before slaughter.\"},{\"type\":\"tool_use\",\"id\":\"toolu_01XYZ\",\"name\":\"record_vet_treatment\",\"input\":{\"asset_id\":\"steer-104\",\"medicine\":\"Oxytetracycline\",\"withdrawal_end_date\":\"2026-07-01\",\"extra\":{\"lot\":\"A1\"}}}]}"
+    match parse_llm_response(anth_resp) {
+        .ToolCalls(calls, txt) => {
+            assert txt.contains("Checking livestock withdrawal locks")
+            assert calls.len() == 1
+            assert calls[0].id == "toolu_01XYZ"
+            assert calls[0].name == "record_vet_treatment"
+            assert calls[0].is_mutating
+            assert calls[0].args_json.contains("\"asset_id\":\"steer-104\"")
+            assert calls[0].args_json.contains("\"medicine\":\"Oxytetracycline\"")
+            assert calls[0].args_json.contains("\"lot\":\"A1\"")
+
+            let l = seed_ledger()
+            assert execute_agent_tool(mut l, .Production, calls[0]).is_ok()
+            assert l.vets.len() == 2
+        }
+        .FinalText(_) => assert false
+    }
+
+    // (b) Anthropic request includes tools array with input_schema + structured tool_result turns
+    let call_list: Vec<PendingToolCall> = [
+        PendingToolCall { id: "toolu_01XYZ", name: "check_withdrawal_status", args_json: "{\"asset_id\":\"steer-104\"}", is_mutating: false }
+    ]
+    let msgs: Vec<ChatMessage> = [
+        ChatMessage { id: "u1", thread_id: "t1", role: "user", text: "Is steer 104 safe to harvest?" }
+        make_assistant_tool_call_message("a1", "t1", "Checking locks.", call_list)
+        make_tool_result_message("tr1", "t1", "toolu_01XYZ", "Steer #104 locked until 2026-06-08")
+    ]
+    match build_multi_turn_llm_request(.Anthropic, .CloudBurst, "", "", "sk-ant-test", "Farm system", msgs) {
+        .Ok(req) => {
+            assert req.body.contains("\"tools\":[")
+            assert req.body.contains("\"input_schema\":")
+            assert req.body.contains("\"type\":\"tool_use\"")
+            assert req.body.contains("\"type\":\"tool_result\"")
+            assert req.body.contains("\"tool_use_id\":\"toolu_01XYZ\"")
+        }
+        .Err(_) => assert false
+    }
+
+    // (c) OpenAI request preserves role:"tool" with tool_call_id and assistant tool_calls
+    let oai_calls: Vec<PendingToolCall> = [
+        PendingToolCall { id: "call_abc123", name: "query_bed_overlaps", args_json: "{}", is_mutating: false }
+    ]
+    let oai_msgs: Vec<ChatMessage> = [
+        ChatMessage { id: "u1", thread_id: "t1", role: "user", text: "Check bed overlaps" }
+        make_assistant_tool_call_message("a1", "t1", "", oai_calls)
+        make_tool_result_message("tr1", "t1", "call_abc123", "Bed A1: Sungold Tomato")
+    ]
+    match build_multi_turn_llm_request(.OpenAI, .CloudBurst, "", "", "sk-oai-test", "Farm system", oai_msgs) {
+        .Ok(req) => {
+            assert req.body.contains("\"tool_calls\":[")
+            assert req.body.contains("\"role\":\"tool\"")
+            assert req.body.contains("\"tool_call_id\":\"call_abc123\"")
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "P5 tool_call_gbnf_for_mode produces valid mode-scoped GBNF containing <tool_call>" {
+    let prod = tool_call_gbnf_for_mode(.Production)
+    assert prod.len() > 200
+    assert prod.contains("root ::= \"<tool_call>\"")
+    assert prod.contains("</tool_call>")
+    assert prod.contains("query_bed_overlaps")
+    assert prod.contains("trace_lot_lineage")
+    assert prod.contains("calc_mushroom_be")
+
+    let agri = tool_call_gbnf_for_mode(.Agritourism)
+    assert agri.len() > 200
+    assert agri.contains("root ::= \"<tool_call>\"")
+    assert agri.contains("reserve_csa_stock")
+    assert agri.contains("plan_and_commit_structure")
+    assert !agri.contains("flag_contamination")
+}
+
+test "P5 build_memory_index + memory_search_indexed retrieves exact top-3 hits across 220 notes" {
+    let ddl = memory_index_ddl()
+    assert ddl.len() == 4
+    assert ddl[0].contains("CREATE TABLE IF NOT EXISTS memory_terms")
+    assert ddl[2].contains("CREATE TABLE IF NOT EXISTS memory_trigrams")
+    assert !ddl[0].contains("FTS5")
+
+    let notes: Vec<MemoryNote> = []
+    for i in 0..220 {
+        if i == 37 {
+            notes.push(MemoryNote {
+                id: "mem-target-1",
+                category: "mycology",
+                content: "Hericium erinaceus lions mane fruiting block autoclave sterilization temperature 121C for 150 minutes.",
+                created_at: "2026-06-01"
+            })
+        } else if i == 114 {
+            notes.push(MemoryNote {
+                id: "mem-target-2",
+                category: "mycology",
+                content: "Autoclave sterilization cycle validation spore strip passed for lions mane oak soy blocks.",
+                created_at: "2026-06-01"
+            })
+        } else if i == 189 {
+            notes.push(MemoryNote {
+                id: "mem-target-3",
+                category: "safety",
+                content: "Sterilization autoclave pressure gauge calibrated at 15 PSI before lions mane inoculation run.",
+                created_at: "2026-06-01"
+            })
+        } else {
+            notes.push(MemoryNote {
+                id: "mem-filler-$i",
+                category: "operations",
+                content: "Daily irrigation manifold check zone $i drip tape pressure normal and fence voltage checked.",
+                created_at: "2026-05-01"
+            })
+        }
+    }
+
+    let idx = build_memory_index(notes)
+    assert idx.doc_count == 220
+
+    let hits = memory_search_indexed(idx, notes, "autoclave sterilization lions mane", 3)
+    assert hits.len() == 3
+
+    let found_1 = false
+    let found_2 = false
+    let found_3 = false
+    for h in hits {
+        if h.id == "mem-target-1" { found_1 = true }
+        if h.id == "mem-target-2" { found_2 = true }
+        if h.id == "mem-target-3" { found_3 = true }
+    }
+    assert found_1 && found_2 && found_3
+}
+
+test "P5 skill_index_summary and parse_skill_frontmatter support progressive SKILL.md disclosure" {
+    let idx = skill_index_summary()
+    assert idx.contains("crop-planner")
+    assert idx.contains("mushroom-lab")
+    assert idx.contains("livestock-vet")
+    assert idx.contains("fiber-lot-qc")
+    assert idx.contains("csa-packer")
+    assert idx.contains("structure-planner")
+    assert idx.contains("skills_load")
+
+    let sample_md = "---\nname: \"soil-compost-qc\"\ndescription: 'Thermophilic windrow temperature and C:N ratio compliance checks.'\n---\n\n# Soil Compost QC\n1. Maintain 55C for 15 days."
+    let (sname, sdesc) = parse_skill_frontmatter(sample_md)
+    assert sname == "soil-compost-qc"
+    assert sdesc == "Thermophilic windrow temperature and C:N ratio compliance checks."
+
+    // Fallback when SKILL.md uses markdown heading without YAML frontmatter
+    match load_skill_md("fiber-lot-qc") {
+        .Ok(md) => {
+            let (fnm, fdesc) = parse_skill_frontmatter(md)
+            assert fnm == "Bast Fiber Lot QC Skill"
+            assert fdesc.contains("HARVESTED_STALK")
+        }
+        .Err(_) => assert false
+    }
+}

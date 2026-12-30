@@ -1,0 +1,108 @@
+name: AgriOS CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  blood-check-test:
+    name: Blood Check & Tests (v0.0.26)
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VER: "0.0.26"
+      BLOOD_CC: "/usr/bin/clang"
+      BLOOD_CPU: "generic"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native C toolchain (clang, lld)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld ca-certificates curl
+
+      - name: Install Blood v0.0.26 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+          mkdir -p /tmp/blood-dl "${HOME}/.blood"
+          curl -fsSL "${base}/${archive}" -o "/tmp/blood-dl/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "/tmp/blood-dl/SHA256SUMS.txt"
+          (cd /tmp/blood-dl && grep "  ${archive}$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          tar -xzf "/tmp/blood-dl/${archive}" -C "${HOME}/.blood"
+          rm -rf /tmp/blood-dl
+          chmod +x "${HOME}/.blood/blood" "${HOME}/.blood/bin/blood" 2>/dev/null || true
+          echo "${HOME}/.blood/bin" >> "${GITHUB_PATH}"
+          echo "${HOME}/.blood" >> "${GITHUB_PATH}"
+
+      - name: Lock workspace and run blood check --all-errors
+        run: |
+          blood pkg lock
+          blood check --all-errors
+
+      - name: Run blood-core, blood-server, and blood-agri VM tests
+        run: |
+          blood test blood-core
+          blood test blood-server
+          blood test --engine vm blood-agri/src
+
+  docker-smoke:
+    name: Docker Non-Root Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build blood-server Docker image
+        run: |
+          docker build -f blood-server/Dockerfile -t agrios-server:ci .
+
+      - name: Verify non-root container UID and HTTP smoke checks
+        run: |
+          set -euo pipefail
+          uid="$(docker run --rm --entrypoint id agrios-server:ci -u)"
+          echo "Container UID=${uid}"
+          test "${uid}" != "0"
+
+          docker run -d --name agrios-smoke -p 18080:8080 agrios-server:ci
+          trap 'docker logs agrios-smoke || true; docker rm -f agrios-smoke || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          health_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health)"
+          echo "GET /health -> HTTP ${health_code}"
+          test "${health_code}" = "200"
+
+          mac_body="$(curl -fsS -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15' http://127.0.0.1:18080/)"
+          echo "${mac_body}" | grep -F "filthy fucking apple user" >/dev/null
+
+          linux_body="$(curl -fsS -A 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0' http://127.0.0.1:18080/)"
+          echo "${linux_body}" | grep -F "Offline-First Agricultural OS" >/dev/null
+
+          reset_code="$(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/reset/blank)"
+          echo "POST /api/reset/blank (unconfirmed) -> HTTP ${reset_code}"
+          test "${reset_code}" = "403"
+
+  ot-gateway-test:
+    name: OT Edge Gateway Store-and-Forward Self-Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run OT gateway self-test
+        run: |
+          python3 edge/ot-gateway/gateway.py --self-test

@@ -11,8 +11,64 @@ services:
     environment:
       PORT: "8080"
       AGRI_DB_PATH: "/data/agri_os.sqlite"
+      AGRI_AUTH_REQUIRED: "${AGRI_AUTH_REQUIRED:-0}"
     volumes:
       - agri_os_data:/data
 
+  pocketbase:
+    profiles: ["commerce"]
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: agri-os-pocketbase
+    restart: unless-stopped
+    depends_on:
+      - agri-os
+    ports:
+      - "${PB_PORT:-8090}:8090"
+    environment:
+      AGRI_HUB_URL: "http://agri-os:8080"
+    command:
+      - /usr/local/bin/pocketbase
+      - serve
+      - --http=0.0.0.0:8090
+      - --dir=/pb/pb_data
+      - --hooksDir=/pb/pb_hooks
+      - --migrationsDir=/pb/pb_migrations
+    volumes:
+      - pocketbase_data:/pb/pb_data
+      - ./edge/pocketbase/pb_hooks:/pb/pb_hooks:ro
+      - ./edge/pocketbase/pb_migrations:/pb/pb_migrations:ro
+
+  ot-gateway:
+    profiles: ["ot"]
+    image: python:3.12-slim
+    container_name: agri-os-ot-gateway
+    restart: unless-stopped
+    depends_on:
+      - agri-os
+    working_dir: /app
+    environment:
+      AGRI_HUB_TOKEN: "${AGRI_HUB_TOKEN:-}"
+    command:
+      - python3
+      - /app/gateway.py
+      - --db
+      - /var/lib/agrios/ot_queue.sqlite
+      - --hub-url
+      - http://agri-os:8080
+      - --room-id
+      - "${OT_ROOM_ID:-fruiting-room-1}"
+      - --lot-id
+      - "${OT_LOT_ID:-blk-1}"
+      - --interval-sec
+      - "${OT_INTERVAL_SEC:-30}"
+      - --window-sec
+      - "${OT_WINDOW_SEC:-900}"
+      - --daemon
+    volumes:
+      - ./edge/ot-gateway:/app:ro
+      - ot_gateway_data:/var/lib/agrios
+
 volumes:
   agri_os_data:
+  pocketbase_data:
+  ot_gateway_data:

@@ -1,0 +1,329 @@
+namespace agri_core
+
+priv fn read_glb_u32_le(data: Vec<u8>, off: u64) -> u64 {
+    let b0: u64 = data[off].to_u64()
+    let b1: u64 = data[off + 1].to_u64()
+    let b2: u64 = data[off + 2].to_u64()
+    let b3: u64 = data[off + 3].to_u64()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn make_test_structure(kind: str, mode: FocusMode) -> StructureItem {
+    StructureItem {
+        id: "st-test-$kind",
+        name: "Test $kind",
+        structure_kind: kind.clone(),
+        mode,
+        prompt: "12m x 6m $kind",
+        length_m: 12.0,
+        width_m: 6.0,
+        eave_m: 3.2,
+        lat: 38.5450,
+        lon: -121.7400,
+        footprint_m2: 72.0,
+        volume_m3: 280.0,
+        rainwater_l_yr: 65000.0,
+        bom_summary: "Test BOM"
+    }
+}
+
+test "P4 latitude-aware Haversine distance is accurate across latitudes 0..60 deg" {
+    // 1 deg longitude at equator ~ 111195m (spherical R=6371008.8m)
+    let d_eq = parcel_distance_m(0.0, 0.0, 0.0, 1.0)
+    assert gis_abs_f64(d_eq - 111195.08) < 100.0
+
+    // 1 deg longitude at 60 deg N is cos(60) = 0.5x equator (~55597.5m, NOT hardcoded 87100m!)
+    let d_60 = parcel_distance_m(60.0, 0.0, 60.0, 1.0)
+    assert gis_abs_f64(d_60 - 55597.54) < 80.0
+    assert gis_abs_f64((d_60 / d_eq) - 0.5) < 0.002
+
+    // 1 deg longitude at 38.545 deg N (Davis, CA) ~ 86968m
+    let d_davis = parcel_distance_m(38.545, -121.740, 38.545, -120.740)
+    assert gis_abs_f64(d_davis - 86968.0) < 150.0
+
+    // Zero distance for identical points
+    assert parcel_distance_m(38.545, -121.740, 38.545, -121.740) == 0.0
+}
+
+test "P4 verify_mesh_watertight passes greenhouse, pavilion, barn and rejects open/non-manifold mesh" {
+    let gh = make_test_structure("greenhouse", .Production)
+    let pav = make_test_structure("pavilion", .Agritourism)
+    let barn = make_test_structure("barn", .Production)
+
+    let m_gh = build_structure_mesh(gh)
+    let m_pav = build_structure_mesh(pav)
+    let m_barn = build_structure_mesh(barn)
+
+    // Distinct archetype geometries (greenhouse has 12+ verts gothic arch, pavilion has roof + 4 posts)
+    assert m_gh.verts.len() >= 12
+    assert m_pav.verts.len() > m_gh.verts.len()
+    assert m_barn.verts.len() != m_gh.verts.len()
+
+    match verify_mesh_watertight(m_gh) {
+        .Ok(tris) => assert tris == m_gh.tris.len() && tris >= 20
+        .Err(_) => assert false
+    }
+    match verify_mesh_watertight(m_pav) {
+        .Ok(tris) => assert tris == m_pav.tris.len() && tris >= 60
+        .Err(_) => assert false
+    }
+    match verify_mesh_watertight(m_barn) {
+        .Ok(tris) => assert tris == m_barn.tris.len() && tris == 16
+        .Err(_) => assert false
+    }
+
+    // Manually break barn mesh by dropping 1 triangle -> open boundary edges -> MUST fail closed
+    let open_tris: Vec<(u64, u64, u64)> = []
+    for i in 0..(m_barn.tris.len() - 1) {
+        open_tris.push(m_barn.tris[i])
+    }
+    let broken_open = MeshData { verts: m_barn.verts.clone(), tris: move open_tris }
+    assert verify_mesh_watertight(broken_open).is_err()
+
+    // Manually flip winding on 1 triangle -> opposite winding invariant MUST fail closed
+    let flipped_tris: Vec<(u64, u64, u64)> = []
+    for i in 0..m_barn.tris.len() {
+        let t = m_barn.tris[i]
+        if i == 0 {
+            flipped_tris.push((t.0, t.2, t.1))
+        } else {
+            flipped_tris.push(t)
+        }
+    }
+    let broken_winding = MeshData { verts: m_barn.verts.clone(), tris: move flipped_tris }
+    assert verify_mesh_watertight(broken_winding).is_err()
+}
+
+test "P4 generate_structure_glb produces valid glTF 2.0 header and aligned JSON/BIN chunks for all 3 archetypes" {
+    let kinds: Vec<str> = ["greenhouse", "pavilion", "barn"]
+    for k in kinds {
+        let st = make_test_structure(k, if k == "pavilion" { .Agritourism } else { .Production })
+        let mesh = build_structure_mesh(st)
+        let glb = generate_structure_glb(st)
+        assert glb.len() >= 200
+
+        // Magic "glTF" (0x46546C67), version 2, exact total length
+        assert read_glb_u32_le(glb, 0) == 0x46546C67u64
+        assert read_glb_u32_le(glb, 4) == 2u64
+        let total_len = read_glb_u32_le(glb, 8)
+        assert total_len == glb.len()
+        assert (total_len % 4) == 0
+
+        // Chunk 0: JSON (0x4E4F534A), 4-byte aligned
+        let json_len = read_glb_u32_le(glb, 12)
+        let json_type = read_glb_u32_le(glb, 16)
+        assert json_type == 0x4E4F534Au64
+        assert (json_len % 4) == 0
+
+        // Chunk 1: BIN (0x004E4942), 4-byte aligned
+        let bin_hdr = 20 + json_len
+        let bin_len = read_glb_u32_le(glb, bin_hdr)
+        let bin_type = read_glb_u32_le(glb, bin_hdr + 4)
+        assert bin_type == 0x004E4942u64
+        assert (bin_len % 4) == 0
+        assert bin_hdr + 8 + bin_len == glb.len()
+
+        // Expected minimum BIN payload size: verts * 12 bytes + tris * 3 * 2 bytes
+        let min_bin = mesh.verts.len() * 12 + mesh.tris.len() * 6
+        assert bin_len >= min_bin
+
+        // Parse JSON chunk with std.json.Cursor and verify accessor counts match mesh
+        let json_slice: Vec<u8> = []
+        for idx in 20..(20 + json_len) { json_slice.push(glb[idx]) }
+        let jc = std.json.Cursor.new(json_slice.view_of())
+        let ver = try { jc.field("asset")?.field("version")?.as_str()? } catch { _ => "" }
+        assert ver == "2.0"
+        let v_cnt = try { jc.field("accessors")?.index(0)?.field("count")?.as_u64()? } catch { _ => 0u64 }
+        let i_cnt = try { jc.field("accessors")?.index(1)?.field("count")?.as_u64()? } catch { _ => 0u64 }
+        assert v_cnt == mesh.verts.len()
+        assert i_cnt == mesh.tris.len() * 3
+    }
+}
+
+test "P4 generate_structure_step emits faceted B-rep with non-empty CLOSED_SHELL and valid ADVANCED_FACE refs" {
+    let kinds: Vec<str> = ["greenhouse", "pavilion", "barn"]
+    for k in kinds {
+        let st = make_test_structure(k, .Production)
+        let mesh = build_structure_mesh(st)
+        let step = generate_structure_step(st)
+        assert step.starts_with("ISO-10303-21;")
+        assert step.contains("CARTESIAN_POINT('V_0',")
+        assert step.contains("POLY_LOOP('L_0',")
+        assert step.contains("FACE_OUTER_BOUND('B_0',")
+        assert step.contains("ADVANCED_FACE('F_0',")
+        assert step.contains("MANIFOLD_SOLID_BREP(")
+        assert step.contains("CLOSED_SHELL('WATERTIGHT_")
+        assert !step.contains("CLOSED_SHELL('WATERTIGHT_${st.id}',())")
+
+        // Verify last face is referenced in CLOSED_SHELL
+        let last_face_id = 1000 + (mesh.tris.len() - 1) * 7 + 6
+        assert step.contains("#$last_face_id=ADVANCED_FACE(")
+        assert step.contains("#$last_face_id)")
+    }
+}
+
+test "P4 OGC GeoPackage GPB/WKB round-trip, magic bytes, and schema DDL" {
+    let lon = -121.7405123
+    let lat = 38.5446789
+    let wkb_pt = encode_wkb_point(lon, lat)
+    assert wkb_pt.len() == 21
+    assert wkb_pt[0] == 1u8
+
+    let gpkg_blob = encode_gpkg_geom(4326, wkb_pt)
+    assert gpkg_blob.len() == 29
+    // GP magic bytes 0x47, 0x50 + version 0
+    assert gpkg_blob[0] == 0x47u8 && gpkg_blob[1] == 0x50u8 && gpkg_blob[2] == 0x00u8
+
+    match decode_gpkg_point(gpkg_blob) {
+        .Ok(pt) => {
+            assert gis_abs_f64(pt.0 - lon) < 0.0000001
+            assert gis_abs_f64(pt.1 - lat) < 0.0000001
+        }
+        .Err(_) => assert false
+    }
+
+    // Round-trip Southern/Eastern hemisphere and equator (0.0, 0.0)
+    let syd_blob = encode_gpkg_geom(4326, encode_wkb_point(151.2093456, -33.8688197))
+    match decode_gpkg_point(syd_blob) {
+        .Ok(pt) => {
+            assert gis_abs_f64(pt.0 - 151.2093456) < 0.0000001
+            assert gis_abs_f64(pt.1 - (-33.8688197)) < 0.0000001
+        }
+        .Err(_) => assert false
+    }
+    let eq_blob = encode_gpkg_geom(4326, encode_wkb_point(0.0, 0.0))
+    match decode_gpkg_point(eq_blob) {
+        .Ok(pt) => assert pt.0 == 0.0 && pt.1 == 0.0
+        .Err(_) => assert false
+    }
+
+    // LineString and Polygon WKB + GPB encoding
+    let line_wkb = encode_wkb_linestring([(-121.740, 38.545), (-121.739, 38.546)])
+    assert line_wkb.len() == 9 + 32
+    let gpkg_line = encode_gpkg_geom(4326, line_wkb)
+    assert gpkg_line[0] == 0x47u8 && gpkg_line[1] == 0x50u8
+    // decode_gpkg_point rejects non-Point geometry
+    assert decode_gpkg_point(gpkg_line).is_err()
+
+    // Unclosed 4-corner polygon ring gets auto-closed to 5 points
+    let poly_wkb = encode_wkb_polygon([
+        (-121.741, 38.545),
+        (-121.740, 38.545),
+        (-121.740, 38.546),
+        (-121.741, 38.546)
+    ])
+    assert poly_wkb.len() == 13 + 5 * 16
+
+    // GeoPackage DDL includes PRAGMA application_id = 1196444487 and core OGC + AgriOS tables
+    let ddl = gpkg_schema_ddl()
+    let joined = std.text.join(ddl, ";\n")
+    assert joined.contains("PRAGMA application_id = 1196444487")
+    assert joined.contains("gpkg_spatial_ref_sys")
+    assert joined.contains("gpkg_contents")
+    assert joined.contains("gpkg_geometry_columns")
+    assert joined.contains("structures_geom")
+    assert joined.contains("trails_geom")
+    assert joined.contains("lockouts_geom")
+}
+
+test "P4 DEM slope calculator validates ADA <= 8% and blocks > 8%" {
+    // 100m horizontal run (approx 0.0009 deg lat), 5m rise -> ~5.0% grade (ADA compliant)
+    let gentle_path: Vec<(f64, f64, f64)> = [
+        (38.5450, -121.7400, 15.0),
+        (38.5459, -121.7400, 20.0),
+        (38.5468, -121.7400, 24.0)
+    ]
+    match validate_dem_ada_path(gentle_path) {
+        .Ok(max_g) => assert max_g > 4.0 && max_g <= 8.0
+        .Err(_) => assert false
+    }
+
+    // 100m horizontal run with 12m rise -> ~12.0% grade -> MUST fail closed
+    let steep_path: Vec<(f64, f64, f64)> = [
+        (38.5450, -121.7400, 15.0),
+        (38.5459, -121.7400, 18.0),
+        (38.5468, -121.7400, 30.0)
+    ]
+    match validate_dem_ada_path(steep_path) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("ADA GRADE BLOCKED")
+    }
+}
+
+test "P4 GeoJSON and KML export Polygons and LineStrings and round-trip import" {
+    let l = seed_ledger()
+
+    // Production GeoJSON has structure Polygons, trail LineStrings, and 16-vertex REI lockout Polygons
+    let gj_prod = export_geojson_mode(l, .Production)
+    assert gj_prod.contains("\"type\":\"Polygon\"")
+    assert gj_prod.contains("\"type\":\"LineString\"")
+    assert gj_prod.contains("\"layer\":\"rei_lockout\"")
+    assert gj_prod.contains("Gothic Greenhouse")
+
+    // Parse Production GeoJSON and verify structure 4-corner ring (5 coords) & 16-vertex REI circle (17 coords)
+    let gj_bytes = std.bytes.of_str(gj_prod)
+    let gj_c = std.json.Cursor.new(gj_bytes.view_of())
+    let gj_feats = gj_c.field("features") catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    let st_ring_pts: u64 = 0
+    let rei_ring_pts: u64 = 0
+    for fi in 0..16 {
+        let f = gj_feats.index(fi) catch { _ => break }
+        let layer = try { f.field("properties")?.field("layer")?.as_str()? } catch { _ => "" }
+        if layer == "structure" && st_ring_pts == 0 {
+            let ring = try { f.field("geometry")?.field("coordinates")?.index(0)? } catch { _ => continue }
+            for ri in 0..32 {
+                let _pt = ring.index(ri) catch { _ => break }
+                st_ring_pts += 1
+            }
+        } else if layer == "rei_lockout" && rei_ring_pts == 0 {
+            let ring = try { f.field("geometry")?.field("coordinates")?.index(0)? } catch { _ => continue }
+            for ri in 0..32 {
+                let _pt = ring.index(ri) catch { _ => break }
+                rei_ring_pts += 1
+            }
+        }
+    }
+    assert st_ring_pts == 5
+    assert rei_ring_pts == 17
+
+    // Agritourism GeoJSON excludes Production structures and REI lockouts
+    let gj_agri = export_geojson_mode(l, .Agritourism)
+    assert gj_agri.contains("\"type\":\"Polygon\"")
+    assert gj_agri.contains("\"type\":\"LineString\"")
+    assert gj_agri.contains("East Pond Tasting Pavilion")
+    assert !gj_agri.contains("Gothic Greenhouse")
+    assert !gj_agri.contains("\"layer\":\"rei_lockout\"")
+
+    // Production KML has <Polygon>, <LineString>, and REI Lockout
+    let kml_prod = export_kml_mode(l, .Production)
+    assert kml_prod.contains("<Polygon><outerBoundaryIs><LinearRing><coordinates>")
+    assert kml_prod.contains("<LineString><coordinates>")
+    assert kml_prod.contains("REI Lockout:")
+
+    // Round-trip GeoJSON import (Point + LineString + Polygon)
+    let before_s = l.structures.len()
+    let before_t = l.trails.len()
+    let imp_gj = import_geojson_features(mut l, gj_agri, .Agritourism)
+    assert imp_gj.is_ok()
+    assert l.structures.len() == before_s + 1
+    assert l.trails.len() == before_t + 1
+
+    // Also test explicit Point feature import in GeoJSON
+    let pt_gj = "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"properties\":{\"name\":\"Well Pump House\",\"kind\":\"barn\",\"length_m\":6.0,\"width_m\":4.0},\"geometry\":{\"type\":\"Point\",\"coordinates\":[-121.741,38.545]}}]}"
+    let imp_pt = import_geojson_features(mut l, pt_gj, .Production)
+    assert imp_pt.is_ok()
+    assert l.structures.len() == before_s + 2
+
+    // Round-trip KML import (Polygon + LineString)
+    let before_s2 = l.structures.len()
+    let before_t2 = l.trails.len()
+    let kml_agri = export_kml_mode(seed_ledger(), .Agritourism)
+    assert import_kml_placemarks(mut l, kml_agri, .Agritourism).is_ok()
+    assert l.structures.len() == before_s2 + 1
+    assert l.trails.len() == before_t2 + 1
+}

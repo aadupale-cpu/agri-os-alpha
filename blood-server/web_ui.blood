@@ -91,9 +91,14 @@ pub fn web_dashboard_page() -> str {
 <header>
   <div>
     <strong>Offline-First Agricultural OS</strong>
-    <div style="font-size:11px;color:var(--muted)">Blood 0.0.26 · 21-Table Relational SQLite · 3D GLB Canvas · Multi-Turn Tool Agent · Android LAN Sync</div>
+    <div style="font-size:11px;color:var(--muted)">Blood 0.0.26 · 28-Table Relational SQLite (Schema v3) · HLC Delta Sync · Server-Enforced HITL · Android LAN Sync</div>
   </div>
   <div class="row" style="margin:0">
+    <span id="conflictBadge" style="font-size:12px;font-weight:700;padding:6px 10px;border-radius:8px;background:var(--alt);border:1px solid var(--border)">0 sync conflicts</span>
+    <span id="auditBadge" style="font-size:12px;font-weight:700;padding:6px 10px;border-radius:8px;background:var(--alt);border:1px solid var(--border)">Audit: Checking</span>
+    <button onclick="checkAudit()">Verify Audit</button>
+    <button onclick="window.open('/api/metrics')">Metrics JSON</button>
+    <button onclick="generatePairCode()">Pair Device</button>
     <button id="btnProd" class="primary" onclick="setMode('production')">Production</button>
     <button id="btnAgri" onclick="setMode('agritourism')">Agritourism</button>
     <button onclick="document.body.classList.toggle('amoled')">AMOLED Dark</button>
@@ -101,6 +106,7 @@ pub fn web_dashboard_page() -> str {
     <button onclick="resetFarm('demo')">Reset Demo</button>
   </div>
 </header>
+<div id="pairBanner" class="banner ok" style="display:none"></div>
 <div id="banner" class="banner"></div>
 <main>
   <section class="card wide">
@@ -115,6 +121,10 @@ pub fn web_dashboard_page() -> str {
       <button onclick="window.open('/api/structures/step')">.STEP</button>
       <button onclick="window.open('/api/kml?mode=' + mode)">.KML</button>
       <button onclick="window.open('/api/geojson?mode=' + mode)">.GeoJSON</button>
+      <button onclick="window.open('/api/gis/gpkg')">.GPKG JSON</button>
+      <button onclick="checkDemSlope(false)">DEM Slope OK</button>
+      <button class="danger" onclick="checkDemSlope(true)">Test DEM &gt;8%</button>
+      <button onclick="importSampleGeoJson()">Import GeoJSON</button>
       <button onclick="window.open('/api/sync/export')">Sync JSON</button>
     </div>
     <div id="structList"></div>
@@ -152,6 +162,7 @@ pub fn web_dashboard_page() -> str {
       <button class="primary" onclick="logFlush()">Flush +0.35kg</button>
       <button class="danger" onclick="contaminate()">Flag Contam</button>
       <button onclick="showZpl()">WOLS ZPL</button>
+      <button onclick="window.open('/api/fsma/recall?lot_id=jar-1')">FSMA 24h Recall CSV</button>
     </div>
     <pre id="zplOut" style="display:none"></pre>
   </section>
@@ -194,6 +205,46 @@ let pinLat = 38.5447, pinLon = -121.7403;
 let yaw = 0.65, pitch = 0.55, dragging = false, lastX = 0, lastY = 0;
 let pendingHitl = null;
 
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getAuthHeaders(extra) {
+  const h = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
+  const tok = localStorage.getItem('agrios_bearer_token') || '';
+  if (tok) h['Authorization'] = 'Bearer ' + tok;
+  return h;
+}
+
+(function initStoredByok() {
+  const keyEl = document.getElementById('llmKey');
+  const provEl = document.getElementById('prov');
+  if (keyEl) {
+    keyEl.value = localStorage.getItem('agrios_byok_key') || '';
+    keyEl.addEventListener('input', () => localStorage.setItem('agrios_byok_key', keyEl.value.trim()));
+  }
+  if (provEl) {
+    const savedProv = localStorage.getItem('agrios_byok_prov');
+    if (savedProv) provEl.value = savedProv;
+    provEl.addEventListener('change', () => localStorage.setItem('agrios_byok_prov', provEl.value));
+  }
+})();
+
+async function generatePairCode() {
+  const r = await fetch('/api/auth/pair/start', { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ role: 'Operator' }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { banner(d.message || ('Pair failed: HTTP ' + r.status), true); return; }
+  const pb = document.getElementById('pairBanner');
+  pb.textContent = 'Pairing Code: ' + d.code + ' (role: ' + d.role + ', valid 10 min) — claim via POST /api/auth/pair/claim';
+  pb.style.display = 'block';
+  banner('Generated device pairing code: ' + d.code, false);
+}
+
 function banner(msg, isErr) {
   const b = document.getElementById('banner');
   b.textContent = msg;
@@ -213,6 +264,36 @@ function setMode(m) {
 async function refresh() {
   state = await (await fetch('/api/state')).json();
   render();
+  checkAudit(true);
+}
+async function checkAudit(silent) {
+  const r = await fetch('/api/audit');
+  const d = await r.json().catch(() => ({ chain_valid: false, count: 0 }));
+  const ab = document.getElementById('auditBadge');
+  if (ab) {
+    ab.textContent = 'Audit: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + esc(d.count) + ')';
+    ab.style.borderColor = d.chain_valid ? 'var(--accent)' : 'var(--danger)';
+    ab.style.color = d.chain_valid ? 'var(--accent)' : 'var(--danger)';
+  }
+  if (!silent) banner('Hash-chained audit log: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + d.count + ' events)', !d.chain_valid);
+}
+async function checkDemSlope(steep) {
+  const samples = steep
+    ? [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5452, lon: -121.7400, elev_m: 15.0 }]
+    : [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5459, lon: -121.7400, elev_m: 14.0 }];
+  const res = await postJson('/api/gis/dem-slope', { samples });
+  if (res && res.ok) banner('DEM ADA Path PASS: max grade ' + res.max_grade_pct.toFixed(2) + '% <= 8.0%', false);
+}
+async function importSampleGeoJson() {
+  const sample = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      properties: { name: 'West Orchard Pad', kind: 'barn' },
+      geometry: { type: 'Point', coordinates: [pinLon, pinLat] }
+    }]
+  });
+  await postJson('/api/geojson/import', { geojson: sample, mode });
 }
 function project3d(x, y, z, w, h) {
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -313,31 +394,45 @@ cv.addEventListener('click', e => {
 function render() {
   if (!state) return;
   draw3dCanvas();
+  const conflictCount = (state.conflicts || []).length;
+  const badge = document.getElementById('conflictBadge');
+  if (badge) {
+    badge.textContent = conflictCount + ' sync conflict' + (conflictCount === 1 ? '' : 's');
+    badge.style.borderColor = conflictCount > 0 ? 'var(--danger)' : 'var(--border)';
+    badge.style.color = conflictCount > 0 ? 'var(--danger)' : 'var(--ink)';
+  }
   document.getElementById('cropCount').textContent = state.beds.length + ' beds · ' + state.crops.length + ' plans';
   document.getElementById('cropList').innerHTML = state.crops.map(c =>
-    '<div class="item"><span><strong>' + c.bed_name + '</strong>: ' + c.variety + ' [' + c.family + ']' + (c.is_intercrop ? ' (intercrop)' : '') + '</span><span>' + c.start_date + '..' + c.end_date + '</span></div>'
+    '<div class="item"><span><strong>' + esc(c.bed_name) + '</strong>: ' + esc(c.variety) + ' [' + esc(c.family) + ']' + (c.is_intercrop ? ' (intercrop)' : '') + '</span><span>' + esc(c.start_date) + '..' + esc(c.end_date) + '</span></div>'
   ).join('') + state.lockouts.map(l =>
-    '<div class="item" style="border-left:4px solid var(--danger)"><span><strong>REI/PHI:</strong> ' + l.asset_name + ' (' + l.product + ')</span><span>REI ' + l.rei_until + ' / PHI ' + l.phi_until + '</span></div>'
+    '<div class="item" style="border-left:4px solid var(--danger)"><span><strong>REI/PHI:</strong> ' + esc(l.asset_name) + ' (' + esc(l.product) + ')</span><span>REI ' + esc(l.rei_until) + ' / PHI ' + esc(l.phi_until) + '</span></div>'
   ).join('');
   document.getElementById('vetList').innerHTML =
-    state.benches.map(b => '<div class="item"><span>Bench ' + b.bench_name + ' (' + b.week + ')</span><strong>' + b.used_cm2 + '/' + b.capacity_cm2 + ' cm²</strong></div>').join('') +
-    state.vets.map(v => '<div class="item" style="border-left:4px solid var(--danger)"><span>' + v.asset_name + ' (' + v.medicine + ')</span><strong>Locked until ' + v.withdrawal_end_date + '</strong></div>').join('');
+    state.benches.map(b => '<div class="item"><span>Bench ' + esc(b.bench_name) + ' (' + esc(b.week) + ')</span><strong>' + esc(b.used_cm2) + '/' + esc(b.capacity_cm2) + ' cm²</strong></div>').join('') +
+    state.vets.map(v => '<div class="item" style="border-left:4px solid var(--danger)"><span>' + esc(v.asset_name) + ' (' + esc(v.medicine) + ')</span><strong>Locked until ' + esc(v.withdrawal_end_date) + '</strong></div>').join('');
   document.getElementById('lotList').innerHTML = state.lots.slice(0, 8).map(l => {
     const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
-    return '<div class="item"><span><strong>' + l.tlc + '</strong> (' + l.stage + ') · ' + l.health + '</span><strong>BE ' + be + '</strong></div>';
+    return '<div class="item"><span><strong>' + esc(l.tlc) + '</strong> (' + esc(l.stage) + ') · ' + esc(l.health) + '</span><strong>BE ' + esc(be) + '</strong></div>';
   }).join('');
   document.getElementById('structList').innerHTML = state.structures.map(s =>
-    '<div class="item"><span><strong>' + s.name + '</strong> · ' + s.length_m + 'x' + s.width_m + 'm · ' + Math.round(s.rainwater_l_yr) + ' L/yr</span><span>' + s.bom_summary + '</span></div>'
+    '<div class="item"><span><strong>' + esc(s.name) + '</strong> · ' + esc(s.length_m) + 'x' + esc(s.width_m) + 'm · ' + esc(Math.round(s.rainwater_l_yr)) + ' L/yr</span><span>' + esc(s.bom_summary) + '</span></div>'
   ).join('');
   document.getElementById('csaList').innerHTML = state.csa.map(i =>
-    '<div class="item"><span><strong>' + i.title + '</strong> (' + i.qty_available + '/' + i.qty_total + ')</span><button class="primary" onclick="reserve(\'' + i.id + '\')">Reserve -1</button></div>'
+    '<div class="item"><span><strong>' + esc(i.title) + '</strong> (' + esc(i.qty_available) + '/' + esc(i.qty_total) + ')</span><button class="primary" data-id="' + esc(i.id) + '" onclick="reserve(this.dataset.id)">Reserve -1</button></div>'
   ).join('');
 }
 
-async function postJson(url, body) {
-  const r = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+async function postJson(url, body, extraHeaders) {
+  const r = await fetch(url, { method:'POST', headers: getAuthHeaders(extraHeaders), body:JSON.stringify(body) });
   const data = await r.json().catch(() => ({ message: 'HTTP ' + r.status }));
-  if (!r.ok) { banner(data.message || data.error || ('HTTP ' + r.status), true); return null; }
+  if (!r.ok && r.status !== 202) { banner(data.message || data.error || ('HTTP ' + r.status), true); return null; }
+  if (r.status === 202 && data && data.approval_id) {
+    pendingHitl = data;
+    document.getElementById('hitlArgs').textContent = 'Ticket: ' + data.approval_id + '\n' + (data.preview || (data.tool_name + '\n' + data.args_json));
+    document.getElementById('hitlModal').style.display = 'flex';
+    banner('HITL approval required (' + data.approval_id + ')', false);
+    return data;
+  }
   banner(data.message || 'Saved in Blood SQLite', false);
   await refresh();
   return data;
@@ -355,7 +450,10 @@ function reserve(id) { postJson('/api/csa/reserve', { item_id:id, member:'Web Op
 function sweepHolds() { postJson('/api/csa/sweep', {}); }
 function applySwap() { postJson('/api/csa/swap', { member:'Elena Morales', from_item:'Radish', to_item:'Lions Mane', cutoff_date:'2026-06-05' }); }
 function addTrail(g) { postJson('/api/trails', { name:'Pond Trail', length_m:120, grade_pct:g, lat:pinLat, lon:pinLon }); }
-function resetFarm(kind) { postJson('/api/reset/' + kind, {}); }
+function resetFarm(kind) {
+  if (!window.confirm('Confirm farm reset (' + kind + ')?')) return;
+  postJson('/api/reset/' + kind, {}, { 'X-Confirm-Reset': 'YES' });
+}
 function planStructure(forceRei) {
   postJson('/api/structures/plan', {
     prompt: document.getElementById('structPrompt').value,
@@ -367,22 +465,26 @@ function planStructure(forceRei) {
 }
 async function showZpl() { const t = await (await fetch('/api/zpl')).text(); const el = document.getElementById('zplOut'); el.style.display='block'; el.textContent = t; }
 async function approveHitl() {
-  if (!pendingHitl) return;
-  const tc = pendingHitl; pendingHitl = null;
+  if (!pendingHitl || !pendingHitl.approval_id) return;
+  const ticket = pendingHitl; pendingHitl = null;
   document.getElementById('hitlModal').style.display = 'none';
-  const res = await postJson('/api/agent/tool', { name: tc.name, args_json: tc.args_json, mode });
-  document.getElementById('agentOut').textContent += '\n[HITL APPROVED] ' + (res ? res.message : 'Blocked');
+  const res = await postJson('/api/agent/approve', { approval_id: ticket.approval_id });
+  document.getElementById('agentOut').textContent += '\n[HITL APPROVED ' + ticket.approval_id + '] ' + (res ? res.message : 'Blocked');
 }
-function denyHitl() {
+async function denyHitl() {
+  const ticket = pendingHitl;
   pendingHitl = null;
   document.getElementById('hitlModal').style.display = 'none';
+  if (ticket && ticket.approval_id) {
+    await postJson('/api/agent/deny', { approval_id: ticket.approval_id });
+  }
   document.getElementById('agentOut').textContent += '\n[HITL DENIED BY OPERATOR]';
 }
 async function runAgent() {
   const prompt = document.getElementById('agentIn').value.trim();
   const prov = document.getElementById('prov').value;
   if (prov === 'offline' || prompt.startsWith('/')) {
-    const r = await fetch('/api/agent', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ prompt, mode }) });
+    const r = await fetch('/api/agent', { method:'POST', headers: getAuthHeaders(), body:JSON.stringify({ prompt, mode }) });
     const d = await r.json();
     document.getElementById('agentOut').textContent = d.reply || JSON.stringify(d);
     return;
@@ -390,6 +492,7 @@ async function runAgent() {
   const endpoints = { local:'http://127.0.0.1:8080/v1/chat/completions', ollama:'http://127.0.0.1:11434/v1/chat/completions', groq:'https://api.groq.com/openai/v1/chat/completions', openrouter:'https://openrouter.ai/api/v1/chat/completions', openai:'https://api.openai.com/v1/chat/completions' };
   const models = { local:'qwen3-8b-q4km', ollama:'qwen2.5:7b', groq:'llama-3.3-70b-versatile', openrouter:'meta-llama/llama-3.3-70b-instruct:free', openai:'gpt-4o-mini' };
   const key = document.getElementById('llmKey').value.trim();
+  localStorage.setItem('agrios_byok_key', key);
   const headers = { 'Content-Type':'application/json' };
   if (key) headers['Authorization'] = 'Bearer ' + key;
   try {
@@ -403,9 +506,7 @@ async function runAgent() {
     const m = txt.match(/<tool_call>([\\s\\S]*?)<\\/tool_call>/);
     if (m) {
       const parsed = JSON.parse(m[1]);
-      pendingHitl = { name: parsed.name, args_json: JSON.stringify(parsed.arguments || {}) };
-      document.getElementById('hitlArgs').textContent = parsed.name + '\n' + pendingHitl.args_json;
-      document.getElementById('hitlModal').style.display = 'flex';
+      await postJson('/api/agent/tool', { name: parsed.name, args_json: JSON.stringify(parsed.arguments || {}), mode });
     }
   } catch (e) {
     document.getElementById('agentOut').textContent = 'BYOK error: ' + e.message;

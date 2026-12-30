@@ -3,6 +3,7 @@ namespace agri_core
 pub const MAX_AGENT_STEPS: u64 = 8
 pub const MAX_TOOL_REPEATS: u64 = 2
 pub const MAX_TOOL_OUTPUT_CHARS: u64 = 4000
+priv const MEM_INDEX_BUCKETS: u64 = 256
 
 @derive(Eq, std.Json)
 pub struct PendingToolCall {
@@ -26,10 +27,101 @@ pub enum ParsedLlmTurn {
     ToolCalls(Vec<PendingToolCall>, str)
 }
 
+@derive(Eq)
+pub struct TermPosting {
+    pub doc_idx: u64
+    pub tf: u64
+}
+
+@derive(Eq)
+pub struct TermEntry {
+    pub term: str
+    pub postings: Vec<TermPosting>
+}
+
+@derive(Eq)
+pub struct TrigramEntry {
+    pub gram: str
+    pub doc_ids: Vec<u64>
+}
+
+@derive(Eq)
+pub struct InvertedMemoryIndex {
+    pub doc_count: u64
+    pub avg_dl: f64
+    pub doc_lengths: Vec<u64>
+    pub doc_trigram_counts: Vec<u64>
+    pub term_buckets: Vec<Vec<TermEntry>>
+    pub trigram_buckets: Vec<Vec<TrigramEntry>>
+}
+
 // ---------- EMBEDDED .farm-os/skills/*/SKILL.md (REAL PROGRESSIVE DISCLOSURE) ----------
 
 pub fn skill_names() -> Vec<str> {
     ["crop-planner", "mushroom-lab", "livestock-vet", "fiber-lot-qc", "csa-packer", "structure-planner"]
+}
+
+/// Compact metadata-only progressive disclosure index for `.farm-os/skills/*/SKILL.md`.
+/// Agents read this index first and invoke `skills_load(name)` only when a domain procedure is needed.
+pub fn skill_index_summary() -> str {
+    "Farm OS Skills Index (call skills_load(name) for full procedure):\n- crop-planner: Bed succession overlaps, botanical family rotation warnings, spray REI/PHI lockouts.\n- mushroom-lab: WeMush WOLS 1.5 lineage DAG, multi-flush BE%, contamination traceback & quarantine.\n- livestock-vet: ADG from recorded weights, vet batch withdrawal hard-locks, variable dairy BOM.\n- fiber-lot-qc: Bast fiber stage gates, 14% baling moisture limit, 2% co-product mass balance.\n- csa-packer: Atomic stock decrements, 15-min holds, member swap cutoffs, unified pack lists.\n- structure-planner: Dual-mode 3D .glb/.step synthesis, 30m REI buffer, ADA <= 8% grade checks."
+}
+
+priv fn strip_quotes(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 {
+        let first = t.byte(0)
+        let last = t.byte(t.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return t[1..(t.len() - 1)].trim().clone()
+        }
+    }
+    t.clone()
+}
+
+/// Parses YAML frontmatter (`---` ... `---`) from a `.farm-os/skills/*/SKILL.md` document,
+/// returning `(name, description)`. Falls back to `# Heading` + first body line if no frontmatter exists.
+pub fn parse_skill_frontmatter(md: str) -> (str, str) {
+    let lines = md.split("\n")
+    let name = ""
+    let desc = ""
+    let i: u64 = 0
+    while i < lines.len() && lines[i].trim().len() == 0 {
+        i += 1
+    }
+    if i < lines.len() && lines[i].trim() == "---" {
+        i += 1
+        while i < lines.len() {
+            let line = lines[i].trim()
+            if line == "---" { break }
+            if line.starts_with("name:") {
+                name = strip_quotes(line[5..line.len()])
+            } else if line.starts_with("description:") {
+                desc = strip_quotes(line[12..line.len()])
+            }
+            i += 1
+        }
+        return (move name, move desc)
+    }
+
+    // Fallback when SKILL.md starts with a markdown heading instead of YAML frontmatter.
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 {
+            if name.len() == 0 && line.starts_with("#") {
+                let h = line.clone()
+                while h.len() > 0 && h.byte(0) == '#' {
+                    h = h[1..h.len()].clone()
+                }
+                name = h.trim().clone()
+            } else if desc.len() == 0 {
+                desc = line.clone()
+                break
+            }
+        }
+        i += 1
+    }
+    (move name, move desc)
 }
 
 pub fn load_skill_md(name: str) -> Result<str, str> {
@@ -55,7 +147,18 @@ pub fn load_skill_md(name: str) -> Result<str, str> {
     .Err("Skill '$k' not found. Available: crop-planner, mushroom-lab, livestock-vet, fiber-lot-qc, csa-packer, structure-planner")
 }
 
-// ---------- HYBRID BM25 + CHARACTER-TRIGRAM COSINE RRF MEMORY ----------
+// ---------- PORTABLE INDEXED SQLITE + INVERTED BM25 + TRIGRAM RRF MEMORY ----------
+
+/// Portable SQLite DDL for inverted term & trigram memory tables that work on 100% of
+/// Android OEM SQLite builds without requiring `ENABLE_FTS5`.
+pub fn memory_index_ddl() -> Vec<str> {
+    [
+        "CREATE TABLE IF NOT EXISTS memory_terms (term TEXT NOT NULL, note_id TEXT NOT NULL, tf INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (term, note_id))"
+        "CREATE INDEX IF NOT EXISTS idx_memory_terms_term ON memory_terms(term)"
+        "CREATE TABLE IF NOT EXISTS memory_trigrams (trigram TEXT NOT NULL, note_id TEXT NOT NULL, PRIMARY KEY (trigram, note_id))"
+        "CREATE INDEX IF NOT EXISTS idx_memory_trigrams_gram ON memory_trigrams(trigram)"
+    ]
+}
 
 priv fn to_ascii_lower(s: str) -> str {
     let out = ""
@@ -117,98 +220,207 @@ priv fn approx_sqrt(v: f64) -> f64 {
     x
 }
 
-/// Hybrid BM25 + Trigram-Cosine Reciprocal Rank Fusion (RRF, k=60) over offline SQLite agent_memory.
-pub fn memory_search(notes: Vec<MemoryNote>, query: str, top_k: u64) -> Vec<MemoryNote> {
-    if notes.is_empty() || query.trim().len() == 0 { return [] }
-    let q_words = tokenize_words(query)
-    let q_grams = char_trigrams(query)
-    let doc_count: f64 = notes.len().to_f64()
-
-    let avg_dl = 0.0
-    let doc_tokens: Vec<Vec<str>> = []
-    for n in notes {
-        let toks = tokenize_words("${n.category} ${n.content}")
-        avg_dl += toks.len().to_f64()
-        doc_tokens.push(move toks)
+/// Builds a hash-bucketed inverted index (word postings + char-trigram postings) for O(posting-list) search.
+pub fn build_memory_index(notes: Vec<MemoryNote>) -> InvertedMemoryIndex {
+    let term_buckets: Vec<Vec<TermEntry>> = []
+    let trigram_buckets: Vec<Vec<TrigramEntry>> = []
+    for _ in 0..MEM_INDEX_BUCKETS {
+        let tb: Vec<TermEntry> = []
+        let gb: Vec<TrigramEntry> = []
+        term_buckets.push(move tb)
+        trigram_buckets.push(move gb)
     }
-    if doc_count > 0.0 { avg_dl = avg_dl / doc_count }
+
+    let doc_lengths: Vec<u64> = []
+    let doc_trigram_counts: Vec<u64> = []
+    let total_dl: f64 = 0.0
+
+    for doc_idx in 0..notes.len() {
+        let text = "${notes[doc_idx].category} ${notes[doc_idx].content}"
+        let toks = tokenize_words(text)
+        doc_lengths.push(toks.len())
+        total_dl += toks.len().to_f64()
+
+        for tok in toks {
+            let b = std.hash.fnv1a(tok) % MEM_INDEX_BUCKETS
+            let found = false
+            for k in 0..term_buckets[b].len() {
+                if term_buckets[b][k].term == tok {
+                    let plen = term_buckets[b][k].postings.len()
+                    if plen > 0 && term_buckets[b][k].postings[plen - 1].doc_idx == doc_idx {
+                        term_buckets[b][k].postings[plen - 1].tf += 1
+                    } else {
+                        term_buckets[b][k].postings.push(TermPosting { doc_idx, tf: 1 })
+                    }
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                term_buckets[b].push(TermEntry {
+                    term: tok.clone(),
+                    postings: [TermPosting { doc_idx, tf: 1 }]
+                })
+            }
+        }
+
+        let grams = char_trigrams(text)
+        doc_trigram_counts.push(grams.len())
+        for g in grams {
+            let b = std.hash.fnv1a(g) % MEM_INDEX_BUCKETS
+            let found = false
+            for k in 0..trigram_buckets[b].len() {
+                if trigram_buckets[b][k].gram == g {
+                    trigram_buckets[b][k].doc_ids.push(doc_idx)
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                trigram_buckets[b].push(TrigramEntry {
+                    gram: g.clone(),
+                    doc_ids: [doc_idx]
+                })
+            }
+        }
+    }
+
+    let doc_count = notes.len()
+    let avg_dl = if doc_count > 0 { total_dl / doc_count.to_f64() } else { 1.0 }
     if avg_dl <= 0.0 { avg_dl = 1.0 }
 
-    let bm25_scores: Vec<f64> = []
-    let tri_scores: Vec<f64> = []
-    for i in 0..notes.len() {
-        // BM25 (k1=1.5, b=0.75)
-        let dl: f64 = doc_tokens[i].len().to_f64()
-        let bm = 0.0
-        for qw in q_words {
-            let tf: f64 = 0.0
-            for t in doc_tokens[i] {
-                if t == qw { tf += 1.0 }
-            }
-            if tf > 0.0 {
-                let df: f64 = 0.0
-                for j in 0..doc_tokens.len() {
-                    if doc_tokens[j].contains(qw) { df += 1.0 }
-                }
-                let idf = 1.0 + (doc_count - df + 0.5) / (df + 0.5)
-                let num = tf * 2.5
-                let den = tf + 1.5 * (0.25 + 0.75 * (dl / avg_dl))
-                bm += idf * (num / den)
-            }
-        }
-        bm25_scores.push(bm)
+    InvertedMemoryIndex {
+        doc_count,
+        avg_dl,
+        doc_lengths,
+        doc_trigram_counts,
+        term_buckets,
+        trigram_buckets
+    }
+}
 
-        // Trigram Cosine Similarity
-        let d_grams = char_trigrams("${notes[i].category} ${notes[i].content}")
-        let inter: f64 = 0.0
-        for g in q_grams {
-            if d_grams.contains(g) { inter += 1.0 }
+/// Fast hybrid BM25 + Trigram-Cosine RRF (k=60) search using a prebuilt `InvertedMemoryIndex`.
+pub fn memory_search_indexed(idx: InvertedMemoryIndex, notes: Vec<MemoryNote>, query: str, top_k: u64) -> Vec<MemoryNote> {
+    if notes.is_empty() || idx.doc_count == 0 || query.trim().len() == 0 || top_k == 0 {
+        return []
+    }
+    let n = if idx.doc_count < notes.len() { idx.doc_count } else { notes.len() }
+    let q_words = tokenize_words(query)
+    let q_grams = char_trigrams(query)
+    let doc_count_f = idx.doc_count.to_f64()
+
+    let bm25_scores: Vec<f64> = []
+    let tri_hits: Vec<u64> = []
+    let is_cand: Vec<bool> = []
+    for _ in 0..n {
+        bm25_scores.push(0.0)
+        tri_hits.push(0)
+        is_cand.push(false)
+    }
+    let cands: Vec<u64> = []
+
+    // BM25 accumulation strictly over matching word posting lists
+    for qw in q_words {
+        let b = std.hash.fnv1a(qw) % MEM_INDEX_BUCKETS
+        for k in 0..idx.term_buckets[b].len() {
+            if idx.term_buckets[b][k].term == qw {
+                let df = idx.term_buckets[b][k].postings.len().to_f64()
+                let idf = 1.0 + (doc_count_f - df + 0.5) / (df + 0.5)
+                for p in idx.term_buckets[b][k].postings {
+                    if p.doc_idx < n {
+                        let tf = p.tf.to_f64()
+                        let dl = idx.doc_lengths[p.doc_idx].to_f64()
+                        let num = tf * 2.5
+                        let den = tf + 1.5 * (0.25 + 0.75 * (dl / idx.avg_dl))
+                        bm25_scores[p.doc_idx] += idf * (num / den)
+                        if !is_cand[p.doc_idx] {
+                            is_cand[p.doc_idx] = true
+                            cands.push(p.doc_idx)
+                        }
+                    }
+                }
+                break
+            }
         }
-        let denom = approx_sqrt(q_grams.len().to_f64()) * approx_sqrt(d_grams.len().to_f64())
-        let cos = if denom > 0.0 { inter / denom } else { 0.0 }
-        tri_scores.push(cos)
     }
 
-    // Reciprocal Rank Fusion (RRF k=60)
-    let rrf_scores: Vec<f64> = []
-    for i in 0..notes.len() {
+    // Trigram hit accumulation strictly over matching trigram posting lists
+    for g in q_grams {
+        let b = std.hash.fnv1a(g) % MEM_INDEX_BUCKETS
+        for k in 0..idx.trigram_buckets[b].len() {
+            if idx.trigram_buckets[b][k].gram == g {
+                for doc_idx in idx.trigram_buckets[b][k].doc_ids {
+                    if doc_idx < n {
+                        tri_hits[doc_idx] += 1
+                        if !is_cand[doc_idx] {
+                            is_cand[doc_idx] = true
+                            cands.push(doc_idx)
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+
+    if cands.is_empty() { return [] }
+
+    // Compute trigram cosine only for candidate docs
+    let q_gram_sqrt = approx_sqrt(q_grams.len().to_f64())
+    let cand_bm: Vec<f64> = []
+    let cand_tri: Vec<f64> = []
+    for ci in 0..cands.len() {
+        let di = cands[ci]
+        cand_bm.push(bm25_scores[di])
+        let denom = q_gram_sqrt * approx_sqrt(idx.doc_trigram_counts[di].to_f64())
+        let cos = if denom > 0.0 { tri_hits[di].to_f64() / denom } else { 0.0 }
+        cand_tri.push(cos)
+    }
+
+    // Reciprocal Rank Fusion (RRF, k=60) over candidate set
+    let cand_rrf: Vec<f64> = []
+    for i in 0..cands.len() {
         let r_bm: u64 = 1
         let r_tri: u64 = 1
-        for j in 0..notes.len() {
-            if bm25_scores[j] > bm25_scores[i] { r_bm += 1 }
-            if tri_scores[j] > tri_scores[i] { r_tri += 1 }
+        for j in 0..cands.len() {
+            if cand_bm[j] > cand_bm[i] { r_bm += 1 }
+            if cand_tri[j] > cand_tri[i] { r_tri += 1 }
         }
-        let score = if bm25_scores[i] == 0.0 && tri_scores[i] == 0.0 {
-            0.0
-        } else {
-            (1.0 / (60.0 + r_bm.to_f64())) + (1.0 / (60.0 + r_tri.to_f64()))
-        }
-        rrf_scores.push(score)
+        let s_bm = if cand_bm[i] > 0.0 { 1.0 / (60.0 + r_bm.to_f64()) } else { 0.0 }
+        let s_tri = if cand_tri[i] > 0.0 { 1.0 / (60.0 + r_tri.to_f64()) } else { 0.0 }
+        cand_rrf.push(s_bm + s_tri)
     }
 
     let picked: Vec<u64> = []
     let results: Vec<MemoryNote> = []
-    let limit = if top_k < notes.len() { top_k } else { notes.len() }
+    let limit = if top_k < cands.len() { top_k } else { cands.len() }
     for _ in 0..limit {
-        let best_i: u64 = 0
+        let best_ci: u64 = 0
         let best_s: f64 = 0.0
         let has_best = false
-        for i in 0..notes.len() {
-            if picked.contains(i) { continue }
-            if rrf_scores[i] > best_s {
-                best_s = rrf_scores[i]
-                best_i = i
+        for ci in 0..cands.len() {
+            if picked.contains(ci) { continue }
+            if cand_rrf[ci] > best_s {
+                best_s = cand_rrf[ci]
+                best_ci = ci
                 has_best = true
             }
         }
         if !has_best { break }
-        picked.push(best_i)
-        results.push(notes[best_i].clone())
+        picked.push(best_ci)
+        results.push(notes[cands[best_ci]].clone())
     }
     results
 }
 
-// ---------- PROVIDERS, MULTI-TURN COMPACTION & TOOL SCHEMAS ----------
+/// Hybrid BM25 + Trigram-Cosine Reciprocal Rank Fusion (RRF, k=60) over offline SQLite agent_memory.
+pub fn memory_search(notes: Vec<MemoryNote>, query: str, top_k: u64) -> Vec<MemoryNote> {
+    if notes.is_empty() || query.trim().len() == 0 || top_k == 0 { return [] }
+    let idx = build_memory_index(notes)
+    memory_search_indexed(idx, notes, query, top_k)
+}
+
+// ---------- PROVIDERS, GBNF GRAMMAR, MULTI-TURN COMPACTION & TOOL SCHEMAS ----------
 
 pub fn provider_name(p: LlmProvider) -> str {
     match p {
@@ -263,8 +475,33 @@ pub fn is_mutating_tool(name: str) -> bool {
     name == "create_crop_plan" || name == "log_pesticide_input" || name == "log_harvest" || name == "record_vet_treatment" || name == "flag_contamination" || name == "plan_and_commit_structure" || name == "reserve_csa_stock" || name == "memory_save"
 }
 
+/// Emits a lazy-GBNF grammar for `<tool_call>{"name":"...","arguments":{...}}</tool_call>`
+/// scoped to the active FocusMode's top tools for on-device ARM64 llama.cpp.
+pub fn tool_call_gbnf_for_mode(mode: FocusMode) -> str {
+    let tool_choices = if mode is .Agritourism {
+        "\"\\\"inspect_farm_summary\\\"\" | \"\\\"plan_and_commit_structure\\\"\" | \"\\\"reserve_csa_stock\\\"\" | \"\\\"query_bed_overlaps\\\"\" | \"\\\"check_withdrawal_status\\\"\" | \"\\\"memory_search\\\"\" | \"\\\"skills_load\\\"\" | \"\\\"memory_save\\\"\""
+    } else {
+        "\"\\\"query_bed_overlaps\\\"\" | \"\\\"trace_lot_lineage\\\"\" | \"\\\"calc_mushroom_be\\\"\" | \"\\\"check_withdrawal_status\\\"\" | \"\\\"inspect_farm_summary\\\"\" | \"\\\"memory_search\\\"\" | \"\\\"skills_load\\\"\" | \"\\\"create_crop_plan\\\"\" | \"\\\"log_pesticide_input\\\"\" | \"\\\"log_harvest\\\"\" | \"\\\"record_vet_treatment\\\"\" | \"\\\"flag_contamination\\\"\" | \"\\\"plan_and_commit_structure\\\"\" | \"\\\"memory_save\\\"\""
+    }
+    let g = "root ::= \"<tool_call>\" ws \"{\" ws \"\\\"name\\\"\" ws \":\" ws tool-name ws \",\" ws \"\\\"arguments\\\"\" ws \":\" ws object ws \"}\" ws \"</tool_call>\"\n"
+    g.push("tool-name ::= $tool_choices\n")
+    g.push("object ::= \"{\" ws ( pair ( ws \",\" ws pair )* )? ws \"}\"\n")
+    g.push("pair ::= string ws \":\" ws value\n")
+    g.push("value ::= string | number | boolean | \"null\" | object | array\n")
+    g.push("array ::= \"[\" ws ( value ( ws \",\" ws value )* )? ws \"]\"\n")
+    g.push("string ::= \"\\\"\" ( [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" ( [\"\\\\/bfnrt] | \"u\" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] ) )* \"\\\"\"\n")
+    g.push("number ::= \"-\"? ( \"0\" | [1-9] [0-9]* ) ( \".\" [0-9]+ )? ( [eE] [+-]? [0-9]+ )?\n")
+    g.push("boolean ::= \"true\" | \"false\"\n")
+    g.push("ws ::= [ \\t\\n\\r]*\n")
+    g
+}
+
 pub fn openai_tools_schema_json() -> str {
     "[{\"type\":\"function\",\"function\":{\"name\":\"query_bed_overlaps\",\"description\":\"List beds, crop plans, and check overlap/rotation conflicts\",\"parameters\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"trace_lot_lineage\",\"description\":\"Trace M:N lot_edges ancestors and siblings\",\"parameters\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"calc_mushroom_be\",\"description\":\"Calculate multi-flush Biological Efficiency (BE%) across fruiting blocks\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"check_withdrawal_status\",\"description\":\"Check veterinary withdrawal hard-locks for livestock\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"inspect_farm_summary\",\"description\":\"Inspect live SQLite farm KPIs across all 7 domains\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_search\",\"description\":\"Hybrid BM25+Trigram RRF search over persistent farm memory\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"skills_load\",\"description\":\"Load full SKILL.md procedure for a domain skill\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"create_crop_plan\",\"description\":\"MUTATING (HITL): Schedule a crop plan on a bed\",\"parameters\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"},\"family\":{\"type\":\"string\"},\"variety\":{\"type\":\"string\"},\"start_date\":{\"type\":\"string\"},\"end_date\":{\"type\":\"string\"},\"is_intercrop\":{\"type\":\"boolean\"}},\"required\":[\"bed_id\",\"variety\",\"start_date\",\"end_date\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"log_pesticide_input\",\"description\":\"MUTATING (HITL): Record spray REI/PHI lockout\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"product\":{\"type\":\"string\"},\"rei_until\":{\"type\":\"string\"},\"phi_until\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"product\",\"rei_until\",\"phi_until\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"log_harvest\",\"description\":\"MUTATING (HITL): Log harvest (PHI-checked)\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"harvest_date\":{\"type\":\"string\"},\"crop_label\":{\"type\":\"string\"},\"qty_kg\":{\"type\":\"number\"}},\"required\":[\"asset_id\",\"harvest_date\",\"crop_label\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"record_vet_treatment\",\"description\":\"MUTATING (HITL): Record vet treatment & withdrawal lock\",\"parameters\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"medicine\":{\"type\":\"string\"},\"withdrawal_end_date\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"medicine\",\"withdrawal_end_date\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"flag_contamination\",\"description\":\"MUTATING (HITL): Flag lot contaminated & quarantine siblings\",\"parameters\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"plan_and_commit_structure\",\"description\":\"MUTATING (HITL): Synthesize and commit a 3D structure (REI/ADA checked)\",\"parameters\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"lat\":{\"type\":\"number\"},\"lon\":{\"type\":\"number\"},\"ada_grade_pct\":{\"type\":\"number\"}},\"required\":[\"prompt\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"reserve_csa_stock\",\"description\":\"MUTATING (HITL): Atomically reserve CSA/tour stock with 15-min hold\",\"parameters\":{\"type\":\"object\",\"properties\":{\"item_id\":{\"type\":\"string\"},\"member\":{\"type\":\"string\"},\"qty\":{\"type\":\"integer\"}},\"required\":[\"item_id\",\"qty\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"memory_save\",\"description\":\"MUTATING (HITL): Save a persistent fact into SQLite agent_memory\",\"parameters\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"content\"]}}}]"
+}
+
+pub fn anthropic_tools_schema_json() -> str {
+    "[{\"name\":\"query_bed_overlaps\",\"description\":\"List beds, crop plans, and check overlap/rotation conflicts\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"}}}},{\"name\":\"trace_lot_lineage\",\"description\":\"Trace M:N lot_edges ancestors and siblings\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}},{\"name\":\"calc_mushroom_be\",\"description\":\"Calculate multi-flush Biological Efficiency (BE%) across fruiting blocks\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"check_withdrawal_status\",\"description\":\"Check veterinary withdrawal hard-locks for livestock\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"}}}},{\"name\":\"inspect_farm_summary\",\"description\":\"Inspect live SQLite farm KPIs across all 7 domains\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"memory_search\",\"description\":\"Hybrid BM25+Trigram RRF search over persistent farm memory\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"skills_load\",\"description\":\"Load full SKILL.md procedure for a domain skill\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}},{\"name\":\"create_crop_plan\",\"description\":\"MUTATING (HITL): Schedule a crop plan on a bed\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"bed_id\":{\"type\":\"string\"},\"family\":{\"type\":\"string\"},\"variety\":{\"type\":\"string\"},\"start_date\":{\"type\":\"string\"},\"end_date\":{\"type\":\"string\"},\"is_intercrop\":{\"type\":\"boolean\"}},\"required\":[\"bed_id\",\"variety\",\"start_date\",\"end_date\"]}},{\"name\":\"log_pesticide_input\",\"description\":\"MUTATING (HITL): Record spray REI/PHI lockout\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"product\":{\"type\":\"string\"},\"rei_until\":{\"type\":\"string\"},\"phi_until\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"product\",\"rei_until\",\"phi_until\"]}},{\"name\":\"log_harvest\",\"description\":\"MUTATING (HITL): Log harvest (PHI-checked)\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"harvest_date\":{\"type\":\"string\"},\"crop_label\":{\"type\":\"string\"},\"qty_kg\":{\"type\":\"number\"}},\"required\":[\"asset_id\",\"harvest_date\",\"crop_label\"]}},{\"name\":\"record_vet_treatment\",\"description\":\"MUTATING (HITL): Record vet treatment & withdrawal lock\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"asset_id\":{\"type\":\"string\"},\"medicine\":{\"type\":\"string\"},\"withdrawal_end_date\":{\"type\":\"string\"}},\"required\":[\"asset_id\",\"medicine\",\"withdrawal_end_date\"]}},{\"name\":\"flag_contamination\",\"description\":\"MUTATING (HITL): Flag lot contaminated & quarantine siblings\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"lot_id\":{\"type\":\"string\"}},\"required\":[\"lot_id\"]}},{\"name\":\"plan_and_commit_structure\",\"description\":\"MUTATING (HITL): Synthesize and commit a 3D structure (REI/ADA checked)\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\"},\"lat\":{\"type\":\"number\"},\"lon\":{\"type\":\"number\"},\"ada_grade_pct\":{\"type\":\"number\"}},\"required\":[\"prompt\"]}},{\"name\":\"reserve_csa_stock\",\"description\":\"MUTATING (HITL): Atomically reserve CSA/tour stock with 15-min hold\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"item_id\":{\"type\":\"string\"},\"member\":{\"type\":\"string\"},\"qty\":{\"type\":\"integer\"}},\"required\":[\"item_id\",\"qty\"]}},{\"name\":\"memory_save\",\"description\":\"MUTATING (HITL): Save a persistent fact into SQLite agent_memory\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"content\"]}}]"
 }
 
 pub fn build_farm_system_prompt(ledger: FarmLedger, mode: FocusMode, last_user_query: str) -> str {
@@ -275,6 +512,7 @@ pub fn build_farm_system_prompt(ledger: FarmLedger, mode: FocusMode, last_user_q
     out.push("Available tools: query_bed_overlaps, trace_lot_lineage, calc_mushroom_be, check_withdrawal_status, inspect_farm_summary, memory_search, skills_load, create_crop_plan, log_pesticide_input, log_harvest, record_vet_treatment, flag_contamination, plan_and_commit_structure, reserve_csa_stock, memory_save. ")
     out.push("If running on a local model without native function-calling, emit <tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call> to invoke a tool. ")
     out.push("Safety laws: fail closed on PHI, vet withdrawal_end_date, 14% baling moisture, 2% fiber mass balance, ADA <= 8%, and 30m REI buffers.")
+    out.push("\n${skill_index_summary()}")
     let recalled = memory_search(ledger.memories, last_user_query, 3)
     if !recalled.is_empty() {
         out.push("\nRelevant Farm Memory (BM25+Trigram RRF):")
@@ -300,6 +538,91 @@ pub fn compact_thread_messages(msgs: Vec<ChatMessage>) -> Vec<ChatMessage> {
     for i in cut..msgs.len() {
         out.push(msgs[i].clone())
     }
+    out
+}
+
+/// Extracts an optional `tool_call_id` stored in `ChatMessage.meta` (e.g. `"tool_call_id:call_1"`)
+/// or `ChatMessage.tool_trace` for structured OpenAI / Anthropic tool-result turns.
+pub fn extract_tool_call_id(meta: str) -> str {
+    let m = meta.trim()
+    if m.starts_with("tool_call_id:") {
+        return m[13..m.len()].trim().clone()
+    }
+    if m.starts_with("tc:") {
+        return m[3..m.len()].trim().clone()
+    }
+    if m.starts_with("{") {
+        let tid = json_field_str(m, "tool_call_id", "")
+        if tid.len() > 0 { return tid }
+    }
+    ""
+}
+
+/// Builds a structured assistant `ChatMessage` carrying serialized `tool_calls` for OpenAI/Anthropic turn replay.
+pub fn make_assistant_tool_call_message(id: str, thread_id: str, text: str, calls: Vec<PendingToolCall>) -> ChatMessage {
+    let arr = "["
+    for i in 0..calls.len() {
+        if i > 0 { arr.push(",") }
+        let c = calls[i]
+        arr.push("{\"id\":${sql_quote(c.id)},\"type\":\"function\",\"function\":{\"name\":${sql_quote(c.name)},\"arguments\":${sql_quote(c.args_json)}}}")
+    }
+    arr.push("]")
+    ChatMessage {
+        id: id.clone(),
+        thread_id: thread_id.clone(),
+        role: "assistant",
+        text: text.clone(),
+        meta: "tool_calls",
+        tool_trace: move arr
+    }
+}
+
+/// Builds a structured tool-result `ChatMessage` carrying its `tool_call_id` for OpenAI `role:"tool"` and Anthropic `tool_result` preservation.
+pub fn make_tool_result_message(id: str, thread_id: str, tool_call_id: str, output: str) -> ChatMessage {
+    ChatMessage {
+        id: id.clone(),
+        thread_id: thread_id.clone(),
+        role: "tool",
+        text: output.clone(),
+        meta: "tool_call_id:$tool_call_id",
+        tool_trace: tool_call_id.clone()
+    }
+}
+
+priv fn resolve_msg_tool_call_id(msg: ChatMessage) -> str {
+    let from_meta = extract_tool_call_id(msg.meta)
+    if from_meta.len() > 0 { return from_meta }
+    let tr = msg.tool_trace.trim()
+    if tr.len() > 0 && !tr.starts_with("[") && !tr.starts_with("{") && !tr.contains(" ") {
+        return tr.clone()
+    }
+    ""
+}
+
+priv fn openai_tool_calls_to_anthropic_blocks(text: str, tool_calls_json: str) -> str {
+    let items = split_json_array_objects(tool_calls_json)
+    let out = "["
+    let first = true
+    if text.trim().len() > 0 {
+        out.push("{\"type\":\"text\",\"text\":${sql_quote(text)}}")
+        first = false
+    }
+    for item in items {
+        let tid = json_field_str(item, "id", "toolu_0")
+        let fn_obj = match extract_top_level_json_object_field(item, "function") {
+            .Some(v) => v
+            .None => item.clone()
+        }
+        let name = json_field_str(fn_obj, "name", "")
+        let args_str = json_field_str(fn_obj, "arguments", "{}")
+        let input_json = if args_str.trim().starts_with("{") { args_str.trim().clone() } else { "{}" }
+        if name.len() > 0 {
+            if !first { out.push(",") }
+            first = false
+            out.push("{\"type\":\"tool_use\",\"id\":${sql_quote(tid)},\"name\":${sql_quote(name)},\"input\":$input_json}")
+        }
+    }
+    out.push("]")
     out
 }
 
@@ -329,13 +652,26 @@ pub fn build_multi_turn_llm_request(
         let msgs_json = "["
         let first = true
         for msg in compacted {
-            let role = if msg.role == "user" { "user" } else { "assistant" }
             if !first { msgs_json.push(",") }
             first = false
-            msgs_json.push("{\"role\":${sql_quote(role)},\"content\":${sql_quote(msg.text)}}")
+            if msg.role == "tool" {
+                let tc_id = resolve_msg_tool_call_id(msg)
+                if tc_id.len() > 0 {
+                    msgs_json.push("{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":${sql_quote(tc_id)},\"content\":${sql_quote(msg.text)}}]}")
+                } else {
+                    msgs_json.push("{\"role\":\"user\",\"content\":${sql_quote("[TOOL_RESULT] ${msg.text}")}}")
+                }
+            } else if msg.role == "assistant" && msg.tool_trace.trim().starts_with("[{") {
+                let blocks = openai_tool_calls_to_anthropic_blocks(msg.text, msg.tool_trace.trim())
+                msgs_json.push("{\"role\":\"assistant\",\"content\":$blocks}")
+            } else {
+                let role = if msg.role == "user" { "user" } else { "assistant" }
+                msgs_json.push("{\"role\":${sql_quote(role)},\"content\":${sql_quote(msg.text)}}")
+            }
         }
         msgs_json.push("]")
-        let body = "{\"model\":${sql_quote(m)},\"max_tokens\":900,\"system\":${sql_quote(sys_prompt)},\"messages\":$msgs_json}"
+        let anth_tools = anthropic_tools_schema_json()
+        let body = "{\"model\":${sql_quote(m)},\"max_tokens\":900,\"system\":${sql_quote(sys_prompt)},\"tools\":$anth_tools,\"messages\":$msgs_json}"
         return .Ok(HttpRequestSpec { url, method: "POST", body, headers })
     }
 
@@ -349,9 +685,19 @@ pub fn build_multi_turn_llm_request(
 
     let msgs_json = "[{\"role\":\"system\",\"content\":${sql_quote(sys_prompt)}}"
     for msg in compacted {
-        let role = if msg.role == "user" { "user" } else if msg.role == "tool" { "user" } else { "assistant" }
-        let content = if msg.role == "tool" { "[TOOL_RESULT] ${msg.text}" } else { msg.text.clone() }
-        msgs_json.push(",{\"role\":${sql_quote(role)},\"content\":${sql_quote(content)}}")
+        if msg.role == "tool" {
+            let tc_id = resolve_msg_tool_call_id(msg)
+            if tc_id.len() > 0 {
+                msgs_json.push(",{\"role\":\"tool\",\"tool_call_id\":${sql_quote(tc_id)},\"content\":${sql_quote(msg.text)}}")
+            } else {
+                msgs_json.push(",{\"role\":\"user\",\"content\":${sql_quote("[TOOL_RESULT] ${msg.text}")}}")
+            }
+        } else if msg.role == "assistant" && msg.tool_trace.trim().starts_with("[{") {
+            msgs_json.push(",{\"role\":\"assistant\",\"content\":${sql_quote(msg.text)},\"tool_calls\":${msg.tool_trace.trim()}}")
+        } else {
+            let role = if msg.role == "user" { "user" } else { "assistant" }
+            msgs_json.push(",{\"role\":${sql_quote(role)},\"content\":${sql_quote(msg.text)}}")
+        }
     }
     msgs_json.push("]")
 
@@ -375,6 +721,191 @@ pub fn build_on_device_chatml_prompt(sys_prompt: str, thread_msgs: Vec<ChatMessa
         out.push("<|im_start|>$role\n${msg.text}\n<|im_end|>\n")
     }
     out.push("<|im_start|>assistant\n")
+    out
+}
+
+// ---------- STRING-AWARE BRACE-DEPTH JSON EXTRACTION ----------
+
+priv fn is_json_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn skip_json_ws(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && is_json_ws(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn scan_json_string_end(s: str, open_quote: u64) -> u64 {
+    let i = open_quote + 1
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '\\' {
+            i += 2
+        } else if b == '"' {
+            return i
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn scan_json_balanced_end(s: str, open_pos: u64, open_ch: u8, close_ch: u8) -> Option<u64> {
+    let n = s.len()
+    if open_pos >= n || s.byte(open_pos) != open_ch { return .None }
+    let depth: u64 = 0
+    let i = open_pos
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            let qe = scan_json_string_end(s, i)
+            if qe >= n { return .None }
+            i = qe + 1
+            continue
+        }
+        if b == open_ch {
+            depth += 1
+        } else if b == close_ch {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn scan_json_value_end(s: str, start: u64) -> Option<u64> {
+    let n = s.len()
+    if start >= n { return .None }
+    let b = s.byte(start)
+    if b == '{' {
+        match scan_json_balanced_end(s, start, '{', '}') {
+            .Some(e) => return .Some(e + 1)
+            .None => return .None
+        }
+    }
+    if b == '[' {
+        match scan_json_balanced_end(s, start, '[', ']') {
+            .Some(e) => return .Some(e + 1)
+            .None => return .None
+        }
+    }
+    if b == '"' {
+        let qe = scan_json_string_end(s, start)
+        if qe >= n { return .None }
+        return .Some(qe + 1)
+    }
+    let i = start
+    while i < n {
+        let c = s.byte(i)
+        if c == ',' || c == '}' || c == ']' || is_json_ws(c) { break }
+        i += 1
+    }
+    .Some(i)
+}
+
+/// Extracts a top-level `{...}` JSON object field from `obj_json` in ANY key order,
+/// correctly respecting nested braces, arrays, and escaped strings.
+priv fn extract_top_level_json_object_field(obj_json: str, field_name: str) -> Option<str> {
+    let n = obj_json.len()
+    let i = skip_json_ws(obj_json, 0)
+    if i >= n || obj_json.byte(i) != '{' { return .None }
+    i += 1
+    while i < n {
+        i = skip_json_ws(obj_json, i)
+        if i >= n || obj_json.byte(i) == '}' { break }
+        if obj_json.byte(i) == ',' {
+            i += 1
+            continue
+        }
+        if obj_json.byte(i) != '"' { break }
+        let k_end = scan_json_string_end(obj_json, i)
+        if k_end >= n { break }
+        let key = obj_json[(i + 1)..k_end]
+        i = skip_json_ws(obj_json, k_end + 1)
+        if i >= n || obj_json.byte(i) != ':' { break }
+        i = skip_json_ws(obj_json, i + 1)
+        let v_end = match scan_json_value_end(obj_json, i) {
+            .Some(e) => e
+            .None => break
+        }
+        if key == field_name {
+            if i < n && obj_json.byte(i) == '{' {
+                return .Some(obj_json[i..v_end].trim().clone())
+            }
+            if i < n && obj_json.byte(i) == '"' {
+                let decoded = json_field_str(obj_json, field_name, "{}")
+                return .Some(move decoded)
+            }
+            return .None
+        }
+        i = v_end
+    }
+    .None
+}
+
+/// Extracts a top-level `[...]` JSON array field from `obj_json`.
+priv fn extract_top_level_json_array_field(obj_json: str, field_name: str) -> Option<str> {
+    let n = obj_json.len()
+    let i = skip_json_ws(obj_json, 0)
+    if i >= n || obj_json.byte(i) != '{' { return .None }
+    i += 1
+    while i < n {
+        i = skip_json_ws(obj_json, i)
+        if i >= n || obj_json.byte(i) == '}' { break }
+        if obj_json.byte(i) == ',' {
+            i += 1
+            continue
+        }
+        if obj_json.byte(i) != '"' { break }
+        let k_end = scan_json_string_end(obj_json, i)
+        if k_end >= n { break }
+        let key = obj_json[(i + 1)..k_end]
+        i = skip_json_ws(obj_json, k_end + 1)
+        if i >= n || obj_json.byte(i) != ':' { break }
+        i = skip_json_ws(obj_json, i + 1)
+        let v_end = match scan_json_value_end(obj_json, i) {
+            .Some(e) => e
+            .None => break
+        }
+        if key == field_name {
+            if i < n && obj_json.byte(i) == '[' {
+                return .Some(obj_json[i..v_end].trim().clone())
+            }
+            return .None
+        }
+        i = v_end
+    }
+    .None
+}
+
+/// Splits a top-level JSON array `[ {...}, {...} ]` into raw JSON object slices.
+priv fn split_json_array_objects(arr_json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = arr_json.len()
+    let i = skip_json_ws(arr_json, 0)
+    if i >= n || arr_json.byte(i) != '[' { return out }
+    i += 1
+    while i < n {
+        i = skip_json_ws(arr_json, i)
+        if i >= n || arr_json.byte(i) == ']' { break }
+        if arr_json.byte(i) == ',' {
+            i += 1
+            continue
+        }
+        let v_end = match scan_json_value_end(arr_json, i) {
+            .Some(e) => e
+            .None => break
+        }
+        if arr_json.byte(i) == '{' {
+            out.push(arr_json[i..v_end].trim().clone())
+        }
+        i = v_end
+    }
     out
 }
 
@@ -407,19 +938,57 @@ priv fn try_parse_openai_response(raw_json: str) -> Option<ParsedLlmTurn> {
     } catch { _ => .None }
 }
 
+/// Parses Anthropic `/v1/messages` responses including `"type":"text"` and `"type":"tool_use"` blocks.
 priv fn try_parse_anthropic_response(raw_json: str) -> Option<ParsedLlmTurn> {
-    try {
-        let raw_bytes = std.bytes.of_str(raw_json)
-        let c = std.json.Cursor.new(raw_bytes.view_of())
-        let arr = c.field("content")?
-        let block = arr.index(0)?
-        let txt = block.field("text")?.as_str()?
-        if txt.contains("<tool_call>") { return .Some(parse_inline_tool_calls(txt)) }
-        .Some(.FinalText(move txt))
-    } catch { _ => .None }
+    let content_arr = match extract_top_level_json_array_field(raw_json, "content") {
+        .Some(arr) => arr
+        .None => return .None
+    }
+    let blocks = split_json_array_objects(content_arr)
+    if blocks.is_empty() { return .None }
+
+    let calls: Vec<PendingToolCall> = []
+    let text_buf = ""
+    for idx in 0..blocks.len() {
+        let blk = blocks[idx]
+        let btype = json_field_str(blk, "type", "")
+        if btype == "tool_use" {
+            let tid = json_field_str(blk, "id", "anth-tc-$idx")
+            let name = json_field_str(blk, "name", "")
+            let args = match extract_top_level_json_object_field(blk, "input") {
+                .Some(v) => v
+                .None => "{}"
+            }
+            if name.len() > 0 {
+                calls.push(PendingToolCall {
+                    id: move tid,
+                    name: name.clone(),
+                    args_json: move args,
+                    is_mutating: is_mutating_tool(name)
+                })
+            }
+        } else if btype == "text" || btype.len() == 0 {
+            let t = json_field_str(blk, "text", "")
+            if t.len() > 0 {
+                if text_buf.len() > 0 { text_buf.push("\n") }
+                text_buf.push(t)
+            }
+        }
+    }
+
+    if !calls.is_empty() {
+        return .Some(.ToolCalls(move calls, move text_buf))
+    }
+    if text_buf.contains("<tool_call>") {
+        return .Some(parse_inline_tool_calls(text_buf))
+    }
+    if text_buf.len() > 0 {
+        return .Some(.FinalText(move text_buf))
+    }
+    .None
 }
 
-/// Parses OpenAI `tool_calls`, Anthropic `content[]`, OR `<tool_call>{...}</tool_call>` blocks.
+/// Parses OpenAI `tool_calls`, Anthropic `content[]` (`text` + `tool_use`), OR `<tool_call>{...}</tool_call>` blocks.
 pub fn parse_llm_response(raw_json: str) -> ParsedLlmTurn {
     if try_parse_openai_response(raw_json) is .Some(turn) { return turn }
     if try_parse_anthropic_response(raw_json) is .Some(turn) { return turn }
@@ -427,26 +996,33 @@ pub fn parse_llm_response(raw_json: str) -> ParsedLlmTurn {
     .FinalText(raw_json.clone())
 }
 
+/// Parses `<tool_call>{...}</tool_call>` inline blocks using balanced brace-depth JSON extraction
+/// so `"arguments"` works in ANY key order (including before `"name"`) and with nested objects.
 pub fn parse_inline_tool_calls(text: str) -> ParsedLlmTurn {
     let calls: Vec<PendingToolCall> = []
     let parts = text.split("<tool_call>")
     for i in 1..parts.len() {
         let seg = parts[i]
         let end_pos = seg.find("</tool_call>") catch { _ => seg.len() }
-        let inner = seg[0..end_pos].trim().clone()
-        let name = json_field_str(inner, "name", "")
-        let args = "{}"
-        let ap = inner.find("\"arguments\"") catch { _ => 999999u64 }
-        if ap < 999999u64 {
-            let tail = inner[ap..inner.len()]
-            let ob = tail.find("{") catch { _ => 999999u64 }
-            if ob < 999999u64 {
-                let start = ap + ob
-                if inner.len() > start + 1 { args = inner[start..(inner.len() - 1)].trim().clone() }
-            }
+        let raw_inner = seg[0..end_pos].trim()
+        let obj_start = raw_inner.find("{") catch { _ => 999999u64 }
+        if obj_start >= raw_inner.len() { continue }
+        let obj = match scan_json_balanced_end(raw_inner, obj_start, '{', '}') {
+            .Some(close_pos) => raw_inner[obj_start..(close_pos + 1)].clone()
+            .None => raw_inner[obj_start..raw_inner.len()].clone()
+        }
+        let name = json_field_str(obj, "name", "")
+        let args = match extract_top_level_json_object_field(obj, "arguments") {
+            .Some(a) => a
+            .None => "{}"
         }
         if name.len() > 0 {
-            calls.push(PendingToolCall { id: "local-tc-$i", name: name.clone(), args_json: move args, is_mutating: is_mutating_tool(name) })
+            calls.push(PendingToolCall {
+                id: "local-tc-$i",
+                name: name.clone(),
+                args_json: move args,
+                is_mutating: is_mutating_tool(name)
+            })
         }
     }
     if !calls.is_empty() { return .ToolCalls(move calls, parts[0].trim().clone()) }
@@ -588,9 +1164,11 @@ pub fn execute_agent_tool(mut l: FarmLedger, mode: FocusMode, call: PendingToolC
         match plan_structure_checked(l, pr, m, lat, lon, grade) {
             .Err(e) => return .Err(move e)
             .Ok(st) => {
-                let nm = st.name.clone()
-                let fp = st.footprint_m2
-                l.structures.push(move st)
+                let item = move st
+                item.id = next_uuid_v7(mut l, "st")
+                let nm = item.name.clone()
+                let fp = item.footprint_m2
+                l.structures.push(move item)
                 return .Ok("Committed $nm (${fp}m2) to relational SQLite & GIS")
             }
         }
@@ -606,7 +1184,8 @@ pub fn execute_agent_tool(mut l: FarmLedger, mode: FocusMode, call: PendingToolC
         let cat = json_field_str(a, "category", "farm_fact")
         let content = json_field_str(a, "content", "")
         if content.len() == 0 { return .Err("SCHEMA ERROR: memory_save requires 'content'") }
-        l.memories.push(MemoryNote { id: "mem-${l.memories.len() + 1}", category: cat.clone(), content: content.clone(), created_at: l.today.clone() })
+        let mem_id = next_uuid_v7(mut l, "mem")
+        l.memories.push(MemoryNote { id: move mem_id, category: cat.clone(), content: content.clone(), created_at: l.today.clone() })
         return .Ok("Saved farm memory [$cat]: $content")
     }
 

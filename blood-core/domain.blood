@@ -1,5 +1,65 @@
 namespace agri_core
 
+/// Strict ISO-8601 YYYY-MM-DD parser returning civil day index; fails closed on malformed dates.
+pub fn parse_iso_day(s: str) -> Result<i64, str> {
+    if s.len() != 10 || s.byte(4) != '-' || s.byte(7) != '-' {
+        return .Err("ERR: invalid ISO-8601 date '$s' (expected YYYY-MM-DD)")
+    }
+    let d = std.time.parse_date(s) catch {
+        _ => return .Err("ERR: invalid ISO-8601 date '$s' (expected YYYY-MM-DD)")
+    }
+    .Ok(std.time.days_from_civil(d))
+}
+
+priv fn to_hex_padded(v: u64, width: u64) -> str {
+    let hex = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < width {
+        let shift = (width - 1 - i) * 4
+        let nib = (v >> shift) & 15u64
+        out.push(hex[nib..(nib + 1)])
+        i += 1
+    }
+    out
+}
+
+priv fn device_hash_48(device_id: str) -> u64 {
+    let h: u64 = 0x517cc1b72722u64
+    for i in 0..device_id.len() {
+        let b = device_id.byte(i).to_u64()
+        h = ((h * 131u64) ^ b) & 0xFFFFFFFFFFFFu64
+    }
+    h
+}
+
+/// Formats a canonical RFC 9562 time-ordered UUIDv7 string (optionally prefixed).
+pub fn format_uuid_v7(epoch_min: u64, seq: u64, device_id: str, prefix: str) -> str {
+    let ts_ms: u64 = (epoch_min * 60000u64) & 0xFFFFFFFFFFFFu64
+    let p1 = to_hex_padded((ts_ms >> 16) & 0xFFFFFFFFu64, 8)
+    let p2 = to_hex_padded(ts_ms & 0xFFFFu64, 4)
+    let p3 = to_hex_padded(0x7000u64 | ((seq >> 14) & 0x0FFFu64), 4)
+    let p4 = to_hex_padded(0x8000u64 | (seq & 0x3FFFu64), 4)
+    let node = (device_hash_48(device_id) ^ (seq >> 26)) & 0xFFFFFFFFFFFFu64
+    let p5 = to_hex_padded(node, 12)
+    let uuid = "$p1-$p2-$p3-$p4-$p5"
+    if prefix.len() > 0 { "$prefix-$uuid" } else { uuid }
+}
+
+/// Monotonic offline-safe UUIDv7 generator advancing `l.id_counter` so delete+reinsert never collides.
+pub fn next_uuid_v7(mut l: FarmLedger, prefix: str) -> str {
+    l.id_counter += 1
+    format_uuid_v7(l.now_epoch_min, l.id_counter, l.device_id, prefix)
+}
+
+pub fn escape_html(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub fn escape_xml(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+}
+
 pub fn fiber_stage_name(idx: u64) -> str {
     if idx == 0 { "HARVESTED_STALK" }
     else if idx == 1 { "RETTING" }
@@ -23,7 +83,7 @@ pub fn compute_be_pct(fresh_kg: f64, dry_kg: f64) -> f64 {
 pub fn add_bed(mut l: FarmLedger, name: str, area_m2: f64, biosecurity: bool) -> Result<str, str> {
     if name.trim().len() == 0 { return .Err("ERR: bed name is required") }
     if area_m2 <= 0.0 { return .Err("ERR: bed area must be > 0 m2") }
-    let bid = "bed-${l.beds.len() + 1}"
+    let bid = next_uuid_v7(mut l, "bed")
     l.beds.push(Bed { id: bid.clone(), name: name.trim().clone(), area_m2, last_family: "", biosecurity_restricted: biosecurity })
     .Ok("Created bed '$name' ($bid, ${area_m2}m2)")
 }
@@ -45,11 +105,29 @@ pub fn delete_bed(mut l: FarmLedger, bed_id: str) -> Result<str, str> {
 }
 
 pub fn check_crop_overlap(crops: Vec<CropPlan>, bed_id: str, start_date: str, end_date: str, is_intercrop: bool) -> str {
-    if end_date < start_date { return "ERR: end_date must be >= start_date" }
+    let start_d = match parse_iso_day(start_date) {
+        .Ok(d) => d
+        .Err(e) => return e
+    }
+    let end_d = match parse_iso_day(end_date) {
+        .Ok(d) => d
+        .Err(e) => return e
+    }
+    if end_d < start_d { return "ERR: end_date must be >= start_date" }
     if is_intercrop { return "" }
     for c in crops {
-        if c.bed_id == bed_id && !c.is_intercrop && c.start_date <= end_date && c.end_date >= start_date {
-            return "BLOCKED: Bed $bed_id overlaps ${c.variety} (${c.start_date}..${c.end_date}). Enable intercrop or pick new dates."
+        if c.bed_id == bed_id && !c.is_intercrop {
+            let cs = match parse_iso_day(c.start_date) {
+                .Ok(d) => d
+                .Err(_) => return "BLOCKED: Bed $bed_id has malformed existing start_date '${c.start_date}' on ${c.variety}"
+            }
+            let ce = match parse_iso_day(c.end_date) {
+                .Ok(d) => d
+                .Err(_) => return "BLOCKED: Bed $bed_id has malformed existing end_date '${c.end_date}' on ${c.variety}"
+            }
+            if cs <= end_d && ce >= start_d {
+                return "BLOCKED: Bed $bed_id overlaps ${c.variety} (${c.start_date}..${c.end_date}). Enable intercrop or pick new dates."
+            }
         }
     }
     ""
@@ -72,14 +150,19 @@ pub fn check_rotation_warning(l: FarmLedger, bed_id: str, family: str) -> str {
 
 pub fn add_crop_plan_checked(mut l: FarmLedger, bed_id: str, family: str, variety: str, start_date: str, end_date: str, is_intercrop: bool, planned_yield_kg: f64) -> Result<str, str> {
     if variety.trim().len() == 0 { return .Err("ERR: crop variety is required") }
+    let bed_found = false
+    let bed_name = ""
+    for b in l.beds {
+        if b.id == bed_id {
+            bed_found = true
+            bed_name = b.name.clone()
+        }
+    }
+    if !bed_found { return .Err("ERR: unknown bed_id '$bed_id'") }
     let overlap_err = check_crop_overlap(l.crops, bed_id, start_date, end_date, is_intercrop)
     if overlap_err.len() > 0 { return .Err(move overlap_err) }
-    let bed_name = bed_id.clone()
-    for b in l.beds {
-        if b.id == bed_id { bed_name = b.name.clone() }
-    }
     let rot_warn = check_rotation_warning(l, bed_id, family)
-    let cid = "cp-${l.crops.len() + 1}"
+    let cid = next_uuid_v7(mut l, "cp")
     l.crops.push(CropPlan {
         id: move cid,
         bed_id: bed_id.clone(),
@@ -104,11 +187,19 @@ pub fn add_crop_plan_checked(mut l: FarmLedger, bed_id: str, family: str, variet
 
 pub fn log_spray_lockout(mut l: FarmLedger, asset_id: str, product: str, rei_until: str, phi_until: str, lat: f64, lon: f64, notes: str) -> Result<str, str> {
     if product.trim().len() == 0 { return .Err("ERR: spray product is required") }
-    let asset_name = asset_id.clone()
+    match parse_iso_day(rei_until) { .Ok(_) => (), .Err(e) => return .Err(move e) }
+    match parse_iso_day(phi_until) { .Ok(_) => (), .Err(e) => return .Err(move e) }
+    let asset_found = false
+    let asset_name = ""
     for b in l.beds {
-        if b.id == asset_id { asset_name = b.name.clone() }
+        if b.id == asset_id {
+            asset_found = true
+            asset_name = b.name.clone()
+        }
     }
-    let sid = "spray-${l.lockouts.len() + 1}"
+    if !asset_found { return .Err("ERR: unknown spray asset_id '$asset_id'") }
+    let sid = next_uuid_v7(mut l, "spray")
+    let flid = next_uuid_v7(mut l, "fl")
     l.lockouts.push(SprayLockout {
         id: move sid,
         asset_id: asset_id.clone(),
@@ -121,14 +212,24 @@ pub fn log_spray_lockout(mut l: FarmLedger, asset_id: str, product: str, rei_unt
         lon,
         notes: notes.clone()
     })
-    l.field_logs.push(FieldLog { id: "fl-${l.field_logs.len() + 1}", mode: .Production, created_at: l.today.clone(), note: "[SPRAY] $asset_name: $product (REI->$rei_until, PHI->$phi_until)" })
+    l.field_logs.push(FieldLog { id: move flid, mode: .Production, created_at: l.today.clone(), note: "[SPRAY] $asset_name: $product (REI->$rei_until, PHI->$phi_until)" })
     .Ok("Recorded spray lockout on $asset_name (REI->$rei_until, PHI->$phi_until)")
 }
 
 pub fn check_phi_harvest(lockouts: Vec<SprayLockout>, asset_id: str, harvest_date: str) -> str {
+    let harvest_d = match parse_iso_day(harvest_date) {
+        .Ok(d) => d
+        .Err(e) => return "PHI HARD BLOCK: invalid harvest_date '$harvest_date' ($e)"
+    }
     for l in lockouts {
-        if l.asset_id == asset_id && harvest_date < l.phi_until {
-            return "PHI HARD BLOCK: Cannot harvest ${l.asset_name} on $harvest_date (PHI active until ${l.phi_until})"
+        if l.asset_id == asset_id {
+            let phi_d = match parse_iso_day(l.phi_until) {
+                .Ok(d) => d
+                .Err(_) => return "PHI HARD BLOCK: malformed phi_until '${l.phi_until}' on ${l.asset_name}"
+            }
+            if harvest_d < phi_d {
+                return "PHI HARD BLOCK: Cannot harvest ${l.asset_name} on $harvest_date (PHI active until ${l.phi_until})"
+            }
         }
     }
     ""
@@ -137,7 +238,8 @@ pub fn check_phi_harvest(lockouts: Vec<SprayLockout>, asset_id: str, harvest_dat
 pub fn log_harvest_checked(mut l: FarmLedger, asset_id: str, harvest_date: str, crop_label: str, qty_kg: f64) -> Result<str, str> {
     let err = check_phi_harvest(l.lockouts, asset_id, harvest_date)
     if err.len() > 0 { return .Err(move err) }
-    l.field_logs.push(FieldLog { id: "fl-${l.field_logs.len() + 1}", mode: .Production, created_at: harvest_date.clone(), note: "[HARVEST] $asset_id: ${qty_kg}kg $crop_label" })
+    let flid = next_uuid_v7(mut l, "fl")
+    l.field_logs.push(FieldLog { id: move flid, mode: .Production, created_at: harvest_date.clone(), note: "[HARVEST] $asset_id: ${qty_kg}kg $crop_label" })
     .Ok("Harvest logged: ${qty_kg}kg $crop_label from $asset_id (PHI verified clean)")
 }
 
@@ -154,14 +256,14 @@ pub fn add_bench_alloc_checked(mut l: FarmLedger, bench_name: str, capacity_cm2:
     if existing_used + add_cm2 > capacity_cm2 {
         return .Err("BENCH OVERFLOW BLOCKED: $bench_name ($week) peak ${existing_used + add_cm2}cm2 > ${capacity_cm2}cm2")
     }
-    let bid = "b-${l.benches.len() + 1}"
+    let bid = next_uuid_v7(mut l, "b")
     l.benches.push(BenchAlloc { id: move bid, bench_name: bench_name.clone(), capacity_cm2, used_cm2: add_cm2, crop_label: crop_label.clone(), week: week.clone() })
     .Ok("Allocated ${add_cm2}cm2 on $bench_name ($week): ${existing_used + add_cm2}/${capacity_cm2}cm2")
 }
 
 pub fn reconcile_cut_flowers(mut l: FarmLedger, variety: str, planned_stems: u64, harvested_stems: u64) -> Result<str, str> {
     if planned_stems == 0 { return .Err("ERR: planned_stems must be > 0") }
-    let fid = "cf-${l.cut_flowers.len() + 1}"
+    let fid = next_uuid_v7(mut l, "cf")
     l.cut_flowers.push(CutFlowerLog { id: move fid, variety: variety.clone(), planned_stems, harvested_stems, date: l.today.clone() })
     let pct: f64 = (harvested_stems.to_f64() / planned_stems.to_f64()) * 100.0
     .Ok("Cut-flower reconciliation '$variety': $harvested_stems/$planned_stems stems (${pct}% fulfillment)")
@@ -224,9 +326,12 @@ pub fn advance_fiber_lot_checked(mut l: FarmLedger, fiber_id: str, moisture_pct:
                 l.lots.push(LotNode { id: bast_id.clone(), tlc: "${f.tlc}-BAST", domain: "fiber", taxon: "Bast Long Fiber", stage: "DECORTICATED", qty: f.bast_kg, unit: "kg", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 })
                 l.lots.push(LotNode { id: tow_id.clone(), tlc: "${f.tlc}-TOW", domain: "fiber", taxon: "Short Tow Fiber", stage: "DECORTICATED", qty: f.tow_kg, unit: "kg", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 })
                 l.lots.push(LotNode { id: hurd_id.clone(), tlc: "${f.tlc}-HURD", domain: "fiber", taxon: "Woody Hurd Core", stage: "DECORTICATED", qty: f.hurd_kg, unit: "kg", health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 0 })
-                let _ = add_edge_checked(mut l.edges, parent_lot.clone(), bast_id, f.bast_kg, "kg", "decorticate")
-                let _ = add_edge_checked(mut l.edges, parent_lot.clone(), tow_id, f.tow_kg, "kg", "decorticate")
-                let _ = add_edge_checked(mut l.edges, parent_lot, hurd_id, f.hurd_kg, "kg", "decorticate")
+                let e1 = next_uuid_v7(mut l, "e")
+                let e2 = next_uuid_v7(mut l, "e")
+                let e3 = next_uuid_v7(mut l, "e")
+                let _ = add_edge_with_id(mut l.edges, e1, parent_lot.clone(), bast_id, f.bast_kg, "kg", "decorticate")
+                let _ = add_edge_with_id(mut l.edges, e2, parent_lot.clone(), tow_id, f.tow_kg, "kg", "decorticate")
+                let _ = add_edge_with_id(mut l.edges, e3, parent_lot, hurd_id, f.hurd_kg, "kg", "decorticate")
             }
             l.fibers[i].stage_idx = next_stage
             l.fibers[i].moisture_pct = moisture_pct
@@ -245,7 +350,7 @@ pub fn advance_fiber_lot_checked(mut l: FarmLedger, fiber_id: str, moisture_pct:
 
 pub fn add_animal(mut l: FarmLedger, name: str, species: str, paddock: str, w1: f64, w2: f64, days: f64) -> Result<str, str> {
     if name.trim().len() == 0 { return .Err("ERR: animal/group name required") }
-    let aid = "an-${l.animals.len() + 1}"
+    let aid = next_uuid_v7(mut l, "an")
     l.animals.push(AnimalRecord { id: aid.clone(), name: name.trim().clone(), species: species.clone(), paddock: paddock.clone(), weight1_kg: w1, weight2_kg: w2, days_between: days, group_id: "" })
     let adg = compute_adg(w1, w2, days)
     .Ok("Added $name ($aid) in $paddock | ADG=${adg}kg/d")
@@ -255,9 +360,11 @@ pub fn log_paddock_move(mut l: FarmLedger, animal_id: str, to_paddock: str) -> R
     for i in 0..l.animals.len() {
         if l.animals[i].id == animal_id {
             let from_p = l.animals[i].paddock.clone()
+            let an_name = l.animals[i].name.clone()
             l.animals[i].paddock = to_paddock.clone()
-            l.paddock_moves.push(PaddockMove { id: "pm-${l.paddock_moves.len() + 1}", animal_id: animal_id.clone(), from_paddock: from_p.clone(), to_paddock: to_paddock.clone(), moved_at: l.today.clone() })
-            return .Ok("Moved ${l.animals[i].name}: $from_p -> $to_paddock")
+            let pmid = next_uuid_v7(mut l, "pm")
+            l.paddock_moves.push(PaddockMove { id: move pmid, animal_id: animal_id.clone(), from_paddock: from_p.clone(), to_paddock: to_paddock.clone(), moved_at: l.today.clone() })
+            return .Ok("Moved $an_name: $from_p -> $to_paddock")
         }
     }
     .Err("ERR: animal $animal_id not found")
@@ -280,47 +387,80 @@ pub fn log_animal_weight(mut l: FarmLedger, animal_id: str, new_weight_kg: f64, 
 
 pub fn record_vet_treatment(mut l: FarmLedger, asset_id: str, medicine: str, batch_id: str, withdrawal_days: u64, withdrawal_end_date: str) -> Result<str, str> {
     if medicine.trim().len() == 0 { return .Err("ERR: medicine required") }
+    match parse_iso_day(withdrawal_end_date) { .Ok(_) => (), .Err(e) => return .Err(move e) }
     let aname = asset_id.clone()
     for a in l.animals {
         if a.id == asset_id { aname = a.name.clone() }
     }
-    let vid = "vet-${l.vets.len() + 1}"
+    let vid = next_uuid_v7(mut l, "vet")
     l.vets.push(VetTreatment { id: move vid, asset_id: asset_id.clone(), asset_name: aname.clone(), medicine: medicine.trim().clone(), batch_id: batch_id.clone(), treated_at: l.today.clone(), withdrawal_days, withdrawal_end_date: withdrawal_end_date.clone() })
     .Ok("Vet withdrawal lock recorded for $aname ($medicine) until after $withdrawal_end_date")
 }
 
 pub fn check_vet_withdrawal(vets: Vec<VetTreatment>, asset_id: str, sale_date: str) -> str {
+    let sale_d = match parse_iso_day(sale_date) {
+        .Ok(d) => d
+        .Err(e) => return "VET WITHDRAWAL LOCK: invalid sale_date '$sale_date' ($e)"
+    }
     for v in vets {
-        if v.asset_id == asset_id && sale_date <= v.withdrawal_end_date {
-            return "VET WITHDRAWAL LOCK: ${v.asset_name} (${v.medicine}) blocked for sale/slaughter/merge until after ${v.withdrawal_end_date}"
+        if v.asset_id == asset_id {
+            let end_d = match parse_iso_day(v.withdrawal_end_date) {
+                .Ok(d) => d
+                .Err(_) => return "VET WITHDRAWAL LOCK: malformed withdrawal_end_date '${v.withdrawal_end_date}' for ${v.asset_name}"
+            }
+            if sale_d <= end_d {
+                return "VET WITHDRAWAL LOCK: ${v.asset_name} (${v.medicine}) blocked for sale/slaughter/merge until after ${v.withdrawal_end_date}"
+            }
         }
     }
     ""
 }
 
-/// Multi-coop FSMA 204 TLC lot merge (M:1 into lot_edges), enforcing vet withdrawal locks first.
+/// Multi-coop FSMA 204 TLC lot merge (M:1 into lot_edges), enforcing vet withdrawal locks
+/// on lot IDs, source assets (`source_asset_id`), and animal `group_id`s, and recording actual parent qty.
 pub fn merge_lots_checked(mut l: FarmLedger, parent_ids: Vec<str>, new_tlc: str, domain: str, taxon: str, stage: str, unit: str) -> Result<str, str> {
     if parent_ids.len() < 2 { return .Err("ERR: merge requires at least 2 parent lots") }
     let total_qty = 0.0
+    let parent_qtys: Vec<(str, f64)> = []
     for pid in parent_ids {
         let werr = check_vet_withdrawal(l.vets, pid, l.today)
         if werr.len() > 0 { return .Err(move werr) }
+        // Check group-level withdrawal if pid itself matches an animal record
+        for a in l.animals {
+            if a.id == pid && a.group_id.len() > 0 {
+                let gerr = check_vet_withdrawal(l.vets, a.group_id, l.today)
+                if gerr.len() > 0 { return .Err(move gerr) }
+            }
+        }
         let found = false
         for n in l.lots {
             if n.id == pid {
-                if n.health == "contaminated" {
-                    return .Err("CONTAMINATION BLOCK: cannot merge contaminated lot ${n.tlc}")
+                if n.source_asset_id.len() > 0 {
+                    let serr = check_vet_withdrawal(l.vets, n.source_asset_id, l.today)
+                    if serr.len() > 0 { return .Err(move serr) }
+                    for a in l.animals {
+                        if a.id == n.source_asset_id && a.group_id.len() > 0 {
+                            let gerr = check_vet_withdrawal(l.vets, a.group_id, l.today)
+                            if gerr.len() > 0 { return .Err(move gerr) }
+                        }
+                    }
+                }
+                if n.health == "contaminated" || n.health == "quarantined" {
+                    return .Err("CONTAMINATION BLOCK: cannot merge ${n.health} lot ${n.tlc}")
                 }
                 total_qty += n.qty
+                let edge_qty = if n.qty > 0.0 { n.qty } else { 1.0 }
+                parent_qtys.push((pid.clone(), edge_qty))
                 found = true
             }
         }
         if !found { return .Err("ERR: parent lot $pid not found") }
     }
-    let cid = "merge-${l.lots.len() + 1}"
+    let cid = next_uuid_v7(mut l, "merge")
     l.lots.push(LotNode { id: cid.clone(), tlc: new_tlc.clone(), domain: domain.clone(), taxon: taxon.clone(), stage: stage.clone(), qty: total_qty, unit: unit.clone(), health: "clean", dry_substrate_kg: 0.0, fresh_harvest_kg: 0.0, flushes: 0, clonal_gen: 1 })
-    for pid in parent_ids {
-        let eerr = add_edge_checked(mut l.edges, pid.clone(), cid.clone(), 1.0, unit.clone(), "merge")
+    for pq in parent_qtys {
+        let eid = next_uuid_v7(mut l, "e")
+        let eerr = add_edge_with_id(mut l.edges, eid, pq.0.clone(), cid.clone(), pq.1, unit.clone(), "merge")
         if eerr.len() > 0 { return .Err(move eerr) }
     }
     .Ok("Merged ${parent_ids.len()} lots into $new_tlc ($cid, ${total_qty} $unit) via M:1 lot_edges")
@@ -345,15 +485,32 @@ pub fn has_path_downstream(edges: Vec<LotEdge>, start_id: str, target_id: str) -
     false
 }
 
-pub fn add_edge_checked(mut edges: Vec<LotEdge>, parent_id: str, child_id: str, qty: f64, unit: str, edge_type: str) -> str {
+pub fn add_edge_with_id(mut edges: Vec<LotEdge>, id: str, parent_id: str, child_id: str, qty: f64, unit: str, edge_type: str) -> str {
     if parent_id == child_id { return "CYCLE BLOCKED: self-loop on $parent_id" }
     if qty <= 0.0 { return "ERR: qty_used must be positive" }
     if has_path_downstream(edges, child_id, parent_id) {
         return "CYCLE BLOCKED: edge $parent_id -> $child_id creates cycle in lot_edges"
     }
-    let eid = "e-${edges.len() + 1}"
-    edges.push(LotEdge { id: move eid, parent_id: parent_id.clone(), child_id: child_id.clone(), qty_used: qty, unit: unit.clone(), edge_type: edge_type.clone() })
+    edges.push(LotEdge { id: id.clone(), parent_id: parent_id.clone(), child_id: child_id.clone(), qty_used: qty, unit: unit.clone(), edge_type: edge_type.clone() })
     ""
+}
+
+pub fn add_edge_checked(mut edges: Vec<LotEdge>, parent_id: str, child_id: str, qty: f64, unit: str, edge_type: str) -> str {
+    let seq: u64 = edges.len() + 101
+    let eid = format_uuid_v7(29671200u64, seq, "$parent_id->$child_id", "e")
+    let collides = true
+    while collides {
+        collides = false
+        for e in edges {
+            if e.id == eid {
+                collides = true
+                seq += 1
+                eid = format_uuid_v7(29671200u64, seq, "$parent_id->$child_id", "e")
+                break
+            }
+        }
+    }
+    add_edge_with_id(mut edges, eid, parent_id, child_id, qty, unit, edge_type)
 }
 
 pub fn trace_upstream_ids(edges: Vec<LotEdge>, lot_id: str) -> Vec<str> {
@@ -395,29 +552,61 @@ pub fn flag_contamination(mut ledger: FarmLedger, lot_id: str) -> str {
             siblings.push(e.child_id.clone())
         }
     }
+    let downstream = trace_downstream_ids(ledger.edges, lot_id)
     for i in 0..ledger.lots.len() {
-        if siblings.contains(ledger.lots[i].id) && ledger.lots[i].health == "clean" {
+        if downstream.contains(ledger.lots[i].id) && (ledger.lots[i].health == "clean" || ledger.lots[i].health == "suspect") {
+            ledger.lots[i].health = "quarantined"
+        } else if siblings.contains(ledger.lots[i].id) && ledger.lots[i].health == "clean" {
             ledger.lots[i].health = "suspect"
         }
     }
     let roots = trace_upstream_ids(ledger.edges, lot_id)
     let r_str = std.text.join(roots, ", ")
     let s_str = std.text.join(siblings, ", ")
-    "CONTAMINATION TRACED: $lot_id -> upstream [$r_str]; flagged ${siblings.len()} sibling(s) suspect [$s_str]"
+    let d_str = std.text.join(downstream, ", ")
+    "CONTAMINATION TRACED: $lot_id -> upstream [$r_str]; flagged ${siblings.len()} sibling(s) suspect [$s_str]; quarantined ${downstream.len()} downstream lot(s) [$d_str]"
+}
+
+/// Resolves direct parent TLCs (1-hop upstream only) for WOLS 1.5 specimen payloads.
+pub fn direct_parent_tlcs(l: FarmLedger, lot_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in l.edges {
+        if e.child_id == lot_id {
+            let tlc = e.parent_id.clone()
+            for n in l.lots {
+                if n.id == e.parent_id { tlc = n.tlc.clone() }
+            }
+            if !out.contains(tlc) { out.push(move tlc) }
+        }
+    }
+    out
 }
 
 pub fn generate_wols_zpl(lot: LotNode, parents: Vec<str>) -> str {
-    let p_list = std.text.join(parents, "\",\"")
-    let p_json = if parents.is_empty() { "[]" } else { "[\"$p_list\"]" }
-    let wols = "{\"schema\":\"wols-1.5\",\"specimen_id\":\"${lot.tlc}\",\"stage\":\"${lot.stage}\",\"parents\":$p_json,\"substrate_recipe\":\"Oak+Soy 50/50\",\"clonalGeneration\":${lot.clonal_gen}}"
+    let quoted_parents: Vec<str> = []
+    for p in parents {
+        quoted_parents.push(sql_quote(p))
+    }
+    let p_json = "[${std.text.join(quoted_parents, ",")}]"
+    let wols = "{\"schema\":\"wols-1.5\",\"specimen_id\":${sql_quote(lot.tlc)},\"stage\":${sql_quote(lot.stage)},\"parents\":$p_json,\"substrate_recipe\":${sql_quote(lot.substrate_recipe)},\"clonalGeneration\":${lot.clonal_gen}}"
     "^XA\n^MTT\n^PW406\n^LL203\n^PR3\n~SD24\n^FO16,16^BQN,2,4\n^FDQA,$wols^FS\n^FO170,22^A0N,26,26^FD${lot.tlc}^FS\n^FO170,56^A0N,20,20^FD${lot.stage} G${lot.clonal_gen}^FS\n^FO170,92^A0N,16,16^FDWOLS 1.5 PP/PET RESIN^FS\n^XZ"
+}
+
+pub fn generate_wols_zpl_for_ledger(l: FarmLedger, lot_id: str) -> Result<str, str> {
+    for n in l.lots {
+        if n.id == lot_id {
+            return .Ok(generate_wols_zpl(n, direct_parent_tlcs(l, lot_id)))
+        }
+    }
+    .Err("ERR: lot $lot_id not found")
 }
 
 // ---------- CSA, HOLDS, SWAPS & TRAILS ----------
 
 pub fn add_csa_item(mut l: FarmLedger, title: str, item_type: str, mode: FocusMode, qty_total: u64, price_cents: u64, cutoff_date: str) -> Result<str, str> {
     if title.trim().len() == 0 || qty_total == 0 { return .Err("ERR: title and qty_total >= 1 required") }
-    let cid = "csa-${l.csa.len() + 1}"
+    match parse_iso_day(cutoff_date) { .Ok(_) => (), .Err(e) => return .Err(move e) }
+    let cid = next_uuid_v7(mut l, "csa")
     l.csa.push(CsaItem { id: cid.clone(), title: title.trim().clone(), item_type: item_type.clone(), mode, qty_total, qty_available: qty_total, price_cents, cutoff_date: cutoff_date.clone() })
     .Ok("Added SKU '$title' ($cid, qty=$qty_total, cutoff=$cutoff_date)")
 }
@@ -429,10 +618,11 @@ pub fn reserve_csa_with_hold(mut l: FarmLedger, item_id: str, member: str, qty: 
             if l.csa[i].qty_available < qty {
                 return .Err("HTTP 409 INSUFFICIENT_STOCK: ${l.csa[i].title} only has ${l.csa[i].qty_available} left")
             }
+            let title = l.csa[i].title.clone()
             l.csa[i].qty_available -= qty
-            let hid = "hold-${l.holds.len() + 1}"
+            let hid = next_uuid_v7(mut l, "hold")
             l.holds.push(CsaHold { id: hid.clone(), item_id: item_id.clone(), member: member.clone(), qty, created_epoch_min: l.now_epoch_min, expires_epoch_min: l.now_epoch_min + 15, confirmed: false })
-            return .Ok("Reserved $qty of ${l.csa[i].title} (15-min hold $hid created)")
+            return .Ok("Reserved $qty of $title (15-min hold $hid created)")
         }
     }
     .Err("ERR: inventory item $item_id not found")
@@ -460,10 +650,19 @@ pub fn sweep_expired_holds(mut l: FarmLedger, current_epoch_min: u64) -> u64 {
 }
 
 pub fn apply_member_swap_checked(mut l: FarmLedger, member: str, from_item: str, to_item: str, cutoff_date: str) -> Result<str, str> {
-    if l.today > cutoff_date {
+    let today_d = match parse_iso_day(l.today) {
+        .Ok(d) => d
+        .Err(e) => return .Err("SWAP CUTOFF BLOCKED: invalid ledger today '${l.today}' ($e)")
+    }
+    let cutoff_d = match parse_iso_day(cutoff_date) {
+        .Ok(d) => d
+        .Err(e) => return .Err("SWAP CUTOFF BLOCKED: invalid cutoff_date '$cutoff_date' ($e)")
+    }
+    if today_d > cutoff_d {
         return .Err("SWAP CUTOFF PASSED: today (${l.today}) is after cutoff ($cutoff_date)")
     }
-    l.swaps.push(CsaSwap { id: "sw-${l.swaps.len() + 1}", member: member.clone(), from_item: from_item.clone(), to_item: to_item.clone(), requested_date: l.today.clone() })
+    let swid = next_uuid_v7(mut l, "sw")
+    l.swaps.push(CsaSwap { id: move swid, member: member.clone(), from_item: from_item.clone(), to_item: to_item.clone(), requested_date: l.today.clone() })
     let updated = false
     for i in 0..l.pack_rows.len() {
         if l.pack_rows[i].member == member {
@@ -486,9 +685,15 @@ pub fn export_pack_list_csv(rows: Vec<PackRow>) -> str {
 }
 
 pub fn export_pack_list_html(rows: Vec<PackRow>, today: str) -> str {
-    let out = "<!doctype html><html><head><meta charset='utf-8'><title>AgriOS Pack List $today</title><style>body{font-family:system-ui;padding:16px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #444;padding:6px 8px;text-align:left}</style></head><body><h1>Unified Single-Sheet Pack List ($today)</h1><table><thead><tr><th>Depot</th><th>Member</th><th>Base Share</th><th>Add-ons / Tours</th><th>Swaps</th></tr></thead><tbody>"
+    let safe_today = escape_html(today)
+    let out = "<!doctype html><html><head><meta charset='utf-8'><title>AgriOS Pack List $safe_today</title><style>body{font-family:system-ui;padding:16px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #444;padding:6px 8px;text-align:left}</style></head><body><h1>Unified Single-Sheet Pack List ($safe_today)</h1><table><thead><tr><th>Depot</th><th>Member</th><th>Base Share</th><th>Add-ons / Tours</th><th>Swaps</th></tr></thead><tbody>"
     for r in rows {
-        out.push("<tr><td>${r.depot}</td><td>${r.member}</td><td>${r.base_share}</td><td>${r.addons}</td><td>${r.swaps}</td></tr>")
+        let depot = escape_html(r.depot)
+        let member = escape_html(r.member)
+        let base_share = escape_html(r.base_share)
+        let addons = escape_html(r.addons)
+        let swaps = escape_html(r.swaps)
+        out.push("<tr><td>$depot</td><td>$member</td><td>$base_share</td><td>$addons</td><td>$swaps</td></tr>")
     }
     out.push("</tbody></table></body></html>")
     out
@@ -499,7 +704,7 @@ pub fn add_trail_segment_checked(mut l: FarmLedger, name: str, length_m: f64, gr
     if grade_pct > 8.0 {
         return .Err("ADA TRAIL BLOCKED: '$name' grade ${grade_pct}% exceeds 8.0% ADA visitor maximum")
     }
-    let tid = "tr-${l.trails.len() + 1}"
+    let tid = next_uuid_v7(mut l, "tr")
     l.trails.push(TrailSegment { id: move tid, name: name.trim().clone(), length_m, grade_pct, ada_compliant: true, lat, lon })
     .Ok("Logged ADA-compliant trail '$name' (${length_m}m @ ${grade_pct}% grade)")
 }
