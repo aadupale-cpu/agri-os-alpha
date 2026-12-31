@@ -22,6 +22,10 @@ let assetSortBy = 'alerts';
 let assetSortDir = 'asc';
 let sessionOtRollups = [];
 let logFilter = 'all';
+let logLockoutsOnly = false;
+let logModeFilter = 'all';
+let logDateFilter = 'all';
+let logCache = [];
 let mapMode = '2d';
 let mapLayers = { beds: true, structures: true, trails: true, rei: true, bio: true };
 let selectedInspect = null;
@@ -579,9 +583,14 @@ const QUICK_FORMS = [
   { key: 'structure', cat: 'commerce', title: 'Structure Plan', hint: '30m REI + ADA preview', badge: '3D/GIS', danger: false, kw: 'structure plan greenhouse barn pavilion ada rei 3d cad', fn: 'openStructurePlanModal' }
 ];
 
-function openQuickFormByKey(key) {
+function openQuickFormByKey(key, targetId) {
+  if (key === 'trail') { openTrailModal(); return; }
+  if (key === 'fiber') { openFiberModal(targetId); return; }
+  if (key === 'ot') { openOtRollupModal(targetId); return; }
+  if (key === 'dairy') { openDairyModal(); return; }
+  if (key === 'cte') { openCteModal(); return; }
   const qf = QUICK_FORMS.find(x => x.key === key);
-  if (qf && typeof window[qf.fn] === 'function') window[qf.fn]();
+  if (qf && typeof window[qf.fn] === 'function') window[qf.fn](targetId);
 }
 
 function setQfCategory(cat) {
@@ -3283,6 +3292,7 @@ async function submitOtRollup() {
     sessionOtRollups = (sessionOtRollups || []).filter(x => x.room_id !== rollup.room_id);
     sessionOtRollups.push(rollup);
     if (activeView === 'assets') renderAssetsView();
+    if (activeView === 'logs') renderLogsView();
   }
 }
 
@@ -3333,39 +3343,898 @@ function exportAssetsCsv() {
   return csv;
 }
 
+const LOG_CATS = [
+  ['all', 'All'],
+  ['spray', 'Spray / PHI'],
+  ['harvest', 'Harvest / Field'],
+  ['livestock', 'Livestock / Vet'],
+  ['trail', 'Trail / ADA'],
+  ['fiber', 'Fiber / Moisture'],
+  ['myco', 'Mycology'],
+  ['notes', 'Notes'],
+  ['audit', 'Audit']
+];
+
+function normalizeLogDate(raw) {
+  const s = String(raw || '').trim();
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(s)) return s.slice(0, 10);
+  return todayIso();
+}
+
+function formatLogDateGroup(isoDate) {
+  const t = todayIso();
+  const y = addDaysIso(t, -1);
+  if (isoDate === t) return 'Today · ' + isoDate;
+  if (isoDate === y) return 'Yesterday · ' + isoDate;
+  return isoDate || t;
+}
+
 function setLogFilter(f) {
-  logFilter = f;
+  let mapped = f || 'all';
+  if (mapped === 'vet' || mapped === 'move') mapped = 'livestock';
+  else if (mapped === 'note') mapped = 'notes';
+  else if (mapped === 'dairy' || mapped === 'cte') mapped = 'harvest';
+  const valid = LOG_CATS.some(c => c[0] === mapped);
+  logFilter = valid ? mapped : 'all';
   renderLogsView();
+}
+
+function toggleLogLockoutsOnly() {
+  logLockoutsOnly = !logLockoutsOnly;
+  renderLogsView();
+}
+
+function onLogModeFilterChange(val) {
+  logModeFilter = (val === 'production' || val === 'agritourism') ? val : 'all';
+  renderLogsView();
+}
+
+function onLogDateFilterChange(val) {
+  logDateFilter = (val === 'today' || val === '7d' || val === '30d') ? val : 'all';
+  renderLogsView();
+}
+
+function clearLogFilters() {
+  const sEl = document.getElementById('logSearch');
+  if (sEl) sEl.value = '';
+  logFilter = 'all';
+  logLockoutsOnly = false;
+  logModeFilter = 'all';
+  logDateFilter = 'all';
+  const mEl = document.getElementById('logModeFilter');
+  if (mEl) mEl.value = 'all';
+  const dEl = document.getElementById('logDateFilter') || document.getElementById('logDateRange');
+  if (dEl) dEl.value = 'all';
+  renderLogsView();
+}
+
+function findAuditMatchForLog(entry) {
+  if (!entry) return null;
+  if (entry.hashInfo && entry.hashInfo.entry) return entry.hashInfo;
+  const evs = (auditData && auditData.events && auditData.events.length)
+    ? auditData.events
+    : ((state && state.audit_events) || []);
+  const targets = [entry.id, entry.assetId].filter(Boolean);
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const ev = evs[i];
+    if (!ev) continue;
+    if (targets.indexOf(ev.target_id) >= 0 || targets.indexOf(ev.id) >= 0) {
+      return {
+        id: ev.id || '',
+        ts: ev.ts || '',
+        actor: ev.actor || 'system',
+        action: ev.action || '',
+        target_id: ev.target_id || '',
+        prev: ev.prev_hash || '',
+        entry: ev.entry_hash || '',
+        detail: ev.detail || ''
+      };
+    }
+  }
+  return null;
+}
+
+function buildUnifiedLogs() {
+  if (!state) return [];
+  const today = todayIso();
+  const entries = [];
+  const animalsById = {};
+  (state.animals || []).forEach(a => { if (a && a.id) animalsById[a.id] = a; });
+  const bedsById = {};
+  (state.beds || []).forEach(b => { if (b && b.id) bedsById[b.id] = b; });
+
+  // 1. Spray / REI / PHI Lockouts
+  (state.lockouts || []).forEach((s, idx) => {
+    const id = s.id || ('lk-' + idx);
+    const phiLeft = daysUntilIso(s.phi_until);
+    const reiLeft = daysUntilIso(s.rei_until);
+    const active = Boolean((s.phi_until && s.phi_until > today) || (s.rei_until && s.rei_until > today));
+    const date = normalizeLogDate(s.occurred_at);
+    const title = 'Spray: ' + (s.product || 'Treatment') + ' on ' + (s.asset_name || s.asset_id || 'Bed');
+    const detail = 'REI until ' + (s.rei_until || '-') + ' · PHI until ' + (s.phi_until || '-') + (s.notes ? ' · ' + s.notes : '');
+    const constraintText = active
+      ? ('Active PHI/REI lockout — REI ' + (s.rei_until || '-') + ' (' + formatCountdown(reiLeft) + '), PHI ' + (s.phi_until || '-') + ' (' + formatCountdown(phiLeft) + '). 30m agritourism exclusion enforced.')
+      : ('Expired spray lockout — PHI ended ' + (s.phi_until || '-') + ' (' + formatCountdown(phiLeft) + ').');
+    entries.push({
+      uid: 'spray:' + id,
+      kind: 'spray',
+      id,
+      cat: 'spray',
+      assetId: s.asset_id || '',
+      assetKind: s.asset_id && bedsById[s.asset_id] ? 'bed' : '',
+      date,
+      rawTs: String(s.occurred_at || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: active ? ('PHI ' + formatCountdown(phiLeft)) : 'PHI CLEARED',
+      sev: active ? 'danger' : 'ok',
+      isConstraint: true,
+      constraintActive: active,
+      constraintText,
+      actor: 'operator',
+      repeatKey: 'spray',
+      lat: s.lat,
+      lon: s.lon,
+      mapKind: 'lockout',
+      mapId: id,
+      hashInfo: null,
+      searchText: [id, s.asset_id, s.asset_name, s.product, s.notes, s.rei_until, s.phi_until, 'spray rei phi lockout'].join(' ').toLowerCase(),
+      raw: s
+    });
+  });
+
+  // 2. Veterinary Withdrawal Locks
+  (state.vets || []).forEach((v, idx) => {
+    const id = v.id || ('vet-' + idx);
+    const dLeft = daysUntilIso(v.withdrawal_end_date);
+    const active = !v.withdrawal_end_date || v.withdrawal_end_date >= today;
+    const date = normalizeLogDate(v.treated_at);
+    const anim = animalsById[v.asset_id];
+    const title = 'Vet Lock: ' + (v.asset_name || (anim ? anim.name : v.asset_id)) + ' (' + (v.medicine || 'Treatment') + ')';
+    const detail = 'Batch ' + (v.batch_id || '-') + ' · Withdrawal ' + (v.withdrawal_days || 0) + 'd until ' + (v.withdrawal_end_date || '-');
+    const constraintText = active
+      ? ('Active veterinary withdrawal lock through ' + (v.withdrawal_end_date || '-') + ' (' + formatCountdown(dLeft) + '). Sale, slaughter, and egg merges hard-blocked.')
+      : ('Withdrawal lock expired ' + (v.withdrawal_end_date || '-') + ' (' + formatCountdown(dLeft) + ').');
+    entries.push({
+      uid: 'vet:' + id,
+      kind: 'vet',
+      id,
+      cat: 'livestock',
+      assetId: v.asset_id || '',
+      assetKind: anim ? 'animal' : '',
+      date,
+      rawTs: String(v.treated_at || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: active ? ('VET ' + formatCountdown(dLeft)) : 'VET CLEARED',
+      sev: active ? 'danger' : 'ok',
+      isConstraint: true,
+      constraintActive: active,
+      constraintText,
+      actor: 'operator',
+      repeatKey: 'vet',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, v.asset_id, v.asset_name, anim ? anim.paddock : '', v.medicine, v.batch_id, v.withdrawal_end_date, 'vet livestock withdrawal lock'].join(' ').toLowerCase(),
+      raw: v
+    });
+  });
+
+  // 3. Paddock Rotation Moves
+  (state.paddock_moves || []).forEach((p, idx) => {
+    const id = p.id || ('pm-' + idx);
+    const anim = animalsById[p.animal_id];
+    const vLock = findActiveVetLock(anim || p.animal_id);
+    const date = normalizeLogDate(p.moved_at);
+    const title = 'Paddock Move: ' + (anim ? anim.name : p.animal_id);
+    const detail = (p.from_paddock || '?') + ' -> ' + (p.to_paddock || '?') + (vLock ? (' · Active Vet Lock: ' + vLock.medicine + ' until ' + vLock.withdrawal_end_date) : '');
+    entries.push({
+      uid: 'paddock_move:' + id,
+      kind: 'paddock_move',
+      id,
+      cat: 'livestock',
+      assetId: p.animal_id || '',
+      assetKind: anim ? 'animal' : '',
+      date,
+      rawTs: String(p.moved_at || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: vLock ? 'VET SEGREGATED' : 'PADDOCK MOVE',
+      sev: vLock ? 'warn' : 'info',
+      isConstraint: Boolean(vLock),
+      constraintActive: Boolean(vLock),
+      constraintText: vLock
+        ? ('Animal carries active vet lock (' + vLock.medicine + ' until ' + vLock.withdrawal_end_date + '). Keep segregated from sale group.')
+        : 'Cleared pasture rotation movement.',
+      actor: 'operator',
+      repeatKey: 'move',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, p.animal_id, anim ? anim.name : '', p.from_paddock, p.to_paddock, 'paddock move pasture rotation livestock'].join(' ').toLowerCase(),
+      raw: p
+    });
+  });
+
+  // 4. ADA Visitor Trails
+  (state.trails || []).forEach((t, idx) => {
+    const id = t.id || ('tr-' + idx);
+    const grade = Number(t.grade_pct || 0);
+    const blocked = !t.ada_compliant || grade > 8.0;
+    const nearLimit = !blocked && grade > 7.0;
+    const date = normalizeLogDate(t.created_at || today);
+    const title = 'ADA Trail: ' + (t.name || id);
+    const detail = (t.length_m || 0) + 'm · Grade ' + grade.toFixed(1) + '% (' + (blocked ? 'ADA BLOCKED >8.0%' : 'ADA Compliant <=8.0%') + ')';
+    entries.push({
+      uid: 'trail:' + id,
+      kind: 'trail',
+      id,
+      cat: 'trail',
+      assetId: id,
+      assetKind: '',
+      date,
+      rawTs: String(t.created_at || date),
+      mode: 'agritourism',
+      title,
+      detail,
+      badge: blocked ? ('ADA >8% (' + grade.toFixed(1) + '%)') : ('ADA OK ' + grade.toFixed(1) + '%'),
+      sev: blocked ? 'danger' : (nearLimit ? 'warn' : 'ok'),
+      isConstraint: blocked || nearLimit,
+      constraintActive: blocked,
+      constraintText: blocked
+        ? ('ADA grade violation: ' + grade.toFixed(1) + '% exceeds 8.0% federal slope ceiling.')
+        : (nearLimit ? ('Near 8.0% ADA slope ceiling (' + grade.toFixed(1) + '%).') : ('ADA compliant grade (' + grade.toFixed(1) + '% <= 8.0%).')),
+      actor: 'operator',
+      repeatKey: 'trail',
+      lat: t.lat,
+      lon: t.lon,
+      mapKind: 'trail',
+      mapId: id,
+      hashInfo: null,
+      searchText: [id, t.name, String(grade), 'ada trail agritourism slope grade'].join(' ').toLowerCase(),
+      raw: t
+    });
+  });
+
+  // 5. Bast Fiber Moisture & Pipeline Lots
+  (state.fibers || []).forEach((f, idx) => {
+    const id = f.id || ('fib-' + idx);
+    const stName = FIBER_STAGES[f.stage_idx] || 'GRADED_SALEABLE';
+    const moist = Number(f.moisture_pct || 0);
+    const baleBlock = f.stage_idx === 1 && moist > 14.0;
+    const decortWarn = (f.stage_idx === 2 || f.stage_idx === 3) && (moist < 14.0 || moist > 16.0);
+    const hasWarn = Boolean(f.warning) || baleBlock || decortWarn;
+    const date = normalizeLogDate(f.updated_at || today);
+    const title = 'Bast Fiber: ' + (f.tlc || id) + ' (' + stName + ')';
+    const detail = 'Moisture ' + moist.toFixed(1) + '% · Input ' + (f.input_kg || 0) + 'kg (Bast ' + (f.bast_kg || 0) + ' / Tow ' + (f.tow_kg || 0) + ' / Hurd ' + (f.hurd_kg || 0) + 'kg)' + (f.warning ? ' · ' + f.warning : '');
+    entries.push({
+      uid: 'fiber:' + id,
+      kind: 'fiber',
+      id,
+      cat: 'fiber',
+      assetId: id,
+      assetKind: 'fiber',
+      date,
+      rawTs: String(f.updated_at || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: baleBlock ? ('BALE >14% (' + moist.toFixed(1) + '%)') : (hasWarn ? ('MOIST ' + moist.toFixed(1) + '%') : (stName + ' ' + moist.toFixed(1) + '%')),
+      sev: baleBlock ? 'danger' : (hasWarn ? 'warn' : 'ok'),
+      isConstraint: hasWarn,
+      constraintActive: baleBlock || Boolean(f.warning),
+      constraintText: baleBlock
+        ? ('Baling moisture hard-block: ' + moist.toFixed(1) + '% exceeds 14.0% safe ceiling (target 12-14%).')
+        : (f.warning || (decortWarn ? ('Decortication window warning: ' + moist.toFixed(1) + '% outside optimal 14.0-16.0% range.') : ('Fiber moisture nominal (' + moist.toFixed(1) + '%).'))),
+      actor: 'operator',
+      repeatKey: 'fiber',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, f.tlc, stName, String(moist), f.warning, 'bast fiber moisture baling decortication hemp flax'].join(' ').toLowerCase(),
+      raw: f
+    });
+  });
+
+  // 6. Mushroom Flushes & Lot Contamination / Quarantine
+  (state.lots || []).forEach((l, idx) => {
+    const badHealth = Boolean(l.health && l.health !== 'clean');
+    if (l.domain !== 'mushroom' && !badHealth) return;
+    const id = l.id || ('lot-' + idx);
+    const be = Number(l.dry_substrate_kg || 0) > 0
+      ? ((Number(l.fresh_harvest_kg || 0) / Number(l.dry_substrate_kg)) * 100)
+      : 0;
+    const date = normalizeLogDate(l.updated_at || today);
+    const title = (badHealth ? 'Contamination / Quarantine: ' : (Number(l.flushes || 0) > 0 ? 'Mushroom Flush: ' : 'Mycology Lot: ')) + (l.tlc || id);
+    const detail = (l.taxon || l.domain || '-') + ' · ' + (l.stage || '-') + ' · Flushes ' + (l.flushes || 0) + ' (' + Number(l.fresh_harvest_kg || 0).toFixed(2) + 'kg)' + (be > 0 ? (' · BE ' + be.toFixed(1) + '%') : '') + ' · Health: ' + (l.health || 'clean');
+    entries.push({
+      uid: 'lot:' + id,
+      kind: 'lot',
+      id,
+      cat: 'myco',
+      assetId: id,
+      assetKind: 'lot',
+      date,
+      rawTs: String(l.updated_at || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: badHealth ? String(l.health).toUpperCase() : (be > 0 ? ('BE ' + be.toFixed(1) + '%') : String(l.stage || 'MYCO')),
+      sev: badHealth ? 'danger' : (Number(l.flushes || 0) > 0 ? 'ok' : 'info'),
+      isConstraint: badHealth,
+      constraintActive: badHealth,
+      constraintText: badHealth
+        ? ('Lot flagged ' + String(l.health).toUpperCase() + ' — downstream DAG lineage quarantined for FSMA recall inspection.')
+        : ('Clean mycology lot · Biological efficiency ' + be.toFixed(1) + '%.'),
+      actor: 'lab',
+      repeatKey: badHealth ? 'contam' : 'flush',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, l.tlc, l.domain, l.taxon, l.stage, l.health, l.substrate_recipe, 'mushroom myco flush contamination quarantine'].join(' ').toLowerCase(),
+      raw: l
+    });
+  });
+
+  // 7. Dairy Vats
+  (state.dairy_batches || []).forEach((d, idx) => {
+    const id = d.id || ('dairy-' + idx);
+    const date = normalizeLogDate(d.date);
+    const title = 'Dairy Vat ' + (d.vat_code || id);
+    const detail = (d.milk_kg || 0) + 'kg milk · Fat ' + (d.milk_fat_pct || 0) + '% · SNF ' + (d.snf_pct || 0) + '% · Protein ' + (d.protein_pct || 0) + '% -> Yield ' + Number(d.yield_kg || 0).toFixed(1) + 'kg';
+    entries.push({
+      uid: 'dairy:' + id,
+      kind: 'dairy',
+      id,
+      cat: 'harvest',
+      assetId: id,
+      assetKind: '',
+      date,
+      rawTs: String(d.date || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: 'DAIRY VAT',
+      sev: 'ok',
+      isConstraint: false,
+      constraintActive: false,
+      constraintText: 'Dairy yield logged (milk solids & mass yield verified).',
+      actor: 'operator',
+      repeatKey: 'dairy',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, d.vat_code, 'dairy vat milk cheese yield'].join(' ').toLowerCase(),
+      raw: d
+    });
+  });
+
+  // 8. Cut Flowers Reconciliation
+  (state.cut_flowers || []).forEach((cf, idx) => {
+    const id = cf.id || ('flw-' + idx);
+    const planned = Number(cf.planned_stems || 0);
+    const harv = Number(cf.harvested_stems || 0);
+    const pct = planned > 0 ? Math.round((harv / planned) * 100) : 100;
+    const date = normalizeLogDate(cf.date);
+    const title = 'Cut Flowers: ' + (cf.variety || 'Stems');
+    const detail = harv + ' / ' + planned + ' stems reconciled (' + pct + '%)';
+    entries.push({
+      uid: 'flower:' + id,
+      kind: 'flower',
+      id,
+      cat: 'harvest',
+      assetId: id,
+      assetKind: '',
+      date,
+      rawTs: String(cf.date || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: pct + '% STEMS',
+      sev: pct >= 85 ? 'ok' : 'warn',
+      isConstraint: pct < 80,
+      constraintActive: false,
+      constraintText: pct >= 85 ? 'Stem harvest reconciliation on target.' : ('Stem yield variance (' + pct + '% of planned stems).'),
+      actor: 'operator',
+      repeatKey: 'harvest',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, cf.variety, 'cut flower stems harvest reconciliation'].join(' ').toLowerCase(),
+      raw: cf
+    });
+  });
+
+  // 9. FSMA 204 CTEs
+  (state.ctes || []).forEach((c, idx) => {
+    const id = c.id || ('cte-' + idx);
+    const date = normalizeLogDate(c.event_date);
+    const title = 'FSMA CTE ' + (c.cte_type || '') + ' · ' + (c.tlc || '');
+    const detail = (c.qty || 0) + ' ' + (c.unit || '') + ' @ ' + (c.location_id || '-') + (c.ref_doc_num ? ' · Ref ' + c.ref_doc_type + ' #' + c.ref_doc_num : '') + (c.notes ? ' · ' + c.notes : '');
+    entries.push({
+      uid: 'cte:' + id,
+      kind: 'cte',
+      id,
+      cat: 'harvest',
+      assetId: c.location_id || '',
+      assetKind: c.location_id ? 'location' : '',
+      date,
+      rawTs: String(c.event_date || date),
+      mode: 'production',
+      title,
+      detail,
+      badge: 'FSMA ' + String(c.cte_type || 'CTE').toUpperCase(),
+      sev: 'info',
+      isConstraint: false,
+      constraintActive: false,
+      constraintText: 'FSMA 204 Critical Tracking Event recorded for <24h recall readiness.',
+      actor: 'operator',
+      repeatKey: 'cte',
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, c.cte_type, c.tlc, c.location_id, c.ref_doc_type, c.ref_doc_num, c.notes, 'fsma 204 cte traceability'].join(' ').toLowerCase(),
+      raw: c
+    });
+  });
+
+  // 10. Field Logs (Harvest, Telemetry Breaches, Spray Notes & General Observations)
+  (state.field_logs || []).forEach((f, idx) => {
+    const id = f.id || ('fl-' + idx);
+    const note = String(f.note || '');
+    const date = normalizeLogDate(f.created_at);
+    const m = String(f.mode || 'production').toLowerCase() === 'agritourism' ? 'agritourism' : 'production';
+    let cat = 'notes';
+    let title = 'Field Note (' + modeLabel(m) + ')';
+    let badge = modeLabel(m).toUpperCase();
+    let sev = 'info';
+    let isConstraint = false;
+    let constraintActive = false;
+    let repeatKey = 'note';
+    let constraintText = 'Operational observation logged in ' + modeLabel(m) + ' mode.';
+    const noteUp = note.toUpperCase();
+    if (noteUp.indexOf('[HARVEST]') >= 0 || noteUp.indexOf('HARVESTED') >= 0) {
+      cat = 'harvest';
+      title = 'Harvest Log (' + modeLabel(m) + ')';
+      badge = 'HARVEST';
+      sev = 'ok';
+      repeatKey = 'harvest';
+      constraintText = 'Harvest passed Pre-Harvest Interval (PHI) interlock check.';
+    } else if (noteUp.indexOf('[TELEMETRY') >= 0 || noteUp.indexOf('BREACH]') >= 0 || noteUp.indexOf('CO2=') >= 0 || noteUp.indexOf('RH=') >= 0) {
+      const breach = noteUp.indexOf('BREACH') >= 0;
+      cat = 'audit';
+      title = breach ? 'OT Telemetry Breach' : 'OT Telemetry Log';
+      badge = breach ? 'OT BREACH' : 'TELEMETRY';
+      sev = breach ? 'danger' : 'info';
+      isConstraint = breach;
+      constraintActive = breach;
+      repeatKey = 'ot';
+      constraintText = breach ? 'Climate threshold breach detected by OT gateway (16-22C, 80-95% RH, <=1200ppm CO2).' : 'OT climate telemetry note recorded.';
+    } else if (noteUp.indexOf('[SPRAY]') >= 0) {
+      cat = 'spray';
+      title = 'Spray Log Note';
+      badge = 'SPRAY NOTE';
+      sev = 'warn';
+      isConstraint = true;
+      repeatKey = 'spray';
+      constraintText = 'Spray observation logged alongside REI/PHI records.';
+    }
+    entries.push({
+      uid: 'field_log:' + id,
+      kind: 'field_log',
+      id,
+      cat,
+      assetId: parseBreachToken(note, 'room') || '',
+      assetKind: noteUp.indexOf('[TELEMETRY') >= 0 ? 'sensor' : '',
+      date,
+      rawTs: String(f.created_at || date),
+      mode: m,
+      title,
+      detail: note,
+      badge,
+      sev,
+      isConstraint,
+      constraintActive,
+      constraintText,
+      actor: noteUp.indexOf('[TELEMETRY') >= 0 ? 'ot-gateway' : 'operator',
+      repeatKey,
+      lat: null,
+      lon: null,
+      mapKind: '',
+      mapId: '',
+      hashInfo: null,
+      searchText: [id, m, note, title, badge].join(' ').toLowerCase(),
+      raw: f
+    });
+  });
+
+  // 11. Tamper-Evident Audit Chain Events
+  const auditEvents = (auditData && auditData.events && auditData.events.length)
+    ? auditData.events
+    : ((state && state.audit_events) || []);
+  auditEvents.forEach((ev, idx) => {
+    if (!ev) return;
+    const id = ev.id || ('aud-' + idx);
+    const act = String(ev.action || 'event');
+    const detailText = String(ev.detail || '');
+    const date = normalizeLogDate(ev.ts);
+    const m = /tour|trail|agritourism/i.test(act + ' ' + detailText) ? 'agritourism' : 'production';
+    const hardAlert = /breach|contam|block|quarantine/i.test(act + ' ' + detailText);
+    const isConstraint = hardAlert || /spray|vet|lock|phi|rei/i.test(act + ' ' + detailText);
+    let assetKind = '';
+    if (ev.target_id && bedsById[ev.target_id]) assetKind = 'bed';
+    else if (ev.target_id && animalsById[ev.target_id]) assetKind = 'animal';
+    else if (act.indexOf('telemetry') >= 0 && ev.target_id) assetKind = 'sensor';
+    entries.push({
+      uid: 'audit:' + id,
+      kind: 'audit',
+      id,
+      cat: 'audit',
+      assetId: ev.target_id || '',
+      assetKind,
+      date,
+      rawTs: String(ev.ts || date),
+      mode: m,
+      title: 'Audit: ' + act + (ev.target_id ? (' -> ' + ev.target_id) : ''),
+      detail: detailText + (ev.actor ? (' · Actor: ' + ev.actor) : ''),
+      badge: hardAlert ? ('AUDIT ALERT') : ('AUDIT · ' + act.toUpperCase().slice(0, 14)),
+      sev: hardAlert ? 'danger' : (isConstraint ? 'warn' : 'info'),
+      isConstraint,
+      constraintActive: hardAlert,
+      constraintText: hardAlert
+        ? ('Tamper-evident safety/telemetry alert recorded in SHA-256 audit chain.')
+        : ('Tamper-evident SHA-256 hash-chained operational audit event.'),
+      actor: ev.actor || 'system',
+      repeatKey: act.indexOf('telemetry') >= 0 ? 'ot' : 'note',
+      lat: null,
+      lon: null,
+      mapKind: assetKind === 'bed' ? 'bed' : '',
+      mapId: assetKind === 'bed' ? ev.target_id : '',
+      hashInfo: {
+        id,
+        ts: ev.ts || '',
+        actor: ev.actor || 'system',
+        action: act,
+        target_id: ev.target_id || '',
+        prev: ev.prev_hash || '',
+        entry: ev.entry_hash || '',
+        detail: detailText
+      },
+      searchText: [id, act, ev.actor, ev.target_id, detailText, ev.entry_hash, 'audit hash sha256'].join(' ').toLowerCase(),
+      raw: ev
+    });
+  });
+
+  entries.sort((a, b) => {
+    const dc = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dc !== 0) return dc;
+    const tc = String(b.rawTs || '').localeCompare(String(a.rawTs || ''));
+    if (tc !== 0) return tc;
+    const ac = (b.constraintActive ? 1 : 0) - (a.constraintActive ? 1 : 0);
+    if (ac !== 0) return ac;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+
+  return entries;
+}
+
+function getFilteredLogs(allLogs) {
+  const base = Array.isArray(allLogs) ? allLogs : buildUnifiedLogs();
+  const q = ((document.getElementById('logSearch') && document.getElementById('logSearch').value) || '').trim().toLowerCase();
+  const today = todayIso();
+  const cut7 = addDaysIso(today, -6);
+  const cut30 = addDaysIso(today, -29);
+
+  const scopeMatched = base.filter(e => {
+    if (logLockoutsOnly && !e.isConstraint && !e.constraintActive) return false;
+    if (logModeFilter !== 'all' && e.mode !== logModeFilter) return false;
+    if (logDateFilter === 'today' && e.date !== today) return false;
+    if (logDateFilter === '7d' && e.date < cut7) return false;
+    if (logDateFilter === '30d' && e.date < cut30) return false;
+    if (q && e.searchText.indexOf(q) < 0) return false;
+    return true;
+  });
+
+  const filtered = scopeMatched.filter(e => logFilter === 'all' || e.cat === logFilter);
+  const counts = { all: scopeMatched.length };
+  LOG_CATS.slice(1).forEach(c => { counts[c[0]] = 0; });
+  scopeMatched.forEach(e => { counts[e.cat] = (counts[e.cat] || 0) + 1; });
+
+  return {
+    all: base,
+    q,
+    counts,
+    filtered,
+    activeConstraints: base.filter(e => e.constraintActive).length
+  };
+}
+
+function renderLogLockoutPin(allLogs) {
+  const pinEl = document.getElementById('logLockoutPin');
+  if (!pinEl || !state) return;
+  const activeItems = [];
+  (allLogs || []).forEach(e => {
+    if (!e.constraintActive) return;
+    if (e.kind === 'spray' || e.kind === 'vet' || e.kind === 'trail' || e.kind === 'fiber' || e.kind === 'lot') {
+      activeItems.push({ kind: e.kind, id: e.id, label: e.title, pill: e.badge, sev: e.sev });
+    }
+  });
+  (state.beds || []).forEach(b => {
+    if (b && b.biosecurity_restricted) {
+      activeItems.push({ kind: 'bed', id: b.id, label: 'Biosecurity: ' + b.name, pill: '30m ZONE', sev: 'warn' });
+    }
+  });
+
+  if (!activeItems.length) {
+    pinEl.innerHTML =
+      '<div class="row" style="justify-content:space-between;align-items:center">' +
+        '<span><span class="badge ok">ALL CLEAR</span> <strong>0 Active Safety Lockouts</strong> <span class="muted">PHI, REI, Vet, ADA &amp; Fiber gates clear</span></span>' +
+      '</div>';
+    return;
+  }
+
+  pinEl.innerHTML =
+    '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">' +
+      '<strong>Pinned Active Lockouts &amp; Constraints (' + esc(activeItems.length) + ')</strong>' +
+      '<button type="button" class="sm" onclick="logLockoutsOnly=true;renderLogsView()">Filter Lockouts</button>' +
+    '</div>' +
+    '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      activeItems.map(it => {
+        const clickAct = it.kind === 'bed'
+          ? 'inspectItem(\\'bed\\',this.dataset.id,true)'
+          : 'openLogDetailSheet(this.dataset.kind,this.dataset.id)';
+        const ruleCls = it.sev === 'danger' ? 'rule-danger' : 'rule-warn';
+        return '<button type="button" class="sm log-lockout-pin-item log-pin-item" data-kind="' + esc(it.kind) + '" data-id="' + esc(it.id) + '" onclick="' + clickAct + '">' +
+          '<span>' + esc(it.label) + '</span> <span class="log-rule-pill log-lockout-countdown log-countdown-pill ' + ruleCls + '">' + esc(it.pill) + '</span>' +
+        '</button>';
+      }).join('') +
+    '</div>';
+}
+
+function logSevClasses(sev) {
+  if (sev === 'danger') return 'sev-crit sev-danger';
+  if (sev === 'warn') return 'sev-warn';
+  if (sev === 'ok') return 'sev-ok';
+  return 'sev-info';
 }
 
 function renderLogsView() {
   if (!state) return;
-  const q = ((document.getElementById('logSearch') && document.getElementById('logSearch').value) || '').trim().toLowerCase();
-  const entries = [];
-  (state.lockouts || []).forEach(s => entries.push({ cat: 'spray', badge: 'err', date: s.occurred_at, title: 'Spray: ' + s.product + ' on ' + s.asset_name, detail: 'REI until ' + s.rei_until + ' · PHI until ' + s.phi_until + ' · ' + s.notes }));
-  (state.vets || []).forEach(v => entries.push({ cat: 'vet', badge: 'err', date: v.treated_at, title: 'Vet Treatment: ' + v.asset_name + ' (' + v.medicine + ')', detail: 'Batch ' + v.batch_id + ' · Withdrawal ' + v.withdrawal_days + 'd until ' + v.withdrawal_end_date }));
-  (state.paddock_moves || []).forEach(p => entries.push({ cat: 'move', badge: 'info', date: p.moved_at, title: 'Paddock Move: ' + p.animal_id, detail: p.from_paddock + ' -> ' + p.to_paddock }));
-  (state.dairy_batches || []).forEach(d => entries.push({ cat: 'dairy', badge: 'ok', date: d.date, title: 'Dairy Vat ' + d.vat_code, detail: d.milk_kg + 'kg milk · Fat ' + d.milk_fat_pct + '% · SNF ' + d.snf_pct + '% · Protein ' + d.protein_pct + '% -> Yield ' + d.yield_kg.toFixed(1) + 'kg' }));
-  (state.ctes || []).forEach(c => entries.push({ cat: 'cte', badge: 'info', date: c.event_date, title: 'FSMA CTE ' + c.cte_type + ' · ' + c.tlc, detail: c.qty + ' ' + c.unit + ' @ ' + c.location_id + (c.ref_doc_num ? ' · Ref ' + c.ref_doc_type + ' #' + c.ref_doc_num : '') + (c.notes ? ' · ' + c.notes : '') }));
-  (state.trails || []).forEach(t => entries.push({ cat: 'trail', badge: t.ada_compliant ? 'ok' : 'err', date: state.today, title: 'ADA Trail: ' + t.name, detail: t.length_m + 'm · Grade ' + t.grade_pct + '% (' + (t.ada_compliant ? 'ADA OK' : 'Blocked >8%') + ')' }));
-  (state.field_logs || []).forEach(f => entries.push({ cat: 'note', badge: '', date: f.created_at, title: 'Field Note (' + modeLabel(f.mode) + ')', detail: f.note }));
+  const allLogs = buildUnifiedLogs();
+  logCache = allLogs;
+  const res = getFilteredLogs(allLogs);
 
-  entries.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-  const filtered = entries.filter(e => (logFilter === 'all' || e.cat === logFilter) && (!q || (e.title + ' ' + e.detail).toLowerCase().includes(q)));
+  renderLogLockoutPin(allLogs);
 
-  const pills = [['all','All'],['spray','Sprays'],['vet','Vet'],['move','Paddock Moves'],['dairy','Dairy Vats'],['cte','FSMA CTEs'],['trail','ADA Trails'],['note','Field Notes']];
-  const pf = document.getElementById('logFilterBar');
-  if (pf) {
-    pf.innerHTML = pills.map(p => '<button class="tab-btn ' + (logFilter === p[0] ? 'active' : '') + '" onclick="setLogFilter(\\'' + p[0] + '\\')">' + esc(p[1]) + '</button>').join('');
+  const lockBtn = document.getElementById('logLockoutToggle') || document.getElementById('logLockoutsToggle');
+  if (lockBtn) {
+    lockBtn.classList.toggle('active', logLockoutsOnly);
+    lockBtn.setAttribute('aria-pressed', logLockoutsOnly ? 'true' : 'false');
+    lockBtn.textContent = res.activeConstraints > 0
+      ? ('Lockouts Only (' + res.activeConstraints + ')')
+      : 'Constraints / Lockouts Only';
   }
-  const listEl = document.getElementById('logJournalList');
-  if (listEl) {
-    listEl.innerHTML = filtered.length
-      ? filtered.map(e =>
-          '<div class="list-item"><div><span class="badge ' + e.badge + '">' + esc(e.cat.toUpperCase()) + '</span> <strong>' + esc(e.title) + '</strong><div class="muted mt8">' + esc(e.detail) + '</div></div><span class="muted mono">' + esc(e.date) + '</span></div>'
-        ).join('')
-      : '<div class="muted">No logs match current filter.</div>';
+  const mSel = document.getElementById('logModeFilter');
+  if (mSel && mSel.value !== logModeFilter) mSel.value = logModeFilter;
+  const dSel = document.getElementById('logDateFilter') || document.getElementById('logDateRange');
+  if (dSel && dSel.value !== logDateFilter) dSel.value = logDateFilter;
+
+  const catEl = document.getElementById('logCatBar') || document.getElementById('logFilterBar');
+  if (catEl) {
+    catEl.innerHTML = LOG_CATS.map(c => {
+      const act = logFilter === c[0];
+      return '<button type="button" role="tab" aria-selected="' + (act ? 'true' : 'false') + '" class="log-cat-pill' + (act ? ' active' : '') + '" data-cat="' + esc(c[0]) + '" onclick="setLogFilter(this.dataset.cat)">' +
+        esc(c[1]) + ' <span class="log-cat-cnt">' + esc(res.counts[c[0]] || 0) + '</span></button>';
+    }).join('');
   }
+
+  const sumEl = document.getElementById('logSummaryStrip');
+  if (sumEl) {
+    const hasFilters = Boolean(res.q || logLockoutsOnly || logFilter !== 'all' || logModeFilter !== 'all' || logDateFilter !== 'all');
+    const shownActive = res.filtered.filter(e => e.constraintActive).length;
+    sumEl.innerHTML =
+      '<span>Showing <strong>' + esc(res.filtered.length) + '</strong> of ' + esc(allLogs.length) + ' events' +
+        (shownActive > 0 ? (' &middot; <strong style="color:var(--danger-ink)">' + esc(shownActive) + ' active constraint' + (shownActive === 1 ? '' : 's') + '</strong>') : ' &middot; All visible nominal') +
+      '</span>' +
+      (hasFilters
+        ? '<button type="button" class="sm" onclick="clearLogFilters()">Reset Filters</button>'
+        : '<span class="muted">Tap any event for countdown, SHA-256 audit link &amp; actions</span>');
+  }
+
+  const listEl = document.getElementById('logTimeline') || document.getElementById('logJournalList');
+  if (!listEl) return;
+
+  if (!res.filtered.length) {
+    listEl.innerHTML =
+      '<div class="log-empty">' +
+        '<h3>No Operational Logs Match Current Filters</h3>' +
+        '<p class="muted mt8">' + (res.q ? ('No events matched &ldquo;' + esc(res.q) + '&rdquo;.') : 'Adjust category, mode, date range, or lockout filters to see more events.') + '</p>' +
+        '<div class="row mt12" style="justify-content:center">' +
+          '<button type="button" class="primary" onclick="clearLogFilters()">Reset Filters</button>' +
+          '<button type="button" onclick="openNoteModal()">+ Field Note</button>' +
+        '</div>' +
+      '</div>';
+    return;
+  }
+
+  const groups = [];
+  const byDate = {};
+  res.filtered.forEach(e => {
+    const k = e.date || todayIso();
+    if (!byDate[k]) {
+      byDate[k] = [];
+      groups.push(k);
+    }
+    byDate[k].push(e);
+  });
+
+  listEl.innerHTML = groups.map(dKey => {
+    const items = byDate[dKey];
+    return '<div class="log-date-group">' +
+      '<div class="log-date-hdr log-date-header"><span>' + esc(formatLogDateGroup(dKey)) + '</span><span class="muted mono">' + esc(items.length) + ' event' + (items.length === 1 ? '' : 's') + '</span></div>' +
+      items.map(e => {
+        const pillCls = e.sev === 'danger' ? 'rule-danger' : (e.sev === 'warn' ? 'rule-warn' : (e.sev === 'ok' ? 'rule-ok' : 'rule-info'));
+        return '<article class="log-entry log-entry-card ' + logSevClasses(e.sev) + '" role="button" tabindex="0" data-kind="' + esc(e.kind) + '" data-id="' + esc(e.id) + '" onclick="openLogDetailSheet(this.dataset.kind,this.dataset.id)" onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\'){event.preventDefault();openLogDetailSheet(this.dataset.kind,this.dataset.id);}">' +
+          '<div class="log-entry-head">' +
+            '<div class="log-entry-badges">' +
+              '<span class="log-cat-chip">' + esc(e.cat.toUpperCase()) + '</span>' +
+              '<span class="log-constraint-pill log-rule-pill ' + pillCls + '">' + esc(e.badge) + '</span>' +
+            '</div>' +
+            '<span class="log-entry-meta mono">' + esc(e.date) + ' &middot; ' + esc(modeLabel(e.mode)) + '</span>' +
+          '</div>' +
+          '<div class="log-entry-title">' + esc(e.title) + '</div>' +
+          '<div class="log-entry-detail">' + esc(e.detail) + '</div>' +
+        '</article>';
+      }).join('') +
+    '</div>';
+  }).join('');
+}
+
+function openLogDetailSheet(kind, id) {
+  if (!state) return;
+  let k = kind, targetId = id;
+  if (id === undefined && typeof kind === 'string' && kind.indexOf(':') > 0) {
+    const parts = kind.split(':');
+    k = parts[0];
+    targetId = parts.slice(1).join(':');
+  }
+  const logs = (logCache && logCache.length) ? logCache : buildUnifiedLogs();
+  const entry = logs.find(e => e.kind === k && e.id === targetId) || logs.find(e => e.uid === kind);
+  if (!entry) {
+    banner('Log entry not found: ' + k + ' ' + targetId, true);
+    return;
+  }
+
+  const auditMatch = findAuditMatchForLog(entry);
+  const interlockCls = entry.sev === 'danger' ? 'interlock-block' : (entry.sev === 'warn' ? 'interlock-warn' : 'interlock-ok');
+  const pillCls = entry.sev === 'danger' ? 'rule-danger' : (entry.sev === 'warn' ? 'rule-warn' : (entry.sev === 'ok' ? 'rule-ok' : 'rule-info'));
+
+  const extraProps = [];
+  const raw = entry.raw || {};
+  if (entry.kind === 'spray') {
+    extraProps.push(propCellHtml('Product', raw.product || '-', false));
+    extraProps.push(propCellHtml('REI Until', (raw.rei_until || '-') + ' (' + formatCountdown(daysUntilIso(raw.rei_until)) + ')', true));
+    extraProps.push(propCellHtml('PHI Until', (raw.phi_until || '-') + ' (' + formatCountdown(daysUntilIso(raw.phi_until)) + ')', true));
+  } else if (entry.kind === 'vet') {
+    extraProps.push(propCellHtml('Medicine', raw.medicine || '-', false));
+    extraProps.push(propCellHtml('Batch ID', raw.batch_id || '-', true));
+    extraProps.push(propCellHtml('Withdrawal End', (raw.withdrawal_end_date || '-') + ' (' + formatCountdown(daysUntilIso(raw.withdrawal_end_date)) + ')', true));
+  } else if (entry.kind === 'trail') {
+    extraProps.push(propCellHtml('Length', (raw.length_m || 0) + ' m', false));
+    extraProps.push(propCellHtml('Grade %', Number(raw.grade_pct || 0).toFixed(1) + '% (<=8.0% ADA)', false));
+  } else if (entry.kind === 'fiber') {
+    extraProps.push(propCellHtml('Stage', FIBER_STAGES[raw.stage_idx] || 'GRADED_SALEABLE', false));
+    extraProps.push(propCellHtml('Moisture', Number(raw.moisture_pct || 0).toFixed(1) + '%', false));
+    extraProps.push(propCellHtml('Mass Balance', (raw.input_kg || 0) + 'kg in -> ' + (raw.bast_kg || 0) + '/' + (raw.tow_kg || 0) + '/' + (raw.hurd_kg || 0) + 'kg', false));
+  } else if (entry.kind === 'lot') {
+    extraProps.push(propCellHtml('TLC', raw.tlc || '-', true));
+    extraProps.push(propCellHtml('Health', String(raw.health || 'clean').toUpperCase(), false));
+    extraProps.push(propCellHtml('Flushes / Harvest', (raw.flushes || 0) + ' / ' + Number(raw.fresh_harvest_kg || 0).toFixed(2) + ' kg', false));
+  }
+
+  const hashHtml = auditMatch
+    ? '<div class="log-hash-box">' +
+        '<div><strong>SHA-256 Audit Chain Link</strong> &middot; <span class="mono">' + esc(auditMatch.action || 'audit') + '</span> by <strong>' + esc(auditMatch.actor || 'system') + '</strong></div>' +
+        '<div class="mono mt8" style="font-size:11px;word-break:break-all">prev: ' + esc(String(auditMatch.prev || 'genesis').slice(0, 24)) + ' &rarr; entry: ' + esc(String(auditMatch.entry || '-').slice(0, 24)) + '</div>' +
+      '</div>'
+    : '<div class="log-hash-box muted">No direct SHA-256 audit hash match yet &middot; <button type="button" class="sm" onclick="closeModal();setView(\\'compliance\\');checkAudit(false)">Verify Chain</button></div>';
+
+  const jumpBtn = entry.assetKind && entry.assetId
+    ? '<button type="button" class="primary" data-akind="' + esc(entry.assetKind) + '" data-aid="' + esc(entry.assetId) + '" onclick="closeModal();setView(\\'assets\\');openAssetDetailSheet(this.dataset.akind,this.dataset.aid)">Jump to Asset</button>'
+    : '<button type="button" onclick="closeModal();setView(\\'assets\\')">Jump to Asset</button>';
+
+  const repeatBtn = '<button type="button" data-rkey="' + esc(entry.repeatKey || 'note') + '" data-aid="' + esc(entry.assetId || '') + '" onclick="openQuickFormByKey(this.dataset.rkey,this.dataset.aid)">Repeat Log</button>';
+
+  const mapBtn = (entry.mapKind && entry.mapId)
+    ? '<button type="button" data-mkind="' + esc(entry.mapKind) + '" data-mid="' + esc(entry.mapId) + '" onclick="closeModal();inspectItem(this.dataset.mkind,this.dataset.mid,true)">Inspect Map</button>'
+    : (entry.lat != null && entry.lon != null
+      ? '<button type="button" onclick="closeModal();setView(\\'map\\')">Inspect Map</button>'
+      : '<button type="button" onclick="closeModal();setView(\\'map\\')">Inspect Map</button>');
+
+  openModal(entry.title,
+    '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+      '<div class="row"><span class="log-cat-chip">' + esc(entry.cat.toUpperCase()) + '</span><span class="mono muted">' + esc(entry.id) + '</span></div>' +
+      '<span class="log-rule-pill ' + pillCls + '">' + esc(entry.badge) + '</span>' +
+    '</div>' +
+    '<div class="interlock-box interlock-banner ' + interlockCls + '">' +
+      '<strong>' + (entry.constraintActive ? 'ACTIVE SAFETY CONSTRAINT' : (entry.isConstraint ? 'CONSTRAINT RECORD' : 'OPERATIONAL RECORD')) + '</strong>' +
+      '<div class="mt8">' + esc(entry.constraintText) + '</div>' +
+    '</div>' +
+    '<div class="asset-detail-grid log-detail-grid mt12">' +
+      propCellHtml('Date / Timestamp', entry.rawTs || entry.date, true) +
+      propCellHtml('Farm Mode', modeLabel(entry.mode), false) +
+      propCellHtml('Asset / Target', entry.assetId || 'Farm-wide', true) +
+      propCellHtml('Actor', entry.actor || 'operator', false) +
+      extraProps.join('') +
+    '</div>' +
+    '<div class="mt12"><strong>Detail</strong><div class="muted mt8" style="overflow-wrap:anywhere">' + esc(entry.detail) + '</div></div>' +
+    '<div class="mt12">' + hashHtml + '</div>' +
+    '<div class="log-detail-actions asset-detail-actions">' +
+      jumpBtn + repeatBtn + mapBtn +
+      '<button type="button" onclick="closeModal()">Close</button>' +
+    '</div>'
+  );
+}
+
+function buildLogsCsvText(rows) {
+  const header = ['Date', 'Category', 'Kind', 'ID', 'Asset_ID', 'Mode', 'Severity', 'Constraint_Active', 'Title', 'Detail', 'Actor', 'Badge'];
+  const lines = [header.map(csvCell).join(',')];
+  (rows || []).forEach(e => {
+    lines.push([
+      e.date,
+      e.cat,
+      e.kind,
+      e.id,
+      e.assetId,
+      e.mode,
+      e.sev,
+      e.constraintActive ? 'YES' : 'NO',
+      e.title,
+      e.detail,
+      e.actor,
+      e.badge
+    ].map(csvCell).join(','));
+  });
+  return lines.join('\\r\\n') + '\\r\\n';
+}
+
+function exportLogsCsv() {
+  if (!state) return '';
+  const res = getFilteredLogs(buildUnifiedLogs());
+  const csv = buildLogsCsvText(res.filtered);
+  try {
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'agrios-logs-' + todayIso() + '.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+    }
+  } catch (e) {}
+  banner('Exported ' + res.filtered.length + ' log event(s) to CSV', false);
+  return csv;
 }
 
 // ---------- QUICK FORM MODALS (ALL 11 THUMB-FIRST BOTTOM SHEETS) ----------
@@ -3377,9 +4246,16 @@ function bedOptions(selectedId) {
 }
 function animalOptions(selectedId) {
   return (state && state.animals ? state.animals : []).map(a => {
-    const vLock = (state && state.vets || []).find(v => v.asset_id === a.id);
+    const vLock = findActiveVetLock(a);
     return '<option value="' + esc(a.id) + '"' + (a.id === selectedId ? ' selected' : '') + '>' +
       esc(a.name) + ' (' + esc(a.paddock) + ')' + (vLock ? ' [VET LOCK]' : '') + '</option>';
+  }).join('');
+}
+function fiberOptions(selectedId) {
+  return (state && state.fibers ? state.fibers : []).map(f => {
+    const stName = FIBER_STAGES[f.stage_idx] || 'GRADED_SALEABLE';
+    return '<option value="' + esc(f.id) + '"' + (f.id === selectedId ? ' selected' : '') + '>' +
+      esc(f.tlc || f.id) + ' [' + esc(stName) + ' · ' + esc(Number(f.moisture_pct || 0).toFixed(1)) + '%]</option>';
   }).join('');
 }
 function lotOptions(selectedId, fruitingFirst) {
@@ -3420,11 +4296,13 @@ function openQuickLogMenu() {
     recentHtml + groups +
     '<hr style="border:none;border-top:1px solid var(--border);margin:10px 0" />' +
     '<div class="form-field"><label>Additional Asset &amp; Compliance Forms</label><div class="preset-row preset-chips">' +
+      '<button type="button" class="preset-chip" onclick="openTrailModal()">+ ADA Trail (&lt;=8%)</button>' +
+      '<button type="button" class="preset-chip" onclick="openFiberModal()">+ Bast Fiber Moisture</button>' +
+      '<button type="button" class="preset-chip" onclick="openOtRollupModal()">+ OT Telemetry Rollup</button>' +
       '<button type="button" class="preset-chip" onclick="openCropModal()">+ Crop Plan</button>' +
       '<button type="button" class="preset-chip" onclick="openAnimalModal()">+ Add Animal</button>' +
       '<button type="button" class="preset-chip" onclick="openDairyModal()">+ Dairy Vat</button>' +
       '<button type="button" class="preset-chip" onclick="openCteModal()">+ FSMA 204 CTE</button>' +
-      '<button type="button" class="preset-chip" onclick="openTrailModal()">+ ADA Trail</button>' +
       '<button type="button" class="preset-chip" onclick="openBedModal()">+ Add Land Bed</button>' +
     '</div></div>'
   );
@@ -3647,7 +4525,7 @@ function updateWeightPreview() {
   const prevWt = a ? Number(a.weight2_kg || 0) : 0;
   const gain = newWt - prevWt;
   const adg = gain / days;
-  const vLock = (state && state.vets || []).find(v => v.asset_id === id);
+  const vLock = findActiveVetLock(a || id);
   box.innerHTML =
     '<div class="interlock-box interlock-banner live-preview-box ' + (gain < 0 ? 'interlock-warn' : 'interlock-ok') + '">' +
       '<strong>Live ADG Preview: ' + esc(adg.toFixed(2)) + ' kg/day</strong>' +
@@ -3689,7 +4567,7 @@ function updateMovePreview() {
   const id = (document.getElementById('fMoveAnim') && document.getElementById('fMoveAnim').value) || '';
   const toPad = (document.getElementById('fMovePad') && document.getElementById('fMovePad').value) || '';
   const a = (state && state.animals || []).find(x => x.id === id);
-  const vLock = (state && state.vets || []).find(v => v.asset_id === id);
+  const vLock = findActiveVetLock(a || id);
   box.innerHTML =
     '<div class="interlock-box interlock-banner live-preview-box ' + (vLock ? 'interlock-warn' : 'interlock-ok') + '">' +
       '<strong>Rotation: ' + esc(a ? a.paddock : '?') + ' &rarr; ' + esc(toPad || '?') + '</strong>' +
@@ -3737,12 +4615,20 @@ function updateVetInterlock() {
   const id = (document.getElementById('fVetAnim') && document.getElementById('fVetAnim').value) || '';
   const med = (document.getElementById('fVetMed') && document.getElementById('fVetMed').value) || 'Treatment';
   const endDate = (document.getElementById('fVetEnd') && document.getElementById('fVetEnd').value) || '';
-  const existing = (state && state.vets || []).filter(v => v.asset_id === id);
+  const anim = (state && state.animals || []).find(x => x.id === id);
+  const activeLock = findActiveVetLock(anim || id);
+  const gId = anim && anim.group_id ? anim.group_id : '';
+  const today = todayIso();
+  const existing = (state && state.vets || []).filter(v =>
+    (v.asset_id === id || (gId && v.asset_id === gId)) && (!v.withdrawal_end_date || v.withdrawal_end_date >= today)
+  );
   const daysLeft = daysUntilIso(endDate);
   box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
     '<strong>&#9940; HARD SALE / SLAUGHTER / EGG-MERGE LOCKOUT</strong>' +
     '<div class="mt8">Recording <strong>' + esc(med) + '</strong> locks this animal through <strong class="mono">' + esc(endDate) + '</strong> (' + esc(formatCountdown(daysLeft)) + ').</div>' +
-    (existing.length ? '<div class="mt8">Existing lock(s): ' + existing.map(v => esc(v.medicine) + ' until ' + esc(v.withdrawal_end_date)).join('; ') + '</div>' : '') +
+    (existing.length
+      ? '<div class="mt8">Active lock(s): ' + existing.map(v => esc(v.medicine) + ' until ' + esc(v.withdrawal_end_date)).join('; ') + '</div>'
+      : (activeLock ? '<div class="mt8">Active lock: ' + esc(activeLock.medicine) + ' until ' + esc(activeLock.withdrawal_end_date) + '</div>' : '<div class="muted mt8">No currently active withdrawal lock on this animal/group.</div>')) +
   '</div>';
 }
 function submitVet() {
@@ -4303,11 +5189,90 @@ function submitStructurePlan() {
 }
 
 function openTrailModal() {
-  openModal('Add ADA Visitor Trail Segment',
-    '<div class="form-field"><label>Trail Name</label><input id="fTrName" value="South Orchard ADA Loop" /></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>Length (m)</label><input id="fTrLen" type="number" value="140" /></div><div class="form-field"><label>Max Grade % (<=8% ADA)</label><input id="fTrGrade" type="number" step="0.1" value="5.2" /></div></div>' +
-    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="danger sm" onclick="closeModal();postJson(\\'/api/trails\\',{name:\\'Steep Ridge\\',length_m:90,grade_pct:10.5,lat:pinLat,lon:pinLon})">Test >8% Block</button><button type="button" class="primary" onclick="submitTrail()">Save Trail</button></div>'
+  openModal('Add ADA Visitor Trail Segment (<=8.0% Interlock)',
+    '<div class="form-field"><label>Trail Name</label><input id="fTrName" value="South Orchard ADA Loop" oninput="updateTrailInterlock()" /></div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Length (m)</label>' +
+        renderStepper('fTrLen', '140', 10, 5, 5000, 0, 'updateTrailInterlock', 'm') +
+      '</div>' +
+      '<div class="form-field"><label>Max Grade % (&le;8.0% ADA)</label>' +
+        renderStepper('fTrGrade', '5.2', 0.2, 0, 25, 1, 'updateTrailInterlock', '%') +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>Grade Presets</label>' +
+      renderPresetChips('fTrGrade', [
+        { label: '3.0% Flat', val: 3.0 },
+        { label: '5.2% ADA', val: 5.2 },
+        { label: '7.8% Near Max', val: 7.8 },
+        { label: '8.0% Limit', val: 8.0 },
+        { label: '10.5% >8% Block', val: 10.5 }
+      ], 'updateTrailInterlock') +
+    '</div>' +
+    '<div class="muted mono" style="font-size:11.5px;margin-bottom:8px">Anchor Pin: ' + esc(pinLat.toFixed(5)) + ', ' + esc(pinLon.toFixed(5)) + ' (30m REI/biosecurity checked)</div>' +
+    '<div id="trailInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end">' +
+      '<button type="button" onclick="closeModal()">Cancel</button>' +
+      '<button type="button" class="danger sm" onclick="setFieldVal(\\'fTrGrade\\',10.5,\\'updateTrailInterlock\\')">Test &gt;8% Grade</button>' +
+      '<button type="button" id="btnSubmitTrail" class="primary" onclick="submitTrail()">Save ADA Trail</button>' +
+    '</div>'
   );
+  updateTrailInterlock();
+}
+function updateTrailInterlock() {
+  const box = document.getElementById('trailInterlock');
+  const btn = document.getElementById('btnSubmitTrail');
+  if (!box) return;
+  const grade = parseFloat((document.getElementById('fTrGrade') && document.getElementById('fTrGrade').value) || '5.2');
+  const today = todayIso();
+  const blocks = [];
+  const warns = [];
+  let minReiM = 99999;
+
+  if (isNaN(grade) || grade > 8.0) {
+    blocks.push('ADA HARD BLOCK (HTTP 422): ' + (isNaN(grade) ? '?' : grade.toFixed(1)) + '% exceeds 8.0% ADA slope ceiling.');
+  } else if (grade > 7.0) {
+    warns.push('Near 8.0% ADA slope limit (' + grade.toFixed(1) + '%). Verify cross-slope & landings.');
+  }
+
+  (state && state.lockouts || []).forEach(lk => {
+    const active = Boolean((lk.rei_until && lk.rei_until > today) || (lk.phi_until && lk.phi_until > today));
+    if (!active || lk.lat == null || lk.lon == null) return;
+    const d = haversineM(pinLat, pinLon, lk.lat, lk.lon);
+    if (d < minReiM) minReiM = d;
+    if (d < 30) {
+      warns.push('30m REI BUFFER BREACH: ' + d.toFixed(1) + 'm from active spray ' + lk.asset_name + ' (' + lk.product + ')');
+    }
+  });
+  (state && state.beds || []).filter(b => b.biosecurity_restricted).forEach(b => {
+    if (b.lat != null && b.lon != null) {
+      const d = haversineM(pinLat, pinLon, b.lat, b.lon);
+      if (d < minReiM) minReiM = d;
+      if (d < 30) {
+        warns.push('30m BIOSECURITY BUFFER: ' + d.toFixed(1) + 'm from restricted bed ' + b.name);
+      }
+    }
+  });
+
+  if (blocks.length) {
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+      '<strong>&#9940; ADA GRADE HARD BLOCK (&gt;8.0%)</strong>' +
+      blocks.map(m => '<div class="mt8">&bull; ' + esc(m) + '</div>').join('') +
+      warns.map(m => '<div class="mt8">&bull; ' + esc(m) + '</div>').join('') +
+    '</div>';
+    if (btn) { btn.className = 'danger'; btn.textContent = 'Test >8% Server Block'; }
+  } else if (warns.length) {
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-warn">' +
+      '<strong>&#9888; ADA PASS WITH BUFFER / SLOPE WARNING</strong>' +
+      warns.map(m => '<div class="mt8">&bull; ' + esc(m) + '</div>').join('') +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Save ADA Trail'; }
+  } else {
+    box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+      '<strong>&#10003; ADA &le;8.0% &amp; 30m REI/BIOSECURITY CLEAR</strong>' +
+      '<div class="muted mt8">Grade ' + esc(grade.toFixed(1)) + '% (&le;8.0%)' + (minReiM < 90000 ? (' &middot; Closest REI/Biosecurity: ' + esc(minReiM.toFixed(0)) + 'm') : ' &middot; 30m buffer clear') + '</div>' +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Save ADA Trail'; }
+  }
 }
 function submitTrail() {
   const payload = {
@@ -4318,6 +5283,124 @@ function submitTrail() {
   };
   closeModal();
   postJson('/api/trails', payload);
+}
+
+// STANDALONE BAST FIBER MOISTURE / STAGE ADVANCE MODAL (12-14% BALING / 14-16% DECORTICATION + <=2% MASS BALANCE)
+function openFiberModal(fiberId) {
+  const fibers = (state && state.fibers) || [];
+  if (!fibers.length) {
+    banner('No bast fiber lots available in ledger.', true);
+    return;
+  }
+  const chosen = fibers.find(f => f.id === fiberId) || fibers[0];
+  const initMoist = chosen && chosen.moisture_pct ? Number(chosen.moisture_pct).toFixed(1) : '13.5';
+  openModal('Bast Fiber Moisture Gate & Stage Advance',
+    '<div class="form-field"><label>Bast Fiber Lot</label><select id="fFibId" onchange="onFiberLotChange()">' + fiberOptions(chosen ? chosen.id : fiberId) + '</select></div>' +
+    '<div class="form-field"><label>Measured Moisture (%)</label>' +
+      renderStepper('fFibMoist', initMoist, 0.1, 1, 40, 1, 'updateFiberInterlock', '%') +
+      renderPresetChips('fFibMoist', [
+        { label: '12.5% Bale OK', val: 12.5 },
+        { label: '13.5% Bale OK', val: 13.5 },
+        { label: '15.0% Decort OK', val: 15.0 },
+        { label: '17.5% >14% Block', val: 17.5 }
+      ], 'updateFiberInterlock') +
+    '</div>' +
+    '<div id="fiberInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end">' +
+      '<button type="button" onclick="closeModal()">Cancel</button>' +
+      '<button type="button" id="btnSubmitFiber" class="primary" onclick="submitFiberAdvance()">Advance Fiber Stage</button>' +
+    '</div>'
+  );
+  updateFiberInterlock();
+}
+function onFiberLotChange() {
+  const id = (document.getElementById('fFibId') && document.getElementById('fFibId').value) || '';
+  const f = (state && state.fibers || []).find(x => x.id === id);
+  const mEl = document.getElementById('fFibMoist');
+  if (f && mEl && f.moisture_pct != null) mEl.value = Number(f.moisture_pct).toFixed(1);
+  updateFiberInterlock();
+}
+function updateFiberInterlock() {
+  const box = document.getElementById('fiberInterlock');
+  const btn = document.getElementById('btnSubmitFiber');
+  if (!box) return;
+  const id = (document.getElementById('fFibId') && document.getElementById('fFibId').value) || '';
+  const f = (state && state.fibers || []).find(x => x.id === id) || ((state && state.fibers) || [])[0];
+  const m = parseFloat((document.getElementById('fFibMoist') && document.getElementById('fFibMoist').value) || '13.5');
+  if (!f) {
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-warn">No bast fiber lot selected.</div>';
+    return;
+  }
+  const curIdx = Number(f.stage_idx || 0);
+  const nextIdx = curIdx < 4 ? curIdx + 1 : 4;
+  const curName = FIBER_STAGES[curIdx] || 'GRADED_SALEABLE';
+  const nextName = FIBER_STAGES[nextIdx] || 'GRADED_SALEABLE';
+
+  const inp = Number(f.input_kg || 0);
+  const outTot = Number(f.bast_kg || 0) + Number(f.tow_kg || 0) + Number(f.hurd_kg || 0) + Number(f.dust_kg || 0);
+  const mbPct = inp > 0 ? (Math.abs(outTot - inp) / inp) * 100 : 100;
+
+  if (nextIdx === 2) {
+    if (isNaN(m) || m > 14.0) {
+      box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+        '<strong>&#9940; BALING MOISTURE HARD BLOCK (HTTP 422)</strong>' +
+        '<div class="mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ': <strong>' + esc(isNaN(m) ? '?' : m.toFixed(1)) + '%</strong> exceeds 14.0% safe baling ceiling (target 12&ndash;14%). Mold &amp; spontaneous heating risk.</div>' +
+      '</div>';
+      if (btn) { btn.className = 'danger'; btn.textContent = 'Test >14% Baling Block'; }
+      return;
+    }
+    if (m < 12.0) {
+      box.innerHTML = '<div class="interlock-box interlock-banner interlock-warn">' +
+        '<strong>&#9888; BELOW 12.0% BALING TARGET</strong>' +
+        '<div class="mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ': ' + esc(m.toFixed(1)) + '% is below 12&ndash;14% ideal baling window (brittle fiber risk), permitted by server.</div>' +
+      '</div>';
+      if (btn) { btn.className = 'primary'; btn.textContent = 'Advance to Baled Storage'; }
+      return;
+    }
+    box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+      '<strong>&#10003; BALING MOISTURE PASS (12&ndash;14%)</strong>' +
+      '<div class="muted mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ' &middot; Moisture ' + esc(m.toFixed(1)) + '% inside 12.0&ndash;14.0% safe baling ceiling.</div>' +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Advance to Baled Storage'; }
+    return;
+  }
+
+  if (nextIdx === 3) {
+    if (inp <= 0 || mbPct > 2.0) {
+      box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+        '<strong>&#9940; MASS BALANCE HARD BLOCK (&gt;2% TOLERANCE)</strong>' +
+        '<div class="mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ': Outputs ' + esc(outTot.toFixed(1)) + 'kg vs Input ' + esc(inp.toFixed(1)) + 'kg (' + esc(mbPct.toFixed(2)) + '% variance &gt; 2.0%).</div>' +
+      '</div>';
+      if (btn) { btn.className = 'danger'; btn.textContent = 'Test Mass-Balance Block'; }
+      return;
+    }
+    if (isNaN(m) || m < 14.0 || m > 16.0) {
+      box.innerHTML = '<div class="interlock-box interlock-banner interlock-warn">' +
+        '<strong>&#9888; DECORTICATION MOISTURE WARNING (14&ndash;16% OPTIMAL)</strong>' +
+        '<div class="mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ': ' + esc(isNaN(m) ? '?' : m.toFixed(1)) + '% outside optimal 14.0&ndash;16.0% decortication window (advance allowed with warning). Mass balance PASS (' + esc(mbPct.toFixed(2)) + '% &le; 2.0%).</div>' +
+      '</div>';
+      if (btn) { btn.className = 'primary'; btn.textContent = 'Decorticate (With Warning)'; }
+      return;
+    }
+    box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+      '<strong>&#10003; DECORTICATION &amp; MASS BALANCE PASS</strong>' +
+      '<div class="muted mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ' &middot; Moisture ' + esc(m.toFixed(1)) + '% (14&ndash;16% optimal) &middot; Mass variance ' + esc(mbPct.toFixed(2)) + '% (&le;2.0%) &middot; Writes 1-to-N DAG co-products.</div>' +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Advance & Decorticate'; }
+    return;
+  }
+
+  box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+    '<strong>&#10003; STAGE ADVANCE READY</strong>' +
+    '<div class="muted mt8">' + esc(curName) + ' &rarr; ' + esc(nextName) + ' &middot; Moisture ' + esc(isNaN(m) ? '?' : m.toFixed(1)) + '% &middot; Input ' + esc(inp) + 'kg.</div>' +
+  '</div>';
+  if (btn) { btn.className = 'primary'; btn.textContent = 'Advance Fiber Stage'; }
+}
+function submitFiberAdvance() {
+  const fiber_id = (document.getElementById('fFibId') && document.getElementById('fFibId').value) || '';
+  const moisture_pct = parseFloat((document.getElementById('fFibMoist') && document.getElementById('fFibMoist').value) || '13.5');
+  closeModal();
+  postJson('/api/fiber/advance', { fiber_id, moisture_pct });
 }
 """
 }

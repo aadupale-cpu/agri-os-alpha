@@ -442,31 +442,54 @@ priv fn html_body_shell_part2() -> str {
             <h2>Create Operational Log</h2>
             <span class="muted">Every log enforces safety rules &amp; writes atomically to SQLite</span>
           </div>
-          <div class="row">
-            <button type="button" class="primary sm" onclick="openHarvestModal()">+ Harvest Log</button>
-            <button type="button" class="danger sm" onclick="openSprayModal()">+ Spray REI/PHI</button>
-            <button type="button" class="danger sm" onclick="openVetModal()">+ Vet Lock</button>
-            <button type="button" class="sm" onclick="openWeightModal()">+ Animal Weight</button>
-            <button type="button" class="sm" onclick="openMovePaddockModal()">+ Paddock Move</button>
-            <button type="button" class="sm" onclick="openFlushModal()">+ Mushroom Flush</button>
-            <button type="button" class="danger sm" onclick="openContamModal()">+ Contamination</button>
+          <div id="logLauncherStrip" class="log-launcher-strip" role="group" aria-label="Constraint-aware quick log launchers">
+            <button type="button" class="log-launch-btn" onclick="openSprayModal()"><span>+ Spray</span><span class="log-rule-pill rule-danger">PHI/REI 30m</span></button>
+            <button type="button" class="log-launch-btn" onclick="openHarvestModal()"><span>+ Harvest</span><span class="log-rule-pill rule-danger">PHI</span></button>
+            <button type="button" class="log-launch-btn" onclick="openVetModal()"><span>+ Vet Lock</span><span class="log-rule-pill rule-danger">LOCK</span></button>
+            <button type="button" class="log-launch-btn" onclick="openTrailModal()"><span>+ ADA Trail</span><span class="log-rule-pill rule-warn">&lt;=8%</span></button>
+            <button type="button" class="log-launch-btn" onclick="openFiberModal()"><span>+ Fiber Moisture</span><span class="log-rule-pill rule-warn">12-14%</span></button>
+            <button type="button" class="log-launch-btn" onclick="openMovePaddockModal()"><span>+ Paddock Move</span><span class="log-rule-pill rule-info">VET CHK</span></button>
+            <button type="button" class="log-launch-btn" onclick="openWeightModal()"><span>+ Weight</span><span class="log-rule-pill rule-ok">ADG</span></button>
+            <button type="button" class="log-launch-btn" onclick="openFlushModal()"><span>+ Flush</span><span class="log-rule-pill rule-ok">BE%</span></button>
+            <button type="button" class="log-launch-btn" onclick="openContamModal()"><span>+ Contamination</span><span class="log-rule-pill rule-danger">DAG</span></button>
+            <button type="button" class="log-launch-btn" onclick="openNoteModal()"><span>+ Field Note</span><span class="log-rule-pill rule-info">OBS</span></button>
+            <button type="button" class="log-launch-btn" onclick="openOtRollupModal()"><span>+ OT Rollup</span><span class="log-rule-pill rule-info">CLIMATE</span></button>
+          </div>
+          <div class="log-launcher-secondary row mt8">
+            <button type="button" class="sm" onclick="openDairyModal()">+ Dairy Vat</button>
+            <button type="button" class="sm" onclick="openCteModal()">+ FSMA 204 CTE</button>
             <button type="button" class="sm" onclick="openCsaSaleModal()">+ CSA Sale</button>
             <button type="button" class="sm" onclick="openTourSlotModal()">+ Tour Slot</button>
             <button type="button" class="sm" onclick="openStructurePlanModal()">+ Structure Plan</button>
-            <button type="button" class="sm" onclick="openDairyModal()">+ Dairy Vat</button>
-            <button type="button" class="sm" onclick="openCteModal()">+ FSMA 204 CTE</button>
-            <button type="button" class="sm" onclick="openTrailModal()">+ ADA Trail</button>
-            <button type="button" class="sm" onclick="openNoteModal()">+ Field Note</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">
-            <h2>Unified Event Journal</h2>
-            <input id="logSearch" type="search" placeholder="Search logs..." style="min-width:220px" oninput="renderLogsView()" />
+          <div id="logLockoutPin" class="log-lockout-pin" aria-live="polite"></div>
+          <div class="log-toolbar">
+            <div class="log-toolbar-top">
+              <h2>Unified Event Journal</h2>
+              <input id="logSearch" type="search" placeholder="Search asset ID, product, crop, paddock, note, actor..." oninput="renderLogsView()" />
+            </div>
+            <div class="log-filter-controls">
+              <select id="logModeFilter" aria-label="Filter logs by farm mode" onchange="onLogModeFilterChange(this.value)">
+                <option value="all">Mode: All</option>
+                <option value="production">Mode: Production</option>
+                <option value="agritourism">Mode: Agritourism</option>
+              </select>
+              <select id="logDateFilter" aria-label="Filter logs by date range" onchange="onLogDateFilterChange(this.value)">
+                <option value="all">Date: All</option>
+                <option value="today">Date: Today</option>
+                <option value="7d">Date: Last 7d</option>
+                <option value="30d">Date: Last 30d</option>
+              </select>
+              <button type="button" id="logLockoutToggle" class="log-lock-toggle" aria-pressed="false" onclick="toggleLogLockoutsOnly()">Constraints / Lockouts Only</button>
+              <button type="button" id="btnExportLogsCsv" class="sm" onclick="exportLogsCsv()">Export CSV</button>
+            </div>
           </div>
-          <div id="logFilterBar" class="tab-bar"></div>
-          <div id="logJournalList"></div>
+          <div id="logCatBar" class="log-cat-bar" role="tablist" aria-label="Log categories"></div>
+          <div id="logSummaryStrip" class="log-summary-strip"></div>
+          <div id="logTimeline" class="log-timeline"></div>
         </div>
       </section>
 
@@ -872,5 +895,21 @@ test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, WS1 mobile she
     assert js.contains("openAssetDetailSheet")
     assert js.contains("exportAssetsCsv")
     assert js.contains("openOtRollupModal")
+    // Verify WS4 Logs & Quick Forms markers
+    assert html.contains("id=\"logLauncherStrip\"")
+    assert html.contains("id=\"logLockoutPin\"")
+    assert html.contains("id=\"logLockoutToggle\"")
+    assert html.contains("id=\"logModeFilter\"")
+    assert html.contains("id=\"logDateFilter\"")
+    assert html.contains("id=\"btnExportLogsCsv\"")
+    assert html.contains("id=\"logCatBar\"")
+    assert html.contains("id=\"logSummaryStrip\"")
+    assert html.contains("id=\"logTimeline\"")
+    assert js.contains("buildUnifiedLogs")
+    assert js.contains("openFiberModal")
+    assert js.contains("submitFiberAdvance")
+    assert js.contains("openLogDetailSheet")
+    assert js.contains("clearLogFilters")
+    assert js.contains("exportLogsCsv")
 }
 

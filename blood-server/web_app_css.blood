@@ -942,6 +942,354 @@ pub fn web_app_css() -> str {
   }
   .asset-detail-actions button, .asset-detail-actions a.btn { flex: 1 1 auto; }
 
+  /* Workspace 4: Logs & Quick Forms */
+  .log-launcher-strip {
+    display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px;
+    min-width: 0;
+  }
+  .log-launcher-secondary {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+    min-width: 0;
+  }
+  .log-launch-btn, button.log-launch-btn {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 48px; padding: 8px 12px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 13px; font-weight: 700; text-align: left; cursor: pointer;
+    box-shadow: var(--shadow); min-width: 0;
+    transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  }
+  .log-launch-btn:hover, button.log-launch-btn:hover {
+    background: var(--alt); border-color: var(--accent);
+  }
+  .log-launch-btn:active, button.log-launch-btn:active { transform: scale(0.98); }
+  .log-launch-btn.sev-danger, .log-launch-btn.sev-crit { border-left: 4px solid var(--danger); }
+  .log-launch-btn.sev-warn { border-left: 4px solid var(--agri); }
+  .log-launch-btn.sev-ok { border-left: 4px solid var(--accent); }
+  .log-launch-btn.sev-info { border-left: 4px solid var(--info); }
+  .log-launch-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0; font-size: 14px; line-height: 1;
+  }
+  .log-launch-main, .log-launch-body {
+    display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  }
+  .log-launch-title {
+    font-size: 13px; font-weight: 800; color: var(--ink); line-height: 1.2;
+  }
+  .log-launch-sub {
+    font-size: 11px; color: var(--muted); line-height: 1.2;
+  }
+  .log-rule-pill, .log-constraint-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 900; text-transform: uppercase;
+    letter-spacing: 0.04em; line-height: 1.2; white-space: nowrap; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--alt); color: var(--ink);
+  }
+  .log-rule-pill.rule-danger, .log-rule-pill.sev-danger, .log-rule-pill.sev-crit,
+  .log-constraint-pill.rule-danger, .log-constraint-pill.sev-danger, .log-constraint-pill.sev-crit {
+    background: var(--danger-soft); border-color: var(--danger); color: var(--danger-ink);
+  }
+  .log-rule-pill.rule-warn, .log-rule-pill.sev-warn,
+  .log-constraint-pill.rule-warn, .log-constraint-pill.sev-warn {
+    background: var(--agri-soft); border-color: var(--agri); color: var(--agri-ink);
+  }
+  .log-rule-pill.rule-ok, .log-rule-pill.sev-ok,
+  .log-constraint-pill.rule-ok, .log-constraint-pill.sev-ok {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink);
+  }
+  .log-rule-pill.rule-info, .log-rule-pill.sev-info,
+  .log-constraint-pill.rule-info, .log-constraint-pill.sev-info {
+    background: var(--info-soft); border-color: var(--info); color: var(--info);
+  }
+
+  /* Pinned Active Lockouts Banner */
+  .log-lockout-pin {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 12px; margin-bottom: 12px; border-radius: var(--radius);
+    border: 1px solid var(--danger); border-left: 5px solid var(--danger);
+    background: var(--danger-soft); color: var(--ink);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-lockout-pin:empty { display: none; }
+  .log-lockout-pin.sev-warn, .log-lockout-pin.has-warn {
+    border-color: var(--agri); border-left-color: var(--agri); background: var(--agri-soft);
+  }
+  .log-lockout-pin.sev-ok, .log-lockout-pin.is-clear {
+    border-color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft);
+  }
+  .log-lockout-pin-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; min-width: 0;
+  }
+  .log-lockout-pin-title {
+    font-size: 12px; font-weight: 900; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--danger-ink);
+  }
+  .log-lockout-pin.sev-warn .log-lockout-pin-title,
+  .log-lockout-pin.has-warn .log-lockout-pin-title { color: var(--agri-ink); }
+  .log-lockout-pin.sev-ok .log-lockout-pin-title,
+  .log-lockout-pin.is-clear .log-lockout-pin-title { color: var(--accent-ink); }
+  .log-lockout-pin-list, .log-lockout-pin-items {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    max-height: 156px; overflow-y: auto; min-width: 0;
+  }
+  .log-lockout-pin-item, .log-pin-item {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 40px; padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--border); border-left: 4px solid var(--danger);
+    background: var(--surface); color: var(--ink);
+    font-size: 12px; font-weight: 700; text-align: left; cursor: pointer;
+    min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .log-lockout-pin-item:hover, .log-pin-item:hover { background: var(--alt); }
+  .log-lockout-pin-item.sev-warn, .log-pin-item.sev-warn { border-left-color: var(--agri); }
+  .log-lockout-pin-item.sev-info, .log-pin-item.sev-info { border-left-color: var(--info); }
+  .log-lockout-countdown, .log-pin-countdown, .log-countdown-pill {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+    font-family: var(--mono); font-size: 10.5px; font-weight: 900;
+    font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0;
+    background: var(--danger-soft); border: 1px solid var(--danger); color: var(--danger-ink);
+  }
+  .log-lockout-countdown.sev-warn, .log-pin-countdown.sev-warn, .log-countdown-pill.sev-warn {
+    background: var(--agri-soft); border-color: var(--agri); color: var(--agri-ink);
+  }
+  .log-lockout-countdown.sev-ok, .log-pin-countdown.sev-ok, .log-countdown-pill.sev-ok {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink);
+  }
+
+  /* Sticky Journal Filter Toolbar */
+  .log-toolbar {
+    position: sticky; top: 56px; z-index: 10;
+    background: var(--surface); padding: 6px 0 10px; margin-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .log-toolbar-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; min-width: 0;
+  }
+  .log-toolbar-top h2 { margin: 0; }
+  .log-search-wrap {
+    flex: 1 1 220px; min-width: 0; display: flex; align-items: center;
+  }
+  #logSearch, .log-search-wrap input {
+    flex: 1 1 220px; min-width: 0; width: 100%;
+  }
+  .log-filter-controls {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+  }
+  .log-filter-controls select, .log-filter-select,
+  #logModeFilter, #logDateRange, #logDateFilter {
+    width: auto; min-width: 128px; min-height: 38px;
+    font-weight: 700; cursor: pointer;
+  }
+  .log-lock-toggle, #logLockoutsToggle, #logLockoutToggle {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 38px; padding: 6px 13px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 12.5px; font-weight: 700; white-space: nowrap; cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .log-lock-toggle:hover, #logLockoutsToggle:hover, #logLockoutToggle:hover {
+    background: var(--alt);
+  }
+  .log-lock-toggle.active, #logLockoutsToggle.active, #logLockoutToggle.active {
+    background: var(--danger-soft); border-color: var(--danger);
+    color: var(--danger-ink); font-weight: 800;
+  }
+  .log-export-btn, #btnExportLogsCsv { white-space: nowrap; }
+
+  .log-cat-bar, #logCatBar {
+    display: flex; align-items: center; gap: 6px;
+    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding: 2px 0 4px; min-width: 0;
+  }
+  .log-cat-bar::-webkit-scrollbar, #logCatBar::-webkit-scrollbar { display: none; }
+  .log-cat-pill {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 38px; padding: 5px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    font-size: 12.5px; font-weight: 700; white-space: nowrap; flex: 0 0 auto;
+    cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .log-cat-pill:hover { background: var(--alt); color: var(--ink); }
+  .log-cat-pill.active {
+    background: var(--accent-soft); border-color: var(--accent);
+    color: var(--accent-ink); font-weight: 800;
+  }
+  .log-cat-cnt, .log-cat-count {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
+    background: var(--alt2); color: var(--muted);
+    font-size: 11px; font-weight: 800; line-height: 1;
+  }
+  .log-cat-pill.active .log-cat-cnt,
+  .log-cat-pill.active .log-cat-count { background: var(--accent); color: #ffffff; }
+
+  .log-summary-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; padding: 6px 10px;
+    border-radius: 8px; background: var(--alt); border: 1px solid var(--border);
+    font-size: 12px; font-weight: 600; color: var(--muted);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-summary-strip:empty { display: none; }
+
+  /* Date-Grouped Chronological Timeline */
+  .log-timeline, #logTimeline, #logJournalList {
+    display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  }
+  .log-date-group {
+    display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .log-date-header, .log-date-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px; border-radius: 8px;
+    background: var(--alt); border: 1px solid var(--border);
+    font-size: 11.5px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--muted); min-width: 0;
+  }
+  .log-date-cnt, .log-date-count {
+    font-family: var(--mono); font-size: 11px; font-weight: 800;
+    padding: 1px 7px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--ink); white-space: nowrap;
+  }
+  .log-entry, .log-entry-card {
+    display: flex; flex-direction: column; gap: 6px;
+    min-height: 60px; padding: 11px 12px; width: 100%;
+    border-radius: var(--radius); border: 1px solid var(--border);
+    border-left: 5px solid var(--border);
+    background: var(--surface); color: var(--ink);
+    box-shadow: var(--shadow); cursor: pointer; text-align: left;
+    min-width: 0; overflow-wrap: anywhere;
+    transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  }
+  .log-entry:hover, .log-entry-card:hover { background: var(--alt); }
+  .log-entry:focus-visible, .log-entry-card:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  .log-entry.sev-danger, .log-entry.sev-crit, .log-entry.sev-err,
+  .log-entry-card.sev-danger, .log-entry-card.sev-crit, .log-entry-card.sev-err {
+    border-left-color: var(--danger); background: rgba(198, 40, 40, 0.03);
+  }
+  .log-entry.sev-danger:hover, .log-entry.sev-crit:hover, .log-entry.sev-err:hover,
+  .log-entry-card.sev-danger:hover, .log-entry-card.sev-crit:hover, .log-entry-card.sev-err:hover {
+    background: var(--danger-soft);
+  }
+  .log-entry.sev-warn, .log-entry-card.sev-warn {
+    border-left-color: var(--agri); background: rgba(217, 119, 6, 0.03);
+  }
+  .log-entry.sev-warn:hover, .log-entry-card.sev-warn:hover { background: var(--agri-soft); }
+  .log-entry.sev-ok, .log-entry-card.sev-ok { border-left-color: var(--accent); }
+  .log-entry.sev-info, .log-entry-card.sev-info { border-left-color: var(--info); }
+
+  .log-entry-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 8px; min-width: 0;
+  }
+  .log-entry-head > * { min-width: 0; }
+  .log-entry-title {
+    font-size: 14px; font-weight: 800; color: var(--ink); line-height: 1.3;
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-entry-detail {
+    font-size: 12.5px; color: var(--ink); line-height: 1.4;
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-entry-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px;
+    font-size: 11.5px; color: var(--muted); min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-entry-badges {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;
+  }
+  .log-cat-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 6px;
+    font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.04em; white-space: nowrap;
+    background: var(--alt); border: 1px solid var(--border); color: var(--ink);
+  }
+  .log-entry-actions {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    margin-top: 2px; min-width: 0;
+  }
+  .log-empty {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 10px; padding: 26px 18px;
+    border-radius: var(--radius); border: 2px dashed var(--border);
+    background: var(--alt); color: var(--muted);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-empty h3, .log-empty strong { margin: 0; color: var(--ink); font-size: 15px; }
+  .log-empty p { margin: 0; max-width: 460px; font-size: 13px; line-height: 1.45; }
+
+  /* Log Detail Sheet Grid, Hash-Chain Box & Actions */
+  .log-detail-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px; margin: 10px 0 14px; min-width: 0;
+  }
+  .log-detail-grid > div, .log-detail-item {
+    padding: 8px 10px; border-radius: 8px;
+    background: var(--alt); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-detail-item.full { grid-column: 1 / -1; }
+  .log-detail-label, .log-detail-k {
+    font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted);
+  }
+  .log-detail-val, .log-detail-v {
+    font-size: 13px; font-weight: 700; color: var(--ink);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-hash-box {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 8px 10px; margin: 8px 0; border-radius: 8px;
+    background: var(--alt); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11.5px; color: var(--ink);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .log-hash-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;
+  }
+  .log-hash-pill {
+    display: inline-block; padding: 2px 6px; border-radius: 5px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px; color: var(--ink);
+    max-width: 100%; overflow-wrap: anywhere;
+  }
+  .log-detail-actions {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    min-width: 0;
+  }
+  .log-detail-actions button, .log-detail-actions a.btn {
+    flex: 1 1 auto; min-height: 48px;
+  }
+
+  /* AMOLED Dark Overrides for Workspace 4 */
+  body.amoled .log-toolbar { background: var(--surface); }
+  body.amoled .log-entry.sev-danger, body.amoled .log-entry.sev-crit, body.amoled .log-entry.sev-err,
+  body.amoled .log-entry-card.sev-danger, body.amoled .log-entry-card.sev-crit, body.amoled .log-entry-card.sev-err {
+    background: rgba(248, 81, 73, 0.09);
+  }
+  body.amoled .log-entry.sev-warn, body.amoled .log-entry-card.sev-warn {
+    background: rgba(245, 158, 11, 0.09);
+  }
+  body.amoled .log-lockout-pin { background: #1c0b0d; }
+  body.amoled .log-lockout-pin.sev-warn, body.amoled .log-lockout-pin.has-warn { background: #1f1606; }
+  body.amoled .log-lockout-pin.sev-ok, body.amoled .log-lockout-pin.is-clear { background: #0a1f12; }
+  body.amoled .log-lockout-pin-item, body.amoled .log-pin-item,
+  body.amoled .log-hash-box { background: #000000; border-color: var(--border); }
+  body.amoled .log-hash-pill { background: var(--surface); }
+
   /* Map & 3D Split Layout (Workspace 2 Mobile-First GIS/3D Planner) */
   .map-split { display: grid; grid-template-columns: 1fr 360px; gap: 14px; align-items: start; }
   .map-main-col { min-width: 0; }
@@ -1459,11 +1807,56 @@ pub fn web_app_css() -> str {
   body.sunlight .st-low,
   body.sunlight .st-warn,
   body.sunlight .st-ot,
-  body.sunlight .st-clear {
+  body.sunlight .st-clear,
+  body.sunlight .log-launch-btn,
+  body.sunlight .log-rule-pill,
+  body.sunlight .log-constraint-pill,
+  body.sunlight .log-cat-chip,
+  body.sunlight .log-lockout-pin,
+  body.sunlight .log-lockout-pin-item,
+  body.sunlight .log-pin-item,
+  body.sunlight .log-lockout-countdown,
+  body.sunlight .log-pin-countdown,
+  body.sunlight .log-countdown-pill,
+  body.sunlight .log-cat-pill,
+  body.sunlight .log-lock-toggle,
+  body.sunlight .log-summary-strip,
+  body.sunlight .log-date-header,
+  body.sunlight .log-date-hdr,
+  body.sunlight .log-date-cnt,
+  body.sunlight .log-date-count,
+  body.sunlight .log-entry,
+  body.sunlight .log-entry-card,
+  body.sunlight .log-empty,
+  body.sunlight .log-detail-grid > div,
+  body.sunlight .log-detail-item,
+  body.sunlight .log-hash-box,
+  body.sunlight .log-hash-pill {
     border-width: 2px;
   }
-  body.sunlight .asset-card {
+  body.sunlight .asset-card,
+  body.sunlight .log-entry,
+  body.sunlight .log-entry-card,
+  body.sunlight .log-lockout-pin,
+  body.sunlight .log-lockout-pin-item,
+  body.sunlight .log-pin-item {
     border-left-width: 6px;
+  }
+  body.sunlight .log-toolbar {
+    border-bottom-width: 2px;
+    border-bottom-color: #000000;
+  }
+  body.sunlight .log-entry.sev-danger,
+  body.sunlight .log-entry.sev-crit,
+  body.sunlight .log-entry.sev-err,
+  body.sunlight .log-entry-card.sev-danger,
+  body.sunlight .log-entry-card.sev-crit,
+  body.sunlight .log-entry-card.sev-err {
+    background: #fff5f5;
+  }
+  body.sunlight .log-entry.sev-warn,
+  body.sunlight .log-entry-card.sev-warn {
+    background: #fffbeb;
   }
   body.sunlight .muted,
   body.sunlight .kpi-label,
@@ -1476,7 +1869,14 @@ pub fn web_app_css() -> str {
   body.sunlight .asset-card-sub,
   body.sunlight .asset-summary-strip,
   body.sunlight .asset-detail-label,
-  body.sunlight .asset-detail-k {
+  body.sunlight .asset-detail-k,
+  body.sunlight .log-launch-sub,
+  body.sunlight .log-summary-strip,
+  body.sunlight .log-date-header,
+  body.sunlight .log-date-hdr,
+  body.sunlight .log-entry-meta,
+  body.sunlight .log-detail-label,
+  body.sunlight .log-detail-k {
     color: var(--muted);
     font-weight: 700;
   }
@@ -1789,6 +2189,58 @@ pub fn web_app_css() -> str {
       min-height: 48px; flex: 1 1 46%; font-size: 14px;
     }
 
+    /* Workspace 4: Mobile Logs & Quick Forms (<820px) */
+    .log-launcher-strip {
+      flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+      scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch;
+      padding: 2px 0 8px;
+    }
+    .log-launcher-strip::-webkit-scrollbar { display: none; }
+    .log-launch-btn, button.log-launch-btn {
+      flex: 0 0 auto; scroll-snap-align: start;
+      min-height: 48px; padding: 8px 12px;
+    }
+    .log-lockout-pin-list, .log-lockout-pin-items {
+      flex-direction: column; flex-wrap: nowrap; max-height: 180px;
+    }
+    .log-lockout-pin-item, .log-pin-item {
+      width: 100%; min-height: 44px;
+    }
+    .log-toolbar {
+      top: 52px; z-index: 12; padding: 8px 0;
+    }
+    .log-toolbar-top { flex-direction: column; align-items: stretch; }
+    #logSearch, .log-search-wrap {
+      flex: 1 1 auto; width: 100%; min-width: 0;
+    }
+    .log-filter-controls {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px; width: 100%;
+    }
+    .log-filter-controls select, .log-filter-controls button, .log-filter-controls a.btn,
+    .log-filter-select, .log-lock-toggle,
+    #logModeFilter, #logDateRange, #logDateFilter,
+    #logLockoutsToggle, #logLockoutToggle, #btnExportLogsCsv {
+      width: 100%; min-width: 0; min-height: 48px; font-size: 14px;
+    }
+    .log-cat-bar, #logCatBar {
+      flex-wrap: nowrap; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch;
+      padding: 2px 0 8px;
+    }
+    .log-cat-pill {
+      min-height: 44px; padding: 6px 14px; font-size: 13.5px;
+      scroll-snap-align: start; flex: 0 0 auto;
+    }
+    .log-entry, .log-entry-card {
+      min-height: 60px; padding: 12px; gap: 7px;
+    }
+    .log-entry-actions button, .log-entry-actions a.btn {
+      min-height: 48px; flex: 1 1 auto; font-size: 14px;
+    }
+    .log-detail-actions button, .log-detail-actions a.btn {
+      min-height: 48px; flex: 1 1 46%; font-size: 14px;
+    }
+
     /* Floating Toast Above Bottom Nav & FAB */
     .toast-host, .toast-stack {
       left: 50%; right: auto; transform: translateX(-50%);
@@ -1804,6 +2256,9 @@ pub fn web_app_css() -> str {
     .qf-icon { width: 28px; height: 28px; font-size: 11px; }
     .asset-detail-grid { grid-template-columns: 1fr; }
     .asset-card-head { flex-wrap: wrap; }
+    .log-detail-grid { grid-template-columns: 1fr; }
+    .log-entry-head { flex-wrap: wrap; }
+    .log-detail-actions button, .log-detail-actions a.btn { flex: 1 1 100%; }
   }
 </style>
 """

@@ -1450,3 +1450,250 @@ test "WS3 draw and Plasma Runtime/Mirror across 3 themes (Daylight/Sunlight/AMOL
     assert_runtime_renders(move rt_amoled, port)
 }
 
+test "WS4 3-way OpsView switching, unified chronological logs merge, category/search/mode/date/Lockouts Only filtering, and Today/Yesterday date grouping" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Add a yesterday field note + an Agritourism note + an audit event to exercise all categories & date groups
+    let yest = add_iso_days(s.ledger.today, -1)
+    s.ledger.field_logs.push(agri_core.FieldLog { id: "fl-yest", mode: .Production, created_at: yest.clone(), note: "[OBS] Checked irrigation manifold" })
+    s.ledger.field_logs.push(agri_core.FieldLog { id: "fl-agri", mode: .Agritourism, created_at: s.ledger.today.clone(), note: "[OBS] Visitor trail signage verified" })
+    let _ = agri_core.append_audit_event(mut s.ledger, "operator", "record_vet_treatment", "steer-104", "Audit test vet lock")
+
+    // 3-way OpsView switching
+    assert s.ops_view is .Dashboard
+    on(mut s, .SetOpsView(.Assets), mut cmds)
+    assert s.ops_view is .Assets
+    on(mut s, .SetOpsView(.Logs), mut cmds)
+    assert s.ops_view is .Logs
+    on(mut s, .OpenLogsJournal(.SprayPhi), mut cmds)
+    assert (s.tab is .Ops) && (s.ops_view is .Logs) && (s.log_category is .SprayPhi)
+
+    // Date group headers
+    assert log_date_header(s.ledger.today, s.ledger.today).contains("Today")
+    assert log_date_header(s.ledger.today, yest).contains("Yesterday")
+    assert log_date_header(s.ledger.today, "2026-05-10") == "2026-05-10"
+
+    // Category filtering across all 9 categories
+    on(mut s, .ClearLogFilters, mut cmds)
+    let total = count_all_logs(s)
+    assert total >= 15
+    assert count_filtered_logs(s) == total
+
+    on(mut s, .SetLogCategory(.SprayPhi), mut cmds)
+    assert count_filtered_logs(s) == 1
+    on(mut s, .SetLogCategory(.LivestockVet), mut cmds)
+    assert count_filtered_logs(s) == 2 // 1 vet + 1 paddock_move
+    on(mut s, .SetLogCategory(.TrailAda), mut cmds)
+    assert count_filtered_logs(s) == 1
+    on(mut s, .SetLogCategory(.FiberMoisture), mut cmds)
+    assert count_filtered_logs(s) == 1
+    on(mut s, .SetLogCategory(.Mycology), mut cmds)
+    assert count_filtered_logs(s) == 6
+    on(mut s, .SetLogCategory(.Notes), mut cmds)
+    assert count_filtered_logs(s) == 2
+    on(mut s, .SetLogCategory(.Audit), mut cmds)
+    assert count_filtered_logs(s) == 1
+    on(mut s, .SetLogCategory(.HarvestField), mut cmds)
+    assert count_filtered_logs(s) == 4 // 4 seeded CTEs
+
+    // Mode filtering: Agritourism returns trail + agri field note
+    on(mut s, .ClearLogFilters, mut cmds)
+    on(mut s, .SetLogModeFilter(.Agritourism), mut cmds)
+    assert count_filtered_logs(s) == 2
+
+    // Date range filtering: Today excludes yesterday (fl-yest), pm-1 (05-28), vet-1 (05-25), older CTEs
+    on(mut s, .ClearLogFilters, mut cmds)
+    on(mut s, .SetLogDateRange(.Today), mut cmds)
+    let td_cnt = count_filtered_logs(s)
+    assert td_cnt > 0 && td_cnt < total
+    on(mut s, .SetLogDateRange(.Days7), mut cmds)
+    assert count_filtered_logs(s) > td_cnt
+    on(mut s, .SetLogDateRange(.Days30), mut cmds)
+    assert count_filtered_logs(s) >= td_cnt
+
+    // Lockouts Only + case-insensitive search
+    on(mut s, .ClearLogFilters, mut cmds)
+    on(mut s, .ToggleLogLockoutsOnly, mut cmds)
+    assert s.log_lockouts_only
+    let lo_cnt = count_filtered_logs(s)
+    assert lo_cnt >= 3 // spray-1, vet-1, pm-1 (steer-104 active vet lock), audit vet
+    on(mut s, .EditLogQuery("SPINOSAD"), mut cmds)
+    assert count_filtered_logs(s) == 1
+    on(mut s, .ClearLogFilters, mut cmds)
+    assert !s.log_lockouts_only && s.log_query == "" && (s.log_category is .All)
+}
+
+test "WS4 AdaTrail and FiberAdvance constraint-aware Quick Forms (ADA >8% block vs <=8% accept, Fiber >14% baling block vs 13.4% accept vs 14-16% decortication warn + outbox)" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // 1. AdaTrail Quick Form: >8.0% hard-block
+    let tr0 = s.ledger.trails.len()
+    let ob0 = s.ledger.outbox.len()
+    on(mut s, .OpenQuickForm(.AdaTrail), mut cmds)
+    assert s.active_qf is .AdaTrail
+    on(mut s, .QfSetTrailName("Steep Ridge Path"), mut cmds)
+    on(mut s, .QfSetTrailLen("180.0"), mut cmds)
+    on(mut s, .QfSetTrailGrade("10.5"), mut cmds)
+    on(mut s, .SubmitQfAdaTrail, mut cmds)
+    assert s.active_qf is .AdaTrail // remains open on hard block
+    assert s.error_banner.contains("ADA TRAIL BLOCKED")
+    assert s.ledger.trails.len() == tr0
+    assert s.ledger.outbox.len() == ob0
+
+    // Step grade down to <=8.0% -> succeeds and appends trails outbox
+    on(mut s, .QfSetTrailGrade("7.5"), mut cmds)
+    on(mut s, .QfStepTrailGrade(-1.0), mut cmds)
+    assert s.qf_trail_grade == "6.5"
+    on(mut s, .SubmitQfAdaTrail, mut cmds)
+    assert s.active_qf is .None
+    assert s.error_banner == ""
+    assert s.ledger.trails.len() == tr0 + 1
+    assert s.ledger.outbox.len() == ob0 + 1
+    assert s.ledger.outbox[ob0].entity_type == "trails"
+
+    // 2. FiberAdvance Quick Form: set up a stage 1 (DRIED) fiber lot to test stage 2 baling >14.0% block vs 13.4% accept
+    s.ledger.fibers.push(agri_core.FiberLot { id: "fib-bale", tlc: "FIB-HEMP-2026-02", stage_idx: 1, input_kg: 100.0, moisture_pct: 15.2, bast_kg: 28.0, tow_kg: 12.0, hurd_kg: 56.0, dust_kg: 3.5 })
+    on(mut s, .OpenQuickForm(.FiberAdvance), mut cmds)
+    assert s.active_qf is .FiberAdvance
+    on(mut s, .QfSetFiberId("fib-bale"), mut cmds)
+    on(mut s, .QfSetFiberMoist("15.2"), mut cmds)
+    on(mut s, .SubmitQfFiberAdvance, mut cmds)
+    assert s.active_qf is .FiberAdvance // blocked at >14% baling ceiling
+    assert s.error_banner.contains("MOISTURE GATE BLOCKED")
+    assert s.ledger.fibers[1].stage_idx == 1
+
+    // Lower moisture to 13.4% (within 12-14% baling band) -> succeeds & queues "fibers" outbox
+    on(mut s, .QfSetFiberMoist("13.6"), mut cmds)
+    on(mut s, .QfStepFiberMoist(-0.2), mut cmds)
+    assert s.qf_fiber_moist == "13.4"
+    on(mut s, .SubmitQfFiberAdvance, mut cmds)
+    assert s.active_qf is .None
+    assert s.error_banner == ""
+    assert s.ledger.fibers[1].stage_idx == 2
+    assert s.ledger.outbox.len() == ob0 + 2
+    assert s.ledger.outbox[ob0 + 1].entity_type == "fibers"
+
+    // Advance stage 2 -> stage 3 (DECORTICATED) at 12.5% (outside 14-16% optimal window) -> succeeds with decortication warning & queues "fibers" outbox
+    on(mut s, .OpenQuickForm(.FiberAdvance), mut cmds)
+    on(mut s, .QfSetFiberId("fib-bale"), mut cmds)
+    on(mut s, .QfSetFiberMoist("12.5"), mut cmds)
+    on(mut s, .SubmitQfFiberAdvance, mut cmds)
+    assert s.active_qf is .None
+    assert s.ledger.fibers[1].stage_idx == 3
+    assert s.ledger.fibers[1].warning.contains("DECORTICATION WARNING")
+    assert s.status_banner.contains("DECORTICATION WARNING")
+    assert s.ledger.outbox.len() == ob0 + 3
+    assert s.ledger.outbox[ob0 + 2].entity_type == "fibers"
+}
+
+test "WS4 Log Detail selection, JumpToLogAsset, Repeat Log, Inspect on Map, and overlay cleanup on SetTab/SetOpsView" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    on(mut s, .OpenLogsJournal(.All), mut cmds)
+    on(mut s, .OpenLogDetail(.Spray, "spray-1"), mut cmds)
+    assert (s.log_sel_kind is .Spray) && s.log_sel_id == "spray-1"
+
+    // Jump to Asset switches OpsView to .Assets and opens Asset Detail
+    on(mut s, .JumpToLogAsset(.Bed, "bed-2"), mut cmds)
+    assert (s.tab is .Ops) && (s.ops_view is .Assets)
+    assert (s.log_sel_kind is .None) && s.log_sel_id == ""
+    assert (s.asset_sel_kind is .Bed) && s.asset_sel_id == "bed-2"
+
+    // Repeat Log from Log Detail opens matching QuickForm and clears log_sel_kind
+    on(mut s, .OpenLogsJournal(.LivestockVet), mut cmds)
+    on(mut s, .OpenLogDetail(.Vet, "vet-1"), mut cmds)
+    assert (s.log_sel_kind is .Vet) && s.log_sel_id == "vet-1"
+    on(mut s, .OpenQuickForm(.VetTreatment), mut cmds)
+    assert (s.active_qf is .VetTreatment) && (s.log_sel_kind is .None) && s.log_sel_id == ""
+    on(mut s, .CloseQuickForm, mut cmds)
+
+    // Inspect on Map from Trail log jumps to Map3D and clears log_sel_kind
+    on(mut s, .OpenLogDetail(.Trail, "tr-1"), mut cmds)
+    on(mut s, .InspectAssetOnMap(.Trail, "tr-1"), mut cmds)
+    assert (s.tab is .Map3D) && (s.map_sel_kind is .Trail) && s.map_sel_id == "tr-1" && (s.log_sel_kind is .None)
+
+    // SetOpsView away from .Logs clears log_sel_kind; SetTab clears log_sel_kind
+    on(mut s, .OpenLogsJournal(.All), mut cmds)
+    on(mut s, .OpenLogDetail(.Fiber, "fib-1"), mut cmds)
+    assert s.log_sel_kind is .Fiber
+    on(mut s, .SetOpsView(.Dashboard), mut cmds)
+    assert (s.log_sel_kind is .None) && s.log_sel_id == ""
+
+    on(mut s, .OpenLogsJournal(.All), mut cmds)
+    on(mut s, .OpenLogDetail(.Lot, "blk-1"), mut cmds)
+    assert s.log_sel_kind is .Lot
+    on(mut s, .SetTab(.Csa), mut cmds)
+    assert (s.tab is .Csa) && (s.log_sel_kind is .None) && s.log_sel_id == ""
+}
+
+test "WS4 draw and Plasma Runtime/Mirror across 3 themes (Daylight/Sunlight/AMOLED), Portrait & Landscape, keyboard open (300dp), Log Detail Sheet, AdaTrail & FiberAdvance Quick Forms, and 6-variant Tab preservation" {
+    let port360 = native.Env { platform: .Android, width: 360.0, height: 800.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 0.0 }
+    let port_kb = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 300.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0, keyboard: 0.0 }
+
+    let cmds = native.Cmds<Msg> {}
+    let base = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let _ = agri_core.append_audit_event(mut base.ledger, "operator", "record_vet_treatment", "steer-104", "Audit hash preview")
+
+    // Verify 6-variant Tab enum preserved untouched
+    let all_tabs: Vec<Tab> = [.Ops, .Dag, .Map3D, .Csa, .Agent, .Config]
+    assert all_tabs.len() == 6
+
+    let v = native.View.new<Msg>()
+    let themes: Vec<ThemeMode> = [.Daylight, .Sunlight, .AmoledDark]
+    let cats: Vec<LogCategory> = [.All, .SprayPhi, .HarvestField, .LivestockVet, .TrailAda, .FiberMoisture, .Mycology, .Notes, .Audit]
+
+    for tm in themes {
+        let s = base.clone()
+        on(mut s, .SetTheme(tm), mut cmds)
+        on(mut s, .OpenLogsJournal(.All), mut cmds)
+
+        for cat in cats {
+            on(mut s, .SetLogCategory(cat), mut cmds)
+            v.start(port360); draw(s, mut v); v.finish()
+            v.start(land); draw(s, mut v); v.finish()
+        }
+
+        // Portrait Log Detail Sheet (FAB hidden, keyboard open) & Landscape 2-pane inspector
+        on(mut s, .SetLogCategory(.All), mut cmds)
+        on(mut s, .OpenLogDetail(.Spray, "spray-1"), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .OpenLogDetail(.Vet, "vet-1"), mut cmds)
+        v.start(land); draw(s, mut v); v.finish()
+        on(mut s, .CloseLogDetail, mut cmds)
+
+        // New WS4 Quick Forms (.AdaTrail + .FiberAdvance) with keyboard open
+        on(mut s, .OpenQuickForm(.AdaTrail), mut cmds)
+        on(mut s, .QfSetTrailGrade("10.5"), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .OpenQuickForm(.FiberAdvance), mut cmds)
+        on(mut s, .QfSetFiberMoist("15.5"), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .CloseQuickForm, mut cmds)
+    }
+
+    // Full Plasma Runtime + Mirror commit checks
+    let rt_day = base.clone()
+    on(mut rt_day, .OpenLogsJournal(.All), mut cmds)
+    on(mut rt_day, .OpenLogDetail(.Spray, "spray-1"), mut cmds)
+    assert_runtime_renders(move rt_day, port_kb)
+
+    let rt_sun = base.clone()
+    on(mut rt_sun, .SetTheme(.Sunlight), mut cmds)
+    on(mut rt_sun, .OpenLogsJournal(.All), mut cmds)
+    on(mut rt_sun, .OpenLogDetail(.Vet, "vet-1"), mut cmds)
+    assert_runtime_renders(move rt_sun, land)
+
+    let rt_amoled = base.clone()
+    on(mut rt_amoled, .SetTheme(.AmoledDark), mut cmds)
+    on(mut rt_amoled, .OpenQuickForm(.AdaTrail), mut cmds)
+    assert_runtime_renders(move rt_amoled, port360)
+
+    let rt_fiber = base.clone()
+    on(mut rt_fiber, .OpenQuickForm(.FiberAdvance), mut cmds)
+    assert_runtime_renders(move rt_fiber, port_kb)
+}
+
