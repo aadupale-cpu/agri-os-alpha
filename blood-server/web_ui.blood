@@ -406,11 +406,31 @@ priv fn html_body_shell_part2() -> str {
       <!-- 3. ASSETS REGISTRY -->
       <section id="view-assets" class="view">
         <div class="card">
-          <div class="card-head">
-            <h2>farmOS Asset Registry</h2>
-            <input id="assetSearch" type="search" placeholder="Filter assets..." style="min-width:240px" oninput="renderAssetsView()" />
+          <div class="asset-toolbar">
+            <div class="asset-toolbar-top">
+              <h2>farmOS Asset Registry</h2>
+              <div class="asset-controls">
+                <button type="button" id="btnAddAsset" class="primary sm" onclick="openAddAssetModal()">+ Add Asset</button>
+                <button type="button" id="btnExportAssetsCsv" class="sm" onclick="exportAssetsCsv()">Export CSV</button>
+              </div>
+            </div>
+            <div class="asset-toolbar-top">
+              <div class="asset-search-wrap">
+                <input id="assetSearch" type="search" placeholder="Search ID, name, crop, species, TLC, RFID, paddock, room..." oninput="renderAssetsView()" />
+              </div>
+              <div class="asset-controls">
+                <button type="button" id="assetAlertToggle" class="asset-alert-toggle" onclick="toggleAssetAlerts()" aria-pressed="false">Alerts Only</button>
+                <select id="assetSort" class="asset-sort-select" aria-label="Sort assets" onchange="onAssetSortChange(this.value)">
+                  <option value="alerts">Sort: Alerts First</option>
+                  <option value="name">Sort: Name A-Z</option>
+                  <option value="type">Sort: Type</option>
+                  <option value="metric">Sort: Key Metric</option>
+                </select>
+              </div>
+            </div>
           </div>
-          <div id="assetTabBar" class="tab-bar"></div>
+          <div id="assetTabBar" class="asset-cat-bar" role="tablist" aria-label="Asset categories"></div>
+          <div id="assetSummaryStrip" class="asset-summary-strip"></div>
           <div id="assetTabBody"></div>
         </div>
       </section>
@@ -840,5 +860,17 @@ test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, WS1 mobile she
     assert js.contains("gis-dropzone")
     assert js.contains("measurePts")
     assert js.contains("focusStructure3d")
+    // Verify WS3 Unified Asset Registry markers
+    assert html.contains("id=\"assetAlertToggle\"")
+    assert html.contains("id=\"assetSort\"")
+    assert html.contains("id=\"btnAddAsset\"")
+    assert html.contains("id=\"btnExportAssetsCsv\"")
+    assert html.contains("id=\"assetSummaryStrip\"")
+    assert js.contains("asset-card-list")
+    assert js.contains("buildUnifiedAssets")
+    assert js.contains("openAddAssetModal")
+    assert js.contains("openAssetDetailSheet")
+    assert js.contains("exportAssetsCsv")
+    assert js.contains("openOtRollupModal")
 }
 

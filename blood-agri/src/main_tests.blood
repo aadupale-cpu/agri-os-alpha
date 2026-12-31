@@ -1099,3 +1099,354 @@ test "WS2 Map3D draw and Plasma Runtime/Mirror across 3 themes, orientations, pe
     assert_runtime_renders(move rt_amoled, port)
 }
 
+test "WS3 unified assets search, category pills, and Alerts Only compliance filtering across all 6 asset classes" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Default boots cleanly into .Dashboard
+    assert s.ops_view is .Dashboard
+    let total0 = count_all_assets(s)
+    // Seeded: 4 beds + 3 animals + 2 benches + 2 structures + 8 lots + 1 fiber = 20
+    assert total0 == 20
+
+    // Open Assets Registry via 7th KPI card / switcher
+    on(mut s, .OpenAssetsRegistry(.All), mut cmds)
+    assert s.tab is .Ops
+    assert s.ops_view is .Assets
+    assert count_filtered_assets(s) == 20
+
+    // Category pills isolate each of the 6 asset classes
+    on(mut s, .SetAssetCategory(.Beds), mut cmds)
+    assert count_filtered_assets(s) == 4
+    on(mut s, .SetAssetCategory(.Livestock), mut cmds)
+    assert count_filtered_assets(s) == 3
+    on(mut s, .SetAssetCategory(.Nursery), mut cmds)
+    assert count_filtered_assets(s) == 2
+    on(mut s, .SetAssetCategory(.Structures), mut cmds)
+    assert count_filtered_assets(s) == 2
+    on(mut s, .SetAssetCategory(.Lots), mut cmds)
+    assert count_filtered_assets(s) == 9 // 8 LotNodes + 1 FiberLot
+    on(mut s, .SetAssetCategory(.OtRfid), mut cmds)
+    assert count_filtered_assets(s) == 0
+
+    // Case-insensitive search (to_ascii_lower) by ID, name, paddock, and TLC
+    on(mut s, .SetAssetCategory(.All), mut cmds)
+    on(mut s, .EditAssetQuery("BED-2"), mut cmds)
+    assert count_filtered_assets(s) == 1
+    on(mut s, .EditAssetQuery("north pasture b"), mut cmds)
+    assert count_filtered_assets(s) == 1
+    on(mut s, .EditAssetQuery("TASTING PAVILION"), mut cmds)
+    assert count_filtered_assets(s) == 1
+    on(mut s, .EditAssetQuery("wols-blk-lm11"), mut cmds)
+    assert count_filtered_assets(s) == 1
+    on(mut s, .EditAssetQuery("fib-hemp-2026-01"), mut cmds)
+    assert count_filtered_assets(s) == 1
+    on(mut s, .ClearAssetQuery, mut cmds)
+    assert s.asset_query == ""
+
+    // Seeded Alerts Only: bed-2 (PHI/REI), lab-1 (Biosecurity), steer-104 (Vet), b-1 (Prop Bench 1 >= 85%) = 4
+    on(mut s, .ToggleAssetAlertsOnly, mut cmds)
+    assert s.asset_alerts_only
+    assert count_alert_assets(s) == 4
+    assert count_filtered_assets(s) == 4
+
+    // Flag a lot contaminated, raise fiber moisture >14%, and add an OT climate breach -> +3 alerts = 7
+    s.ledger.lots[0].health = "contaminated"
+    s.ledger.fibers[0].moisture_pct = 15.2
+    on(mut s, .SampleClimateWindow, mut cmds)
+    assert s.climate_rollups.len() == 1
+    assert count_alert_assets(s) == 7
+    assert count_filtered_assets(s) == 7
+}
+
+test "WS3 contextual quick actions from Asset Detail route to Spray/Harvest/Map, Weight/Move/Vet, Bench Allocate, GLB/STEP Export, and Flush/Contam/ZPL" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    on(mut s, .OpenAssetsRegistry(.All), mut cmds)
+
+    // Bed contextual actions: Spray, Harvest, Inspect on Map
+    on(mut s, .OpenAssetDetail(.Bed, "bed-2"), mut cmds)
+    assert (s.asset_sel_kind is .Bed) && s.asset_sel_id == "bed-2"
+    on(mut s, .OpenSprayForBed("bed-2"), mut cmds)
+    assert (s.active_qf is .Spray) && s.qf_spray_bed == "bed-2" && (s.asset_sel_kind is .None)
+    on(mut s, .OpenHarvestForBed("bed-1"), mut cmds)
+    assert (s.active_qf is .Harvest) && s.qf_harvest_bed == "bed-1"
+    on(mut s, .InspectAssetOnMap(.Bed, "bed-2"), mut cmds)
+    assert (s.tab is .Map3D) && (s.map_sel_kind is .Bed) && s.map_sel_id == "bed-2" && (s.active_qf is .None)
+
+    // Animal contextual actions: Weight, Paddock Move, Vet Treatment
+    on(mut s, .OpenAssetsRegistry(.Livestock), mut cmds)
+    on(mut s, .OpenAssetDetail(.Animal, "steer-104"), mut cmds)
+    on(mut s, .OpenWeightForAnimal("steer-104"), mut cmds)
+    assert (s.active_qf is .Weight) && s.qf_animal_id == "steer-104" && (s.asset_sel_kind is .None)
+    on(mut s, .OpenPaddockMoveForAnimal("coop-a"), mut cmds)
+    assert (s.active_qf is .PaddockMove) && s.qf_animal_id == "coop-a"
+    on(mut s, .OpenVetForAnimal("steer-104"), mut cmds)
+    assert (s.active_qf is .VetTreatment) && s.qf_animal_id == "steer-104"
+    on(mut s, .CloseQuickForm, mut cmds)
+
+    // Nursery Bench contextual quick allocate + legacy AddBenchAlloc both append bench_allocations HLC outbox
+    let bn0 = s.ledger.benches.len()
+    let ob0 = s.ledger.outbox.len()
+    on(mut s, .EditAllocBenchCm2("1500.0"), mut cmds)
+    on(mut s, .EditAllocBenchCrop("Herb Plugs"), mut cmds)
+    on(mut s, .SubmitBenchQuickAlloc("b-2"), mut cmds)
+    assert s.ledger.benches.len() == bn0 + 1
+    assert s.ledger.outbox.len() == ob0 + 1
+    assert s.ledger.outbox[ob0].entity_type == "bench_allocations"
+
+    on(mut s, .AddBenchAlloc, mut cmds)
+    assert s.ledger.benches.len() == bn0 + 2
+    assert s.ledger.outbox.len() == ob0 + 2
+    assert s.ledger.outbox[ob0 + 1].entity_type == "bench_allocations"
+
+    // Structure contextual actions: Map inspect, .GLB, .STEP
+    let exp0 = s.export_seq
+    on(mut s, .ExportStructureGlb("st-2"), mut cmds)
+    assert s.export_seq == exp0 + 1 && s.export_args.contains("st-2.glb")
+    on(mut s, .ExportStructureStep("st-2"), mut cmds)
+    assert s.export_seq == exp0 + 2 && s.export_args.contains("st-2.step")
+    on(mut s, .InspectAssetOnMap(.Structure, "st-2"), mut cmds)
+    assert (s.tab is .Map3D) && s.selected_structure_id == "st-2"
+
+    // Lot contextual actions: Flush, Contam, Print ZPL, Share ZPL, Trace DAG (must close detail sheet!)
+    on(mut s, .OpenAssetsRegistry(.Lots), mut cmds)
+    on(mut s, .OpenAssetDetail(.Lot, "blk-1"), mut cmds)
+    assert (s.asset_sel_kind is .Lot) && s.asset_sel_id == "blk-1"
+    on(mut s, .InspectLotOnDag("blk-1"), mut cmds)
+    assert (s.tab is .Dag) && s.selected_lot_id == "blk-1" && (s.asset_sel_kind is .None) && s.asset_sel_id == "" && !s.add_asset_open && !s.asset_qr_open
+
+    // Switching tabs via SetTab also clears any open asset detail/add/QR sheet
+    on(mut s, .OpenAssetsRegistry(.Beds), mut cmds)
+    on(mut s, .OpenAssetDetail(.Bed, "bed-2"), mut cmds)
+    on(mut s, .SetTab(.Csa), mut cmds)
+    assert (s.tab is .Csa) && (s.asset_sel_kind is .None) && s.asset_sel_id == "" && !s.add_asset_open && !s.asset_qr_open
+
+    on(mut s, .OpenFlushForLot("blk-1"), mut cmds)
+    assert (s.active_qf is .Flush) && s.qf_lot_id == "blk-1"
+    on(mut s, .OpenContamForLot("blk-1"), mut cmds)
+    assert (s.active_qf is .Contamination) && s.qf_lot_id == "blk-1"
+    on(mut s, .CloseQuickForm, mut cmds)
+
+    let pr0 = s.print_seq
+    on(mut s, .PrintZplForLot("blk-1"), mut cmds)
+    assert s.print_seq == pr0 + 1 && s.print_zpl.contains("WOLS-BLK-LM11")
+    on(mut s, .ShareZplForLot("blk-1"), mut cmds)
+    assert s.export_seq == exp0 + 3 && s.export_args.contains("WOLS-BLK-LM11.zpl")
+
+    // FiberLot contextual action: Advance stage + fiber_lots HLC outbox
+    let ob_pre_fib = s.ledger.outbox.len()
+    on(mut s, .EditFiberMoist("14.8"), mut cmds)
+    on(mut s, .AdvanceFiberLot("fib-1"), mut cmds)
+    assert s.ledger.fibers[0].stage_idx == 3
+    assert s.ledger.outbox.len() == ob_pre_fib + 1
+    assert s.ledger.outbox[ob_pre_fib].entity_type == "fiber_lots"
+}
+
+test "WS3 Add Asset quick creation (Add Bed, Add Animal, Add Bench) mutates ledger, enforces bench overflow guard, and appends HLC OutboxEntry" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    let bd0 = s.ledger.beds.len()
+    let an0 = s.ledger.animals.len()
+    let bn0 = s.ledger.benches.len()
+
+    // 1. Add Bed
+    on(mut s, .OpenAddAsset(.Bed), mut cmds)
+    assert s.add_asset_open && (s.add_asset_kind is .Bed)
+    on(mut s, .EditAddBedName("Bed C4"), mut cmds)
+    on(mut s, .EditAddBedArea("42.5"), mut cmds)
+    on(mut s, .ToggleAddBedBiosec(true), mut cmds)
+    on(mut s, .SubmitAddBed, mut cmds)
+    assert !s.add_asset_open
+    assert s.ledger.beds.len() == bd0 + 1
+    assert s.ledger.beds[bd0].name == "Bed C4"
+    assert s.ledger.beds[bd0].biosecurity_restricted
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "beds"
+    let hlc1 = s.ledger.last_hlc.clone()
+    assert hlc1.len() > 0
+
+    // 2. Add Animal via agri_core.add_animal
+    on(mut s, .OpenAddAsset(.Animal), mut cmds)
+    assert s.add_asset_open && (s.add_asset_kind is .Animal)
+    on(mut s, .EditAddAnName("Heifer #208"), mut cmds)
+    on(mut s, .EditAddAnSpecies("Beef Cattle"), mut cmds)
+    on(mut s, .EditAddAnPaddock("South Meadow"), mut cmds)
+    on(mut s, .EditAddAnWeight("265.0"), mut cmds)
+    on(mut s, .SubmitAddAnimal, mut cmds)
+    assert !s.add_asset_open
+    assert s.ledger.animals.len() == an0 + 1
+    assert s.ledger.animals[an0].name == "Heifer #208"
+    assert s.ledger.outbox.len() == 2
+    assert s.ledger.outbox[1].entity_type == "animals"
+    let hlc2 = s.ledger.last_hlc.clone()
+    assert agri_core.hlc_str_gt(hlc2, hlc1)
+
+    // 3. Add Bench: first enforce overflow guard against Prop Bench 1 (25800 + 9000 > 28800)
+    on(mut s, .OpenAddAsset(.Bench), mut cmds)
+    on(mut s, .EditAddBnName("Prop Bench 1"), mut cmds)
+    on(mut s, .EditAddBnCap("28800.0"), mut cmds)
+    on(mut s, .EditAddBnUsed("9000.0"), mut cmds)
+    on(mut s, .EditAddBnCrop("Overflow Flats"), mut cmds)
+    on(mut s, .EditAddBnWeek("2026-W22"), mut cmds)
+    on(mut s, .SubmitAddBench, mut cmds)
+    assert s.add_asset_open
+    assert s.error_banner.contains("BENCH OVERFLOW BLOCKED")
+    assert s.ledger.benches.len() == bn0
+    assert s.ledger.outbox.len() == 2
+
+    // Valid new bench creation succeeds + appends HLC outbox entry
+    on(mut s, .EditAddBnName("Prop Bench 3"), mut cmds)
+    on(mut s, .EditAddBnUsed("4000.0"), mut cmds)
+    on(mut s, .EditAddBnCrop("Basil 72-cell"), mut cmds)
+    on(mut s, .SubmitAddBench, mut cmds)
+    assert !s.add_asset_open
+    assert s.error_banner == ""
+    assert s.ledger.benches.len() == bn0 + 1
+    assert s.ledger.outbox.len() == 3
+    assert s.ledger.outbox[2].entity_type == "bench_allocations"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc2)
+}
+
+test "WS3 QR/RFID lookup (WOLS 1.5 QR, ISO 11784 tag + 3s debounce, direct ID) and OT climate rollup breach detection + Bluetooth RFID keyed stream" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    on(mut s, .OpenAssetsRegistry(.All), mut cmds)
+
+    // 1. WOLS 1.5 QR scan opens matching Lot detail
+    on(mut s, .ToggleAssetQr, mut cmds)
+    assert s.asset_qr_open
+    let wols_qr = "{\"schema\":\"wols-1.5\",\"specimen_id\":\"WOLS-BLK-LM11\",\"stage\":\"FRUITING\"}"
+    on(mut s, .AssetQrScanned(wols_qr), mut cmds)
+    assert !s.asset_qr_open
+    assert (s.asset_sel_kind is .Lot) && s.asset_sel_id == "blk-1" && s.selected_lot_id == "blk-1"
+
+    // 2. Direct asset ID lookup via scanner
+    on(mut s, .AssetQrScanned("st-2"), mut cmds)
+    assert (s.asset_sel_kind is .Structure) && s.asset_sel_id == "st-2"
+
+    // 3. Bluetooth RFID keyed stream + ISO 11784 lookup + 3000ms debounce
+    on(mut s, .EditRfidMac("AA:BB:CC:DD:EE:FF"), mut cmds)
+    on(mut s, .ConnectBtRfid, mut cmds)
+    assert s.rfid_connected && s.rfid_seq == 1
+
+    on(mut s, .RfidStreamEventMsg(true, "{\"tag\":\"840-000000000104\",\"raw\":\"840000000000104\",\"ts_ms\":1000000}"), mut cmds)
+    assert s.rfid_last_tag == "840-000000000104"
+    assert s.rfid_last_ms == 1000000i64
+    assert (s.asset_sel_kind is .Animal) && s.asset_sel_id == "steer-104"
+
+    // Duplicate tag within 3000ms must be debounced without advancing rfid_last_ms
+    on(mut s, .RfidStreamEventMsg(true, "{\"tag\":\"840-000000000104\",\"raw\":\"840000000000104\",\"ts_ms\":1001500}"), mut cmds)
+    assert s.status_banner.contains("Debounced")
+    assert s.rfid_last_ms == 1000000i64
+
+    // Tag after >=3000ms is accepted again
+    on(mut s, .RfidStreamEventMsg(true, "{\"tag\":\"840-000000000104\",\"raw\":\"840000000000104\",\"ts_ms\":1003500}"), mut cmds)
+    assert s.rfid_last_ms == 1003500i64
+
+    // Disconnect bumps keyed rfid_disc_seq
+    on(mut s, .DisconnectBtRfid, mut cmds)
+    assert !s.rfid_connected && s.rfid_disc_seq == 1
+    on(mut s, .RfidDisconnectDone(true, "closed"), mut cmds)
+    assert s.status_banner.contains("RFID disconnected")
+
+    // Invalid manual RFID tag surfaces validation error cleanly
+    on(mut s, .EditRfidInput("BAD-TAG"), mut cmds)
+    on(mut s, .LookupRfidTag, mut cmds)
+    assert s.error_banner.contains("ISO 11784")
+
+    // 4. OT Climate Rollup aggregation & breach detection
+    on(mut s, .SampleClimateWindow, mut cmds)
+    assert s.climate_rollups.len() == 1
+    assert s.climate_rollups[0].room_id == "fruiting-room-1"
+    assert s.climate_rollups[0].breach_count > 0
+    assert s.climate_rollups[0].breach_summary.contains("co2_high")
+}
+
+test "WS3 draw and Plasma Runtime/Mirror across 3 themes (Daylight/Sunlight/AMOLED), Portrait & Landscape, Asset Detail Sheet, Add Asset Sheet, QR open, and keyboard open" {
+    let port = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 0.0 }
+    let port_kb = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 320.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0, keyboard: 0.0 }
+
+    let cmds = native.Cmds<Msg> {}
+    let base = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    on(mut base, .SampleClimateWindow, mut cmds)
+    on(mut base, .EditRfidMac("AA:BB:CC:DD:EE:FF"), mut cmds)
+    on(mut base, .ConnectBtRfid, mut cmds)
+    on(mut base, .OpenAssetsRegistry(.All), mut cmds)
+
+    let v = native.View.new<Msg>()
+    let themes: Vec<ThemeMode> = [.Daylight, .Sunlight, .AmoledDark]
+    let cats: Vec<AssetCategory> = [.All, .Beds, .Livestock, .Nursery, .Structures, .Lots, .OtRfid]
+
+    for tm in themes {
+        let s = base.clone()
+        on(mut s, .SetTheme(tm), mut cmds)
+
+        // Dashboard (Ops Mode Switcher + 7th KPI card) in Portrait & Landscape
+        on(mut s, .SetOpsView(.Dashboard), mut cmds)
+        v.start(port); draw(s, mut v); v.finish()
+        v.start(land); draw(s, mut v); v.finish()
+
+        // Assets Registry across all 7 categories
+        on(mut s, .SetOpsView(.Assets), mut cmds)
+        for cat in cats {
+            on(mut s, .SetAssetCategory(cat), mut cmds)
+            v.start(port); draw(s, mut v); v.finish()
+            v.start(land); draw(s, mut v); v.finish()
+        }
+
+        // Asset Detail Sheet (Portrait) & Live Inspector (Landscape) across all 7 AssetRefKind variants
+        on(mut s, .SetAssetCategory(.All), mut cmds)
+        on(mut s, .OpenAssetDetail(.Bed, "bed-2"), mut cmds)
+        v.start(port); draw(s, mut v); v.finish()
+        on(mut s, .OpenAssetDetail(.Animal, "steer-104"), mut cmds)
+        v.start(land); draw(s, mut v); v.finish()
+        on(mut s, .OpenAssetDetail(.Bench, "b-1"), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .OpenAssetDetail(.Structure, "st-1"), mut cmds)
+        v.start(land); draw(s, mut v); v.finish()
+        on(mut s, .OpenAssetDetail(.Lot, "blk-1"), mut cmds)
+        v.start(port); draw(s, mut v); v.finish()
+        on(mut s, .OpenAssetDetail(.Fiber, "fib-1"), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        let cr_id = s.climate_rollups[0].id.clone()
+        on(mut s, .OpenAssetDetail(.Climate, cr_id), mut cmds)
+        v.start(land); draw(s, mut v); v.finish()
+
+        // Add Asset Sheet across Bed / Animal / Bench with keyboard open
+        on(mut s, .OpenAddAsset(.Bed), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .SetAddAssetKind(.Animal), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .SetAddAssetKind(.Bench), mut cmds)
+        v.start(port_kb); draw(s, mut v); v.finish()
+        on(mut s, .CloseAddAsset, mut cmds)
+
+        // QR scanner open + Alerts Only
+        on(mut s, .ToggleAssetQr, mut cmds)
+        on(mut s, .ToggleAssetAlertsOnly, mut cmds)
+        v.start(port); draw(s, mut v); v.finish()
+    }
+
+    // Full Plasma Runtime + Mirror commit checks
+    let rt_day = base.clone()
+    on(mut rt_day, .OpenAddAsset(.Bench), mut cmds)
+    assert_runtime_renders(move rt_day, port_kb)
+
+    let rt_sun = base.clone()
+    on(mut rt_sun, .SetTheme(.Sunlight), mut cmds)
+    on(mut rt_sun, .SetAssetCategory(.OtRfid), mut cmds)
+    on(mut rt_sun, .OpenAssetDetail(.Animal, "steer-104"), mut cmds)
+    assert_runtime_renders(move rt_sun, land)
+
+    let rt_amoled = base.clone()
+    on(mut rt_amoled, .SetTheme(.AmoledDark), mut cmds)
+    on(mut rt_amoled, .ToggleAssetQr, mut cmds)
+    on(mut rt_amoled, .OpenAssetDetail(.Lot, "blk-1"), mut cmds)
+    assert_runtime_renders(move rt_amoled, port)
+}
+

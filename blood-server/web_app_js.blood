@@ -16,7 +16,11 @@ priv fn js_core_and_state() -> str {
 const DOLLAR = String.fromCharCode(36);
 let mode = 'production';
 let activeView = 'dashboard';
-let assetTab = 'beds';
+let assetTab = 'all';
+let assetAlertsOnly = false;
+let assetSortBy = 'alerts';
+let assetSortDir = 'asc';
+let sessionOtRollups = [];
 let logFilter = 'all';
 let mapMode = '2d';
 let mapLayers = { beds: true, structures: true, trails: true, rei: true, bio: true };
@@ -57,7 +61,7 @@ let qfStructMode = 'production';
 const VIEW_META = {
   dashboard: ['Farm Dashboard', 'Live status, safety lockouts, field queue, and 11 thumb-first quick forms'],
   map: ['Map & 3D Planner', '2D parcel/REI/trail GIS map, 3D orbit extrusion, BOM, CAD & GeoPackage exports'],
-  assets: ['Asset Registry', 'Land & beds, plantings, animals & herds, structures, lots, fiber & FSMA GLNs'],
+  assets: ['Asset Registry', 'Unified farmOS registry: beds, plantings, livestock, nursery, structures, lots, OT sensors & GLNs'],
   logs: ['Logs & Quick Forms', 'Unified farmOS event journal: harvests, sprays, vet locks, dairy, FSMA CTEs & notes'],
   plans: ['Plans & Pipelines', 'Crop succession Gantt, nursery benches, cut flowers, bast fiber & mushroom M:N DAG'],
   commerce: ['Commerce & Tours', 'Atomic CSA & agritourism catalog, 15m holds, swaps, pack list & PocketBase edge'],
@@ -2234,117 +2238,1099 @@ async function submitGisImport() {
 
 priv fn js_assets_and_logs() -> str {
     """
+const ASSET_CATS = [
+  ['all', 'All'],
+  ['beds', 'Beds'],
+  ['crops', 'Plantings'],
+  ['animals', 'Livestock'],
+  ['benches', 'Nursery'],
+  ['structures', 'Structures'],
+  ['lots', 'Lots & Fiber'],
+  ['sensors', 'OT Sensors'],
+  ['locations', 'Locations']
+];
+
+const FIBER_STAGES = ['HARVESTED_STALK', 'RETTING', 'BALED_STORAGE', 'DECORTICATED', 'GRADED_SALEABLE'];
+
 function setAssetTab(t) {
-  assetTab = t;
+  const valid = ASSET_CATS.some(c => c[0] === t);
+  assetTab = valid ? t : 'all';
   renderAssetsView();
+}
+
+function toggleAssetAlerts() {
+  assetAlertsOnly = !assetAlertsOnly;
+  renderAssetsView();
+}
+
+function onAssetSortChange(v) {
+  assetSortBy = (v === 'name' || v === 'type' || v === 'metric') ? v : 'alerts';
+  assetSortDir = assetSortBy === 'metric' ? 'desc' : 'asc';
+  renderAssetsView();
+}
+
+function sortAssetsBy(col) {
+  const target = (col === 'name' || col === 'type' || col === 'metric') ? col : 'alerts';
+  if (assetSortBy === target) {
+    assetSortDir = assetSortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    assetSortBy = target;
+    assetSortDir = target === 'metric' ? 'desc' : 'asc';
+  }
+  const sel = document.getElementById('assetSort');
+  if (sel) sel.value = assetSortBy;
+  renderAssetsView();
+}
+
+function clearAssetFilters() {
+  const sEl = document.getElementById('assetSearch');
+  if (sEl) sEl.value = '';
+  assetAlertsOnly = false;
+  assetTab = 'all';
+  assetSortBy = 'alerts';
+  assetSortDir = 'asc';
+  const sel = document.getElementById('assetSort');
+  if (sel) sel.value = 'alerts';
+  renderAssetsView();
+}
+
+function parseBreachToken(text, key) {
+  const s = String(text || '');
+  const marker = key + '=';
+  const idx = s.indexOf(marker);
+  if (idx < 0) return '';
+  const rest = s.slice(idx + marker.length);
+  const sp = rest.indexOf(' ');
+  return (sp >= 0 ? rest.slice(0, sp) : rest).trim();
+}
+
+function findActiveLockout(assetId) {
+  if (!state || !assetId) return null;
+  const today = todayIso();
+  return (state.lockouts || []).find(l =>
+    l.asset_id === assetId && ((!l.phi_until || l.phi_until > today) || (l.rei_until && l.rei_until > today))
+  ) || null;
+}
+
+function findActiveVetLock(animal) {
+  if (!state || !animal) return null;
+  const today = todayIso();
+  const aId = typeof animal === 'string' ? animal : animal.id;
+  const gId = (typeof animal === 'object' && animal.group_id) ? animal.group_id : '';
+  return (state.vets || []).find(v =>
+    (v.asset_id === aId || (gId && v.asset_id === gId)) && (!v.withdrawal_end_date || v.withdrawal_end_date >= today)
+  ) || null;
+}
+
+function sumBenchUsed(benchName, week) {
+  if (!state || !benchName) return 0;
+  const w = String(week || '');
+  return (state.benches || []).reduce((acc, b) =>
+    (b && b.bench_name === benchName && String(b.week || '') === w)
+      ? (acc + Number(b.used_cm2 || 0))
+      : acc,
+    0
+  );
+}
+
+function collectOtSensors() {
+  const byRoom = {};
+  const addOrMerge = rec => {
+    const key = String(rec.room_id || rec.id || 'ot-room');
+    const prev = byRoom[key];
+    if (!prev || rec._priority >= prev._priority) {
+      byRoom[key] = Object.assign({}, prev || {}, rec);
+    }
+  };
+
+  // 1. Field logs with [TELEMETRY BREACH]
+  ((state && state.field_logs) || []).forEach(fl => {
+    const note = String((fl && fl.note) || '');
+    if (note.indexOf('[TELEMETRY BREACH]') < 0) return;
+    const room = parseBreachToken(note, 'room') || fl.id || 'ot-room';
+    const lot = parseBreachToken(note, 'lot');
+    const samples = parseInt(parseBreachToken(note, 'samples') || '1', 10) || 1;
+    const breaches = parseInt(parseBreachToken(note, 'breaches') || '1', 10) || 1;
+    const pStart = note.indexOf('(');
+    const pEnd = note.lastIndexOf(')');
+    const summary = (pStart >= 0 && pEnd > pStart) ? note.slice(pStart + 1, pEnd) : note;
+    addOrMerge({
+      id: fl.id || ('ot-' + room),
+      room_id: room,
+      lot_id: lot,
+      sample_count: samples,
+      breach_count: breaches,
+      breach_summary: summary,
+      window_start: fl.created_at || todayIso(),
+      window_end: fl.created_at || todayIso(),
+      source: 'field_log',
+      _priority: 2
+    });
+  });
+
+  // 2. Audit events emitted by ot-gateway
+  ((state && state.audit_events) || []).forEach(ev => {
+    if (!ev) return;
+    if (ev.actor !== 'ot-gateway' && ev.action !== 'telemetry_breach') return;
+    const detail = String(ev.detail || '');
+    const room = ev.target_id || parseBreachToken(detail, 'room') || ev.id || 'ot-room';
+    const lot = parseBreachToken(detail, 'lot');
+    const samples = parseInt(parseBreachToken(detail, 'samples') || '1', 10) || 1;
+    const breaches = parseInt(parseBreachToken(detail, 'breaches') || '1', 10) || 1;
+    const pStart = detail.indexOf('(');
+    const pEnd = detail.lastIndexOf(')');
+    const summary = (pStart >= 0 && pEnd > pStart) ? detail.slice(pStart + 1, pEnd) : detail;
+    addOrMerge({
+      id: ev.id || ('ot-' + room),
+      room_id: room,
+      lot_id: lot,
+      sample_count: samples,
+      breach_count: breaches,
+      breach_summary: summary,
+      window_start: ev.ts || todayIso(),
+      window_end: ev.ts || todayIso(),
+      source: 'audit_event',
+      _priority: 3
+    });
+  });
+
+  // 3. Session-submitted rollups (richest live climate telemetry)
+  const seenRollupIds = {};
+  (sessionOtRollups || []).forEach(r => {
+    if (!r) return;
+    if (r.id) seenRollupIds[r.id] = true;
+    addOrMerge(Object.assign({}, r, { source: 'session_rollup', _priority: 4 }));
+  });
+
+  // 4. Applied telemetry mutation IDs (clean rollups persisted in ledger; skip already-represented rooms/IDs)
+  const knownRooms = Object.keys(byRoom);
+  ((state && state.applied_mutation_ids) || []).forEach(mid => {
+    const s = String(mid || '');
+    if (s.indexOf('telemetry:') !== 0) return;
+    const rid = s.slice('telemetry:'.length);
+    if (!rid || seenRollupIds[rid]) return;
+    if (knownRooms.some(rm => rm && rid.indexOf(rm) >= 0)) return;
+    addOrMerge({
+      id: rid,
+      room_id: 'OT-' + rid,
+      lot_id: '',
+      sample_count: 1,
+      breach_count: 0,
+      breach_summary: 'Persisted rollup (' + rid + ')',
+      window_start: todayIso(),
+      window_end: todayIso(),
+      source: 'ledger_mutation',
+      _priority: 1
+    });
+  });
+
+  return Object.keys(byRoom).map(k => byRoom[k]);
+}
+
+function buildUnifiedAssets() {
+  if (!state) return [];
+  const items = [];
+
+  // 1. Beds
+  (state.beds || []).forEach(b => {
+    const activeLk = findActiveLockout(b.id);
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (activeLk) {
+      statusLabel = 'PHI LOCKED'; statusCls = 'st-phi'; sev = 'err';
+    } else if (b.biosecurity_restricted) {
+      statusLabel = 'BIOSECURITY'; statusCls = 'st-bio'; sev = 'warn';
+    }
+    const alertRank = sev === 'err' ? 0 : (sev === 'warn' ? 1 : 2);
+    const area = Number(b.area_m2 || 0);
+    items.push({
+      cat: 'beds', kind: 'bed', id: b.id, name: b.name || b.id, subId: b.id,
+      typeCode: 'BED', typeCls: 'type-bed',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: (b.last_family ? ('Last: ' + b.last_family) : 'Fallow / Open') + (activeLk ? (' · PHI ' + activeLk.phi_until) : ''),
+      metricText: area + ' m2', metricVal: area, benchPct: null,
+      primaryLabel: activeLk ? 'Inspect Map' : '+ Harvest',
+      primaryCls: activeLk ? 'danger' : 'primary',
+      searchText: [b.id, b.name, b.last_family, b.biosecurity_restricted ? 'biosecurity restricted' : 'standard', activeLk ? ('phi locked ' + activeLk.product + ' ' + activeLk.phi_until) : ''].join(' ').toLowerCase(),
+      raw: b
+    });
+  });
+
+  // 2. Plantings / Crops
+  (state.crops || []).forEach(c => {
+    const activeLk = findActiveLockout(c.bed_id);
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (activeLk) {
+      statusLabel = 'PHI LOCKED'; statusCls = 'st-phi'; sev = 'err';
+    } else if (c.rotation_warning) {
+      statusLabel = 'ROTATION WARN'; statusCls = 'st-warn'; sev = 'warn';
+    }
+    const alertRank = sev === 'err' ? 0 : (sev === 'warn' ? 1 : 2);
+    const yld = Number(c.planned_yield_kg || 0);
+    items.push({
+      cat: 'crops', kind: 'crop', id: c.id, name: c.variety || c.id, subId: c.id + ' · ' + (c.bed_name || c.bed_id),
+      typeCode: 'CROP', typeCls: 'type-crop',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: (c.bed_name || c.bed_id) + ' · ' + (c.family || '-') + (c.is_intercrop ? ' · Intercrop' : ''),
+      metricText: (yld > 0 ? (yld + ' kg · ') : '') + (c.start_date || '') + ' .. ' + (c.end_date || ''),
+      metricVal: yld, benchPct: null,
+      primaryLabel: activeLk ? 'PHI Check' : '+ Harvest',
+      primaryCls: activeLk ? 'danger' : 'primary',
+      searchText: [c.id, c.variety, c.family, c.bed_id, c.bed_name, c.start_date, c.end_date, c.rotation_warning, activeLk ? ('phi locked ' + activeLk.product) : ''].join(' ').toLowerCase(),
+      raw: c
+    });
+  });
+
+  // 3. Livestock / Animals
+  (state.animals || []).forEach(a => {
+    const vLock = findActiveVetLock(a);
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (vLock) {
+      statusLabel = 'VET LOCKED'; statusCls = 'st-vet'; sev = 'err';
+    }
+    const alertRank = sev === 'err' ? 0 : 2;
+    const adg = a.days_between > 0 ? ((Number(a.weight2_kg || 0) - Number(a.weight1_kg || 0)) / Number(a.days_between)) : 0;
+    const wt = Number(a.weight2_kg || 0);
+    items.push({
+      cat: 'animals', kind: 'animal', id: a.id, name: a.name || a.id,
+      subId: a.id + (a.group_id ? (' · ' + a.group_id) : ''),
+      typeCode: 'HERD', typeCls: 'type-animal',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: (a.species || '-') + ' · ' + (a.paddock || '-') + (vLock ? (' · Locked ' + vLock.withdrawal_end_date) : ''),
+      metricText: wt.toFixed(1) + ' kg (' + adg.toFixed(2) + ' kg/d)',
+      metricVal: wt, benchPct: null,
+      primaryLabel: vLock ? 'Sale Check' : 'Weight',
+      primaryCls: vLock ? 'danger' : 'primary',
+      searchText: [a.id, a.name, a.species, a.paddock, a.group_id, 'rfid livestock herd', vLock ? ('vet locked ' + vLock.medicine + ' ' + vLock.batch_id) : ''].join(' ').toLowerCase(),
+      raw: a
+    });
+  });
+
+  // 4. Nursery Benches (summed by bench_name + week to match backend add_bench_alloc_checked)
+  (state.benches || []).forEach(bn => {
+    const cap = Number(bn.capacity_cm2 || 0);
+    const used = sumBenchUsed(bn.bench_name, bn.week);
+    const pct = cap > 0 ? Math.round((used / cap) * 100) : 0;
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (pct >= 95) {
+      statusLabel = 'NEAR FULL'; statusCls = 'st-low'; sev = 'err';
+    } else if (pct >= 85) {
+      statusLabel = 'LOW STOCK'; statusCls = 'st-low'; sev = 'warn';
+    }
+    const alertRank = sev === 'err' ? 0 : (sev === 'warn' ? 1 : 2);
+    items.push({
+      cat: 'benches', kind: 'bench', id: bn.id, name: bn.bench_name || bn.id,
+      subId: bn.id + (bn.week ? (' · ' + bn.week) : ''),
+      typeCode: 'BENCH', typeCls: 'type-bench',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: (bn.crop_label || 'Mixed Plugs') + ' · Week ' + (bn.week || '-'),
+      metricText: pct + '% (' + Math.round(used) + '/' + Math.round(cap) + ' cm2)',
+      metricVal: pct, benchPct: pct,
+      primaryLabel: '+ Allocate',
+      primaryCls: pct >= 85 ? 'agri' : 'primary',
+      searchText: [bn.id, bn.bench_name, bn.crop_label, bn.week, 'nursery bench trays plugs'].join(' ').toLowerCase(),
+      raw: bn
+    });
+  });
+
+  // 5. Structures
+  (state.structures || []).forEach(s => {
+    const badAda = Number(s.ada_grade_pct || 0) > 8;
+    const badBuf = Number(s.buffer_clearance_m != null ? s.buffer_clearance_m : 999) < 30;
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (badAda) {
+      statusLabel = 'ADA BLOCK'; statusCls = 'st-bio'; sev = 'err';
+    } else if (badBuf) {
+      statusLabel = 'BIOSECURITY'; statusCls = 'st-bio'; sev = 'err';
+    }
+    const alertRank = sev === 'err' ? 0 : 2;
+    const fp = Number(s.footprint_m2 || 0);
+    items.push({
+      cat: 'structures', kind: 'structure', id: s.id, name: s.name || s.id,
+      subId: s.id + ' · ' + (s.structure_kind || 'structure'),
+      typeCode: '3D', typeCls: 'type-structure',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: modeLabel(s.mode) + ' · ' + s.length_m + 'x' + s.width_m + 'm · ADA ' + s.ada_grade_pct + '%',
+      metricText: fp + ' m2 · ' + Math.round(s.rainwater_l_yr || 0).toLocaleString() + ' L/yr',
+      metricVal: fp, benchPct: null,
+      primaryLabel: '3D View',
+      primaryCls: 'primary',
+      searchText: [s.id, s.name, s.structure_kind, modeLabel(s.mode), s.bom_summary, s.prompt].join(' ').toLowerCase(),
+      raw: s
+    });
+  });
+
+  // 6. Myco / Livestock Lots
+  (state.lots || []).forEach(l => {
+    let statusLabel = 'CLEAR', statusCls = 'st-clear', sev = 'ok';
+    if (l.health && l.health !== 'clean') {
+      statusLabel = 'CONTAMINATED'; statusCls = 'st-contam'; sev = 'err';
+    } else if (Number(l.qty || 0) <= 1) {
+      statusLabel = 'LOW STOCK'; statusCls = 'st-low'; sev = 'warn';
+    }
+    const alertRank = sev === 'err' ? 0 : (sev === 'warn' ? 1 : 2);
+    const isMyco = l.domain === 'mushroom';
+    const beVal = (isMyco && Number(l.dry_substrate_kg || 0) > 0)
+      ? ((Number(l.fresh_harvest_kg || 0) / Number(l.dry_substrate_kg)) * 100)
+      : Number(l.qty || 0);
+    const metricText = (isMyco && Number(l.dry_substrate_kg || 0) > 0)
+      ? ('BE ' + beVal.toFixed(1) + '% · ' + l.qty + ' ' + l.unit)
+      : (l.qty + ' ' + l.unit);
+    items.push({
+      cat: 'lots', kind: 'lot', id: l.id, name: l.tlc || l.id,
+      subId: l.id + ' · ' + (l.stage || '-'),
+      typeCode: isMyco ? 'MYCO' : 'LOT', typeCls: 'type-lot',
+      statusLabel, statusCls, sev, alertRank, isAlert: sev !== 'ok',
+      context: (l.domain || '-') + ' · ' + (l.taxon || '-') + (l.substrate_recipe ? (' · ' + l.substrate_recipe) : ''),
+      metricText, metricVal: beVal, benchPct: null,
+      primaryLabel: isMyco ? (l.health && l.health !== 'clean' ? 'DAG Lab' : '+ Flush') : 'WOLS ZPL',
+      primaryCls: (l.health && l.health !== 'clean') ? 'danger' : 'primary',
+      searchText: [l.id, l.tlc, l.domain, l.taxon, l.stage, l.health, l.substrate_recipe, l.source_asset_id].join(' ').toLowerCase(),
+      raw: l
+    });
+  });
+
+  // 7. Bast Fiber Lots
+  (state.fibers || []).forEach(f => {
+    const hasWarn = Boolean(f.warning);
+    const statusLabel = hasWarn ? 'MOISTURE WARN' : 'CLEAR';
+    const statusCls = hasWarn ? 'st-warn' : 'st-clear';
+    const sev = hasWarn ? 'warn' : 'ok';
+    const alertRank = hasWarn ? 1 : 2;
+    const stageName = FIBER_STAGES[f.stage_idx] || 'GRADED_SALEABLE';
+    items.push({
+      cat: 'lots', kind: 'fiber', id: f.id, name: f.tlc || f.id,
+      subId: f.id + ' · ' + stageName,
+      typeCode: 'FIBER', typeCls: 'type-fiber',
+      statusLabel, statusCls, sev, alertRank, isAlert: hasWarn,
+      context: 'bast_fiber · Hemp/Flax · ' + f.moisture_pct + '% H2O' + (hasWarn ? (' · ' + f.warning) : ''),
+      metricText: Number(f.bast_kg || 0) + ' kg bast · ' + f.moisture_pct + '% H2O',
+      metricVal: Number(f.bast_kg || 0), benchPct: null,
+      primaryLabel: 'Advance',
+      primaryCls: hasWarn ? 'agri' : 'primary',
+      searchText: [f.id, f.tlc, 'bast fiber hemp flax', stageName, f.warning].join(' ').toLowerCase(),
+      raw: f
+    });
+  });
+
+  // 8. OT Sensors (Climate Rollups & Gateway Breach Events)
+  collectOtSensors().forEach(s => {
+    const isBreach = Number(s.breach_count || 0) > 0;
+    const statusLabel = isBreach ? 'OT BREACH' : 'CLEAR';
+    const statusCls = isBreach ? 'st-ot' : 'st-clear';
+    const sev = isBreach ? 'err' : 'ok';
+    const alertRank = isBreach ? 0 : 2;
+    const hasClimate = s.temp_avg != null && s.rh_avg != null;
+    const metricText = hasClimate
+      ? (Number(s.temp_avg).toFixed(1) + 'C · ' + Number(s.rh_avg).toFixed(0) + '% RH · ' + Math.round(Number(s.co2_max || 0)) + ' ppm')
+      : ((s.sample_count || 1) + ' samples · ' + (s.breach_count || 0) + ' breaches');
+    items.push({
+      cat: 'sensors', kind: 'sensor', id: s.room_id || s.id, name: 'Room ' + (s.room_id || s.id),
+      subId: (s.id || s.room_id) + (s.lot_id ? (' · ' + s.lot_id) : ''),
+      typeCode: 'OT', typeCls: 'type-sensor',
+      statusLabel, statusCls, sev, alertRank, isAlert: isBreach,
+      context: (s.lot_id ? ('Lot ' + s.lot_id + ' · ') : '') + (s.breach_summary || 'Climate window nominal (16-22C, 80-95% RH)'),
+      metricText,
+      metricVal: Number(s.breach_count || 0) * 1000 + Number(s.co2_max || s.sample_count || 0),
+      benchPct: null,
+      primaryLabel: '+ Rollup',
+      primaryCls: isBreach ? 'danger' : 'primary',
+      searchText: [s.id, s.room_id, s.lot_id, s.breach_summary, 'ot sensor telemetry climate mqtt gateway'].join(' ').toLowerCase(),
+      raw: s
+    });
+  });
+
+  // 9. Locations / GLN
+  (state.locations || []).forEach(loc => {
+    items.push({
+      cat: 'locations', kind: 'location', id: loc.id, name: loc.name || loc.id,
+      subId: 'GLN ' + (loc.gln || '-'),
+      typeCode: 'GLN', typeCls: 'type-location',
+      statusLabel: 'CLEAR', statusCls: 'st-clear', sev: 'ok', alertRank: 2, isAlert: false,
+      context: (loc.address || '-') + (loc.contact_phone ? (' · ' + loc.contact_phone) : ''),
+      metricText: 'FSMA 204 · ' + (loc.fda_facility_id || '-'),
+      metricVal: 0, benchPct: null,
+      primaryLabel: 'Details',
+      primaryCls: '',
+      searchText: [loc.id, loc.name, loc.gln, loc.fda_facility_id, loc.address, loc.contact_phone, 'fsma 204 location gln'].join(' ').toLowerCase(),
+      raw: loc
+    });
+  });
+
+  return items;
+}
+
+function getFilteredAssets(allItems) {
+  const q = ((document.getElementById('assetSearch') && document.getElementById('assetSearch').value) || '').trim().toLowerCase();
+  const base = Array.isArray(allItems) ? allItems : buildUnifiedAssets();
+  const tabMatched = base.filter(it => assetTab === 'all' || it.cat === assetTab);
+  const filtered = tabMatched.filter(it => {
+    if (assetAlertsOnly && !it.isAlert) return false;
+    if (q && it.searchText.indexOf(q) < 0) return false;
+    return true;
+  });
+
+  const dir = assetSortDir === 'desc' ? -1 : 1;
+  filtered.sort((a, b) => {
+    let cmp = 0;
+    if (assetSortBy === 'name') {
+      cmp = String(a.name).localeCompare(String(b.name));
+    } else if (assetSortBy === 'type') {
+      cmp = String(a.cat).localeCompare(String(b.cat)) || String(a.name).localeCompare(String(b.name));
+    } else if (assetSortBy === 'metric') {
+      cmp = (Number(a.metricVal || 0) - Number(b.metricVal || 0)) || String(a.name).localeCompare(String(b.name));
+    } else {
+      cmp = (a.alertRank - b.alertRank) || String(a.name).localeCompare(String(b.name));
+    }
+    return cmp * dir;
+  });
+
+  return {
+    all: base,
+    q,
+    filtered,
+    totalAlerts: base.filter(it => it.isAlert).length
+  };
+}
+
+function renderBenchMiniBar(pct) {
+  if (pct == null) return '';
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const cls = pct >= 95 ? 'err' : (pct >= 85 ? 'warn' : '');
+  return '<div class="asset-mini-bar bench-bar" aria-label="Bench occupancy ' + esc(pct) + '%"><div class="asset-mini-fill bench-bar-fill ' + cls + '" style="width:' + clamped + '%"></div></div>';
+}
+
+function renderSortTh(col, label) {
+  const isAct = assetSortBy === col;
+  const arrow = isAct ? (assetSortDir === 'desc' ? '&#9660;' : '&#9650;') : '&#8597;';
+  return '<th class="sort-th' + (isAct ? ' active' : '') + '" data-col="' + esc(col) + '" onclick="sortAssetsBy(this.dataset.col)">' + esc(label) + ' <span class="sort-arrow">' + arrow + '</span></th>';
 }
 
 function renderAssetsView() {
   if (!state) return;
-  const q = ((document.getElementById('assetSearch') && document.getElementById('assetSearch').value) || '').trim().toLowerCase();
-  const tabs = [
-    ['beds', 'Land & Beds (' + (state.beds || []).length + ')'],
-    ['crops', 'Plantings (' + (state.crops || []).length + ')'],
-    ['animals', 'Animals & Herds (' + (state.animals || []).length + ')'],
-    ['structures', 'Structures (' + (state.structures || []).length + ')'],
-    ['lots', 'Lots & Fiber (' + ((state.lots || []).length + (state.fibers || []).length) + ')'],
-    ['locations', 'Locations / GLN (' + (state.locations || []).length + ')']
-  ];
+  const allAssets = buildUnifiedAssets();
+  const res = getFilteredAssets(allAssets);
+  const counts = { all: allAssets.length };
+  ASSET_CATS.slice(1).forEach(c => { counts[c[0]] = 0; });
+  allAssets.forEach(it => { counts[it.cat] = (counts[it.cat] || 0) + 1; });
+
+  const alertBtn = document.getElementById('assetAlertToggle');
+  if (alertBtn) {
+    alertBtn.classList.toggle('active', assetAlertsOnly);
+    alertBtn.setAttribute('aria-pressed', assetAlertsOnly ? 'true' : 'false');
+    alertBtn.textContent = res.totalAlerts > 0 ? ('Alerts Only (' + res.totalAlerts + ')') : 'Alerts Only';
+  }
+  const sortSel = document.getElementById('assetSort');
+  if (sortSel && sortSel.value !== assetSortBy) sortSel.value = assetSortBy;
+
   const tb = document.getElementById('assetTabBar');
   if (tb) {
-    tb.innerHTML = tabs.map(t =>
-      '<button class="tab-btn ' + (assetTab === t[0] ? 'active' : '') + '" onclick="setAssetTab(\\'' + t[0] + '\\')">' + esc(t[1]) + '</button>'
-    ).join('');
+    tb.innerHTML = ASSET_CATS.map(c => {
+      const active = assetTab === c[0];
+      return '<button type="button" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" class="asset-cat-pill' + (active ? ' active' : '') + '" data-cat="' + esc(c[0]) + '" onclick="setAssetTab(this.dataset.cat)">' +
+        esc(c[1]) + ' <span class="asset-cat-count">' + esc(counts[c[0]] || 0) + '</span></button>';
+    }).join('');
   }
+
+  const strip = document.getElementById('assetSummaryStrip');
+  if (strip) {
+    const hasFilters = Boolean(res.q || assetAlertsOnly || assetTab !== 'all');
+    const shownAlerts = res.filtered.filter(it => it.isAlert).length;
+    strip.innerHTML =
+      '<span>Showing <strong>' + esc(res.filtered.length) + '</strong> of ' + esc(allAssets.length) + ' assets' +
+        (shownAlerts > 0 ? (' &middot; <strong style="color:var(--danger-ink)">' + esc(shownAlerts) + ' alert' + (shownAlerts === 1 ? '' : 's') + '</strong>') : ' &middot; All visible clear') +
+      '</span>' +
+      (hasFilters ? '<button type="button" class="sm compact" onclick="clearAssetFilters()">Clear Filters</button>' : '<span class="muted">Tap any asset for full properties &amp; actions</span>');
+  }
+
   const out = document.getElementById('assetTabBody');
   if (!out) return;
 
-  if (assetTab === 'beds') {
-    const rows = (state.beds || []).filter(b => !q || (b.name + ' ' + b.last_family).toLowerCase().includes(q));
+  if (res.filtered.length === 0) {
+    if (assetTab === 'sensors' && !res.q && !assetAlertsOnly) {
+      out.innerHTML =
+        '<div class="asset-empty asset-empty-card">' +
+          '<h3>No OT Climate Telemetry Rollups Yet</h3>' +
+          '<p class="muted mt8">Connect <code>edge/ot-gateway/gateway.py</code> (MQTT 16&ndash;22&deg;C, 80&ndash;95% RH, &le;1200 ppm CO2) to <code>POST /api/telemetry/rollup</code>, or submit a live test rollup below.</p>' +
+          '<div class="row mt12" style="justify-content:center">' +
+            '<button type="button" class="primary" onclick="openOtRollupModal()">+ Ingest Test OT Rollup</button>' +
+            '<button type="button" onclick="setAssetTab(\\'all\\')">View All Assets</button>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
     out.innerHTML =
-      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openBedModal()">+ Add Bed</button><button class="sm" onclick="openCropModal()">+ Crop Plan</button></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>Bed</th><th>Area</th><th>Last Family</th><th>Biosecurity</th><th>Actions</th></tr></thead><tbody>' +
-      rows.map(b =>
-        '<tr><td><strong>' + esc(b.name) + '</strong><div class="muted mono">' + esc(b.id) + '</div></td>' +
-        '<td>' + esc(b.area_m2) + ' m2</td>' +
-        '<td>' + esc(b.last_family || '-') + '</td>' +
-        '<td>' + (b.biosecurity_restricted ? '<span class="badge warn">Restricted</span>' : '<span class="badge ok">Standard</span>') + '</td>' +
-        '<td><div class="row"><button class="sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop</button><button class="sm" data-id="' + esc(b.id) + '" onclick="inspectItem(\\'bed\\',this.dataset.id,true)">Map</button><button class="danger sm" data-id="' + esc(b.id) + '" onclick="deleteBed(this.dataset.id)">Delete</button></div></td></tr>'
-      ).join('') + '</tbody></table></div>';
+      '<div class="asset-empty asset-empty-card">' +
+        '<h3>No Assets Match Current Filter</h3>' +
+        '<p class="muted mt8">' + (res.q ? ('No assets matched &ldquo;' + esc(res.q) + '&rdquo;') : (assetAlertsOnly ? 'No active compliance alerts in this category.' : 'This asset category has no entries yet.')) + '</p>' +
+        '<div class="row mt12" style="justify-content:center">' +
+          '<button type="button" class="primary" onclick="clearAssetFilters()">Clear Filters</button>' +
+          '<button type="button" onclick="openAddAssetModal()">+ Add Asset</button>' +
+        '</div>' +
+      '</div>';
     return;
   }
 
-  if (assetTab === 'crops') {
-    const rows = (state.crops || []).filter(c => !q || (c.variety + ' ' + c.family + ' ' + c.bed_name).toLowerCase().includes(q));
-    out.innerHTML =
-      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openCropModal()">+ Crop Plan</button><button class="sm" onclick="openHarvestModal()">+ Log Harvest</button><button class="danger sm" onclick="testPhi()">Test PHI Block (Bed A2)</button></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>Bed</th><th>Variety</th><th>Family</th><th>Window</th><th>Flags</th></tr></thead><tbody>' +
-      rows.map(c =>
-        '<tr><td><strong>' + esc(c.bed_name) + '</strong></td>' +
-        '<td>' + esc(c.variety) + '</td>' +
-        '<td>' + esc(c.family) + '</td>' +
-        '<td class="mono">' + esc(c.start_date) + ' .. ' + esc(c.end_date) + '</td>' +
-        '<td>' + (c.is_intercrop ? '<span class="badge info">Intercrop</span> ' : '') + (c.rotation_warning ? '<span class="badge warn">' + esc(c.rotation_warning) + '</span>' : '<span class="badge ok">OK</span>') + '</td></tr>'
-      ).join('') + '</tbody></table></div>';
+  // Desktop sticky sortable table
+  const tableHtml =
+    '<div class="asset-table-wrap"><table class="asset-table"><thead><tr>' +
+      renderSortTh('name', 'Asset') +
+      renderSortTh('type', 'Type') +
+      renderSortTh('alerts', 'Status / Compliance') +
+      '<th>Location / Context</th>' +
+      renderSortTh('metric', 'Key Stat') +
+      '<th>Actions</th>' +
+    '</tr></thead><tbody>' +
+    res.filtered.map(it =>
+      '<tr class="sev-' + esc(it.sev) + '">' +
+        '<td><strong>' + esc(it.name) + '</strong><div class="muted mono">' + esc(it.subId) + '</div></td>' +
+        '<td><span class="asset-type-chip ' + esc(it.typeCls) + '">' + esc(it.typeCode) + '</span></td>' +
+        '<td><span class="asset-status-pill ' + esc(it.statusCls) + '">' + esc(it.statusLabel) + '</span></td>' +
+        '<td>' + esc(it.context) + '</td>' +
+        '<td><div>' + esc(it.metricText) + '</div>' + renderBenchMiniBar(it.benchPct) + '</td>' +
+        '<td><div class="row">' +
+          '<button type="button" class="sm ' + esc(it.primaryCls) + '" data-kind="' + esc(it.kind) + '" data-id="' + esc(it.id) + '" onclick="runAssetPrimaryAction(this.dataset.kind,this.dataset.id)">' + esc(it.primaryLabel) + '</button>' +
+          '<button type="button" class="sm" data-kind="' + esc(it.kind) + '" data-id="' + esc(it.id) + '" onclick="openAssetDetailSheet(this.dataset.kind,this.dataset.id)">Details</button>' +
+        '</div></td>' +
+      '</tr>'
+    ).join('') +
+    '</tbody></table></div>';
+
+  // Phone 48px+ touch card list
+  const cardsHtml =
+    '<div class="asset-card-list">' +
+    res.filtered.map(it =>
+      '<article class="asset-card sev-' + esc(it.sev) + '">' +
+        '<div class="asset-card-head">' +
+          '<div style="display:flex;align-items:flex-start;gap:8px;min-width:0">' +
+            '<span class="asset-type-chip ' + esc(it.typeCls) + '">' + esc(it.typeCode) + '</span>' +
+            '<div style="min-width:0">' +
+              '<div class="asset-card-title">' + esc(it.name) + '</div>' +
+              '<div class="asset-card-sub mono">' + esc(it.subId) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="asset-status-pill ' + esc(it.statusCls) + '">' + esc(it.statusLabel) + '</span>' +
+        '</div>' +
+        '<div class="asset-card-sub">' + esc(it.context) + '</div>' +
+        '<div class="asset-card-stat"><strong>' + esc(it.metricText) + '</strong>' + renderBenchMiniBar(it.benchPct) + '</div>' +
+        '<div class="asset-card-actions">' +
+          '<button type="button" class="' + esc(it.primaryCls) + '" data-kind="' + esc(it.kind) + '" data-id="' + esc(it.id) + '" onclick="runAssetPrimaryAction(this.dataset.kind,this.dataset.id)">' + esc(it.primaryLabel) + '</button>' +
+          '<button type="button" data-kind="' + esc(it.kind) + '" data-id="' + esc(it.id) + '" onclick="openAssetDetailSheet(this.dataset.kind,this.dataset.id)">Details</button>' +
+        '</div>' +
+      '</article>'
+    ).join('') +
+    '</div>';
+
+  out.innerHTML = tableHtml + cardsHtml;
+}
+
+function runAssetPrimaryAction(kind, id) {
+  if (!state) return;
+  if (kind === 'bed') {
+    const lk = findActiveLockout(id);
+    if (lk) { inspectItem('bed', id, true); return; }
+    openHarvestModal(id);
     return;
   }
-
-  if (assetTab === 'animals') {
-    const rows = (state.animals || []).filter(a => !q || (a.name + ' ' + a.species + ' ' + a.paddock).toLowerCase().includes(q));
-    out.innerHTML =
-      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openAnimalModal()">+ Add Animal</button><button class="sm" onclick="openVetModal()">+ Record Vet Lock</button><button class="danger sm" onclick="testVetCheck(\\'steer-104\\')">Test Sale Block</button></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>Animal / Group</th><th>Species</th><th>Paddock</th><th>Weights &amp; ADG</th><th>Vet Status</th><th>Actions</th></tr></thead><tbody>' +
-      rows.map(a => {
-        const adg = a.days_between > 0 ? ((a.weight2_kg - a.weight1_kg) / a.days_between).toFixed(2) : '0.00';
-        const vLock = (state.vets || []).find(v => v.asset_id === a.id);
-        return '<tr><td><strong>' + esc(a.name) + '</strong><div class="muted mono">' + esc(a.id) + '</div></td>' +
-          '<td>' + esc(a.species) + '</td>' +
-          '<td><span class="badge">' + esc(a.paddock) + '</span></td>' +
-          '<td>' + esc(a.weight1_kg) + ' -> ' + esc(a.weight2_kg) + 'kg (<strong>' + esc(adg) + ' kg/d</strong>)</td>' +
-          '<td>' + (vLock ? '<span class="badge err">Locked ' + esc(vLock.withdrawal_end_date) + '</span>' : '<span class="badge ok">Cleared</span>') + '</td>' +
-          '<td><div class="row"><button class="sm" data-id="' + esc(a.id) + '" onclick="openMovePaddockModal(this.dataset.id)">Move</button><button class="sm" data-id="' + esc(a.id) + '" onclick="openWeightModal(this.dataset.id)">Weight</button><button class="sm" data-id="' + esc(a.id) + '" onclick="openVetModal(this.dataset.id)">Vet</button><button class="danger sm" data-id="' + esc(a.id) + '" onclick="testVetCheck(this.dataset.id)">Sale Check</button></div></td></tr>';
-      }).join('') + '</tbody></table></div>';
+  if (kind === 'crop') {
+    const c = (state.crops || []).find(x => x.id === id);
+    if (c) openHarvestModal(c.bed_id, c.variety);
+    else openHarvestModal();
     return;
   }
-
-  if (assetTab === 'structures') {
-    const rows = (state.structures || []).filter(s => !q || (s.name + ' ' + s.structure_kind + ' ' + s.bom_summary).toLowerCase().includes(q));
-    out.innerHTML =
-      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="setView(\\'map\\')">+ Plan 3D Structure</button></div>' +
-      '<div class="grid-2">' +
-      rows.map(s =>
-        '<div class="card" style="margin:0"><div class="card-head"><h3>' + esc(s.name) + '</h3><span class="badge ' + (s.mode === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(s.mode) + '</span></div>' +
-        '<div class="muted">' + esc(s.length_m) + 'm x ' + esc(s.width_m) + 'm x ' + esc(s.eave_m) + 'm · ' + esc(s.footprint_m2) + ' m2 · Rainwater: ' + esc(Math.round(s.rainwater_l_yr).toLocaleString()) + ' L/yr</div>' +
-        '<div class="mt8" style="font-size:12px">' + esc(s.bom_summary) + '</div>' +
-        '<div class="row mt12"><a class="btn primary sm" href="/api/structures/glb?id=' + encodeURIComponent(s.id) + '" target="_blank">Download .GLB</a><a class="btn sm" href="/api/structures/step?id=' + encodeURIComponent(s.id) + '" target="_blank">Download .STEP</a><button class="sm" data-id="' + esc(s.id) + '" onclick="inspectItem(\\'structure\\',this.dataset.id,true)">Inspect on Map</button></div></div>'
-      ).join('') + '</div>';
+  if (kind === 'animal') {
+    const anim = (state.animals || []).find(x => x.id === id);
+    const vl = findActiveVetLock(anim || id);
+    if (vl) testVetCheck(id);
+    else openWeightModal(id);
     return;
   }
-
-  if (assetTab === 'lots') {
-    const lRows = (state.lots || []).filter(l => !q || (l.tlc + ' ' + l.taxon + ' ' + l.stage).toLowerCase().includes(q));
-    const fRows = (state.fibers || []).filter(f => !q || f.tlc.toLowerCase().includes(q));
-    const stages = ['HARVESTED_STALK', 'RETTING', 'BALED_STORAGE', 'DECORTICATED', 'GRADED_SALEABLE'];
-    out.innerHTML =
-      '<div class="table-wrap"><table><thead><tr><th>TLC</th><th>Domain / Taxon</th><th>Stage</th><th>Health</th><th>BE% / Qty</th><th>Actions</th></tr></thead><tbody>' +
-      lRows.map(l => {
-        const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : (l.qty + ' ' + l.unit);
-        return '<tr><td class="mono"><strong>' + esc(l.tlc) + '</strong></td><td>' + esc(l.domain) + ' · ' + esc(l.taxon) + '</td><td><span class="badge">' + esc(l.stage) + '</span></td><td><span class="badge ' + (l.health === 'clean' ? 'ok' : 'err') + '">' + esc(l.health) + '</span></td><td>' + esc(be) + '</td><td><div class="row"><button class="sm" data-id="' + esc(l.id) + '" onclick="openZplModal(this.dataset.id)">WOLS ZPL</button><button class="sm" data-id="' + esc(l.id) + '" onclick="selectedLotId=this.dataset.id;setView(\\'plans\\')">DAG Lab</button></div></td></tr>';
-      }).join('') +
-      fRows.map(f =>
-        '<tr><td class="mono"><strong>' + esc(f.tlc) + '</strong></td><td>bast_fiber · Hemp/Flax</td><td><span class="badge info">' + esc(stages[f.stage_idx] || 'GRADED_SALEABLE') + '</span></td><td><span class="badge ok">' + esc(f.moisture_pct) + '% H2O</span></td><td>' + esc(f.bast_kg) + 'kg bast</td><td><button class="sm" onclick="setView(\\'plans\\')">Pipeline</button></td></tr>'
-      ).join('') + '</tbody></table></div>';
+  if (kind === 'bench') {
+    openBenchModal(id);
     return;
   }
-
-  if (assetTab === 'locations') {
-    const locs = state.locations || [];
-    out.innerHTML = '<div class="grid-2">' + locs.map(loc =>
-      '<div class="card" style="margin:0"><div class="card-head"><h3>' + esc(loc.name) + '</h3><span class="badge ok">FSMA 204</span></div>' +
-      '<div class="prop-grid"><div class="prop-cell"><label>GS1 GLN</label><strong class="mono">' + esc(loc.gln) + '</strong></div><div class="prop-cell"><label>FDA Facility ID</label><strong class="mono">' + esc(loc.fda_facility_id) + '</strong></div></div>' +
-      '<div class="muted">' + esc(loc.address) + ' · ' + esc(loc.contact_phone) + '</div></div>'
-    ).join('') + '</div>';
+  if (kind === 'structure') {
+    setView('map');
+    if (typeof focusStructure3d === 'function') focusStructure3d(id);
+    else inspectItem('structure', id, true);
+    return;
   }
+  if (kind === 'lot') {
+    const l = (state.lots || []).find(x => x.id === id);
+    if (l && l.domain === 'mushroom') {
+      if (l.health && l.health !== 'clean') { selectedLotId = id; setView('plans'); }
+      else openFlushModal(id);
+    } else {
+      openZplModal(id);
+    }
+    return;
+  }
+  if (kind === 'fiber') {
+    const f = (state.fibers || []).find(x => x.id === id);
+    postJson('/api/fiber/advance', { fiber_id: id, moisture_pct: f ? Number(f.moisture_pct || 14.0) : 14.0 });
+    return;
+  }
+  if (kind === 'sensor') {
+    openOtRollupModal(id);
+    return;
+  }
+  openAssetDetailSheet(kind, id);
+}
+
+function propCellHtml(label, val, isMono) {
+  return '<div class="prop-cell"><label>' + esc(label) + '</label><strong' + (isMono ? ' class="mono"' : '') + '>' + esc(val) + '</strong></div>';
+}
+
+function openAssetDetailSheet(kind, id) {
+  if (!state) return;
+  const item = buildUnifiedAssets().find(it => it.kind === kind && it.id === id);
+  if (!item) {
+    banner('Asset not found: ' + kind + ' ' + id, true);
+    return;
+  }
+  const headHtml =
+    '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+      '<div class="row"><span class="asset-type-chip ' + esc(item.typeCls) + '">' + esc(item.typeCode) + '</span><span class="mono muted">' + esc(item.subId) + '</span></div>' +
+      '<span class="asset-status-pill ' + esc(item.statusCls) + '">' + esc(item.statusLabel) + '</span>' +
+    '</div>';
+
+  let complianceHtml = '';
+  let propsHtml = '';
+  let actionsHtml = '';
+
+  if (kind === 'bed') {
+    const b = item.raw;
+    const lk = findActiveLockout(b.id);
+    const bCrops = (state.crops || []).filter(c => c.bed_id === b.id);
+    if (lk) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-block"><strong>PHI / REI LOCKOUT ACTIVE</strong><div class="mt8">' + esc(lk.product) + ' &middot; REI until ' + esc(lk.rei_until) + ' &middot; PHI until ' + esc(lk.phi_until) + ' (' + esc(formatCountdown(daysUntilIso(lk.phi_until))) + ')</div></div>';
+    } else if (b.biosecurity_restricted) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-warn"><strong>BIOSECURITY RESTRICTED ZONE</strong><div class="mt8">30m exclusion enforced for agritourism visitors and structures.</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>CLEAR</strong> &mdash; No active PHI lockout or biosecurity block on this bed.</div>';
+    }
+    propsHtml =
+      propCellHtml('Area', b.area_m2 + ' m2', false) +
+      propCellHtml('Last Family', b.last_family || 'None', false) +
+      propCellHtml('Biosecurity', b.biosecurity_restricted ? 'Restricted (30m)' : 'Standard', false) +
+      propCellHtml('Active Crops', String(bCrops.length), false) +
+      propCellHtml('Coordinates', Number(b.lat || 0).toFixed(4) + ', ' + Number(b.lon || 0).toFixed(4), true) +
+      propCellHtml('Bed ID', b.id, true);
+    actionsHtml =
+      '<button type="button" class="sm" data-id="' + esc(b.id) + '" onclick="closeModal();inspectItem(\\'bed\\',this.dataset.id,true)">Map</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(b.id) + '" onclick="openSprayModal(this.dataset.id)">Spray</button>' +
+      '<button type="button" class="primary sm" data-id="' + esc(b.id) + '" onclick="openHarvestModal(this.dataset.id)">Harvest</button>' +
+      '<button type="button" class="sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop Plan</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(b.id) + '" onclick="closeModal();deleteBed(this.dataset.id)">Delete Bed</button>';
+  } else if (kind === 'crop') {
+    const c = item.raw;
+    const lk = findActiveLockout(c.bed_id);
+    if (lk) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-block"><strong>PARENT BED PHI LOCKED</strong><div class="mt8">' + esc(lk.product) + ' on ' + esc(c.bed_name) + ' &middot; PHI until ' + esc(lk.phi_until) + '</div></div>';
+    } else if (c.rotation_warning) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-warn"><strong>ROTATION WARNING</strong><div class="mt8">' + esc(c.rotation_warning) + '</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>CLEAR</strong> &mdash; Crop rotation &amp; PHI status clear.</div>';
+    }
+    propsHtml =
+      propCellHtml('Variety', c.variety, false) +
+      propCellHtml('Plant Family', c.family, false) +
+      propCellHtml('Bed', c.bed_name + ' (' + c.bed_id + ')', false) +
+      propCellHtml('Window', c.start_date + ' .. ' + c.end_date, true) +
+      propCellHtml('Planned Yield', Number(c.planned_yield_kg || 0) + ' kg', false) +
+      propCellHtml('Intercrop', c.is_intercrop ? 'Yes' : 'No', false);
+    actionsHtml =
+      '<button type="button" class="' + (lk ? 'danger' : 'primary') + ' sm" data-bed="' + esc(c.bed_id) + '" data-var="' + esc(c.variety) + '" onclick="openHarvestModal(this.dataset.bed,this.dataset.var)">Harvest</button>' +
+      '<button type="button" class="sm" data-id="' + esc(c.bed_id) + '" onclick="closeModal();inspectItem(\\'bed\\',this.dataset.id,true)">Map</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(c.bed_id) + '" onclick="openSprayModal(this.dataset.id)">Spray</button>' +
+      '<button type="button" class="sm" onclick="closeModal();setView(\\'plans\\')">Gantt Plan</button>';
+  } else if (kind === 'animal') {
+    const a = item.raw;
+    const vl = findActiveVetLock(a);
+    const adg = a.days_between > 0 ? ((a.weight2_kg - a.weight1_kg) / a.days_between).toFixed(2) : '0.00';
+    if (vl) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-block"><strong>VET WITHDRAWAL LOCK ACTIVE</strong><div class="mt8">' + esc(vl.medicine) + ' (' + esc(vl.batch_id) + ') &middot; Locked until ' + esc(vl.withdrawal_end_date) + ' (' + esc(formatCountdown(daysUntilIso(vl.withdrawal_end_date))) + ')</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>CLEAR FOR SALE / MOVEMENT</strong> &mdash; No active veterinary withdrawal lock.</div>';
+    }
+    propsHtml =
+      propCellHtml('Species', a.species, false) +
+      propCellHtml('Paddock', a.paddock, false) +
+      propCellHtml('Group / RFID', a.group_id || 'Unassigned', true) +
+      propCellHtml('ADG', adg + ' kg/day', false) +
+      propCellHtml('Weights', a.weight1_kg + ' -> ' + a.weight2_kg + ' kg', false) +
+      propCellHtml('Interval', a.days_between + ' days', false);
+    actionsHtml =
+      '<button type="button" class="sm" data-id="' + esc(a.id) + '" onclick="openMovePaddockModal(this.dataset.id)">Move</button>' +
+      '<button type="button" class="primary sm" data-id="' + esc(a.id) + '" onclick="openWeightModal(this.dataset.id)">Weight</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(a.id) + '" onclick="openVetModal(this.dataset.id)">Vet</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(a.id) + '" onclick="closeModal();testVetCheck(this.dataset.id)">Sale Check</button>';
+  } else if (kind === 'bench') {
+    const bn = item.raw;
+    const cap = Number(bn.capacity_cm2 || 0);
+    const used = sumBenchUsed(bn.bench_name, bn.week);
+    const pct = cap > 0 ? Math.round((used / cap) * 100) : 0;
+    const rem = Math.max(0, Math.round(cap - used));
+    if (pct >= 85) {
+      complianceHtml = '<div class="interlock-box interlock-banner ' + (pct >= 95 ? 'interlock-block' : 'interlock-warn') + '"><strong>' + (pct >= 95 ? 'BENCH NEAR OVERFLOW (' + pct + '%)' : 'LOW NURSERY SPACE (' + pct + '%)') + '</strong><div class="mt8">Only ' + esc(rem) + ' cm2 remaining before HTTP 409 overflow guard triggers.</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>CAPACITY CLEAR (' + esc(pct) + '%)</strong> &mdash; ' + esc(rem) + ' cm2 available.</div>';
+    }
+    propsHtml =
+      propCellHtml('Bench Name', bn.bench_name, false) +
+      propCellHtml('Crop / Trays', bn.crop_label || 'Mixed Plugs', false) +
+      propCellHtml('Row / Bench Total', Math.round(Number(bn.used_cm2 || 0)) + ' / ' + Math.round(used) + ' cm2', false) +
+      propCellHtml('Total Capacity', Math.round(cap) + ' cm2', false) +
+      propCellHtml('Occupancy', pct + '%', false) +
+      propCellHtml('Week', bn.week || '-', true);
+    actionsHtml =
+      '<button type="button" class="primary sm" data-id="' + esc(bn.id) + '" onclick="openBenchModal(this.dataset.id)">+ Allocate Space</button>' +
+      '<button type="button" class="sm" onclick="closeModal();setView(\\'plans\\')">Nursery Plans</button>';
+  } else if (kind === 'structure') {
+    const s = item.raw;
+    const badAda = Number(s.ada_grade_pct || 0) > 8;
+    const badBuf = Number(s.buffer_clearance_m != null ? s.buffer_clearance_m : 999) < 30;
+    if (badAda || badBuf) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-block"><strong>SITE INTERLOCK ALERT</strong><div class="mt8">ADA grade ' + esc(s.ada_grade_pct) + '% (max 8%) &middot; Buffer clearance ' + esc(s.buffer_clearance_m) + 'm (min 30m).</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>SITE CLEARANCE &amp; ADA PASS</strong> &mdash; ' + esc(s.ada_grade_pct) + '% grade &middot; ' + esc(Math.round(s.buffer_clearance_m || 0)) + 'm buffer.</div>';
+    }
+    propsHtml =
+      propCellHtml('Dimensions', s.length_m + 'm x ' + s.width_m + 'm x ' + s.eave_m + 'm', false) +
+      propCellHtml('Footprint / Vol', s.footprint_m2 + ' m2 · ' + s.volume_m3 + ' m3', false) +
+      propCellHtml('Rainwater Capture', Math.round(s.rainwater_l_yr || 0).toLocaleString() + ' L/yr', false) +
+      propCellHtml('Mode / Kind', modeLabel(s.mode) + ' · ' + s.structure_kind, false) +
+      propCellHtml('ADA / Buffer', s.ada_grade_pct + '% · ' + Math.round(s.buffer_clearance_m || 0) + 'm', false) +
+      propCellHtml('BOM Summary', s.bom_summary || '-', false);
+    actionsHtml =
+      '<button type="button" class="primary sm" data-id="' + esc(s.id) + '" onclick="closeModal();setView(\\'map\\');if(typeof focusStructure3d===\\'function\\')focusStructure3d(this.dataset.id)">3D</button>' +
+      '<button type="button" class="sm" data-id="' + esc(s.id) + '" onclick="closeModal();inspectItem(\\'structure\\',this.dataset.id,true)">Map</button>' +
+      '<a class="btn sm" href="/api/structures/glb?id=' + encodeURIComponent(s.id) + '" target="_blank">.GLB</a>' +
+      '<a class="btn sm" href="/api/structures/step?id=' + encodeURIComponent(s.id) + '" target="_blank">.STEP</a>';
+  } else if (kind === 'lot') {
+    const l = item.raw;
+    const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
+    if (l.health && l.health !== 'clean') {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-block"><strong>CONTAMINATED / QUARANTINED LOT</strong><div class="mt8">Health status: ' + esc(String(l.health).toUpperCase()) + '. Harvest and shipping are blocked. Run FSMA 24h recall trace immediately.</div></div>';
+    } else if (Number(l.qty || 0) <= 1) {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-warn"><strong>LOW STOCK</strong><div class="mt8">Remaining quantity ' + esc(l.qty) + ' ' + esc(l.unit) + '. Consider expanding lot.</div></div>';
+    } else {
+      complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>CLEAN LOT</strong> &mdash; Traceable via WOLS 1.5 &amp; FSMA 204 DAG.</div>';
+    }
+    propsHtml =
+      propCellHtml('TLC', l.tlc, true) +
+      propCellHtml('Domain / Taxon', l.domain + ' · ' + l.taxon, false) +
+      propCellHtml('Stage / Gen', l.stage + ' · Gen ' + l.clonal_gen, false) +
+      propCellHtml('Qty', l.qty + ' ' + l.unit, false) +
+      propCellHtml('BE% / Flushes', be + ' · ' + l.flushes + ' flushes (' + Number(l.fresh_harvest_kg || 0).toFixed(2) + ' kg)', false) +
+      propCellHtml('Substrate', l.substrate_recipe || '-', false);
+    actionsHtml =
+      (l.domain === 'mushroom' ? ('<button type="button" class="primary sm" data-id="' + esc(l.id) + '" onclick="openFlushModal(this.dataset.id)">+ Flush</button>') : '') +
+      '<button type="button" class="sm" data-id="' + esc(l.id) + '" onclick="openExpandLotModal(this.dataset.id)">Expand Lot</button>' +
+      '<button type="button" class="sm" data-id="' + esc(l.id) + '" onclick="openZplModal(this.dataset.id)">ZPL</button>' +
+      '<a class="btn sm" href="/api/fsma/recall?lot_id=' + encodeURIComponent(l.id) + '" target="_blank">FSMA Recall CSV</a>' +
+      '<button type="button" class="sm" data-id="' + esc(l.id) + '" onclick="closeModal();selectedLotId=this.dataset.id;setView(\\'plans\\')">DAG Lab</button>' +
+      '<button type="button" class="danger sm" data-id="' + esc(l.id) + '" onclick="openContamModal(this.dataset.id)">Flag Contam</button>';
+  } else if (kind === 'fiber') {
+    const f = item.raw;
+    const stName = FIBER_STAGES[f.stage_idx] || 'GRADED_SALEABLE';
+    complianceHtml = f.warning
+      ? '<div class="interlock-box interlock-banner interlock-warn"><strong>FIBER MOISTURE / QUALITY WARNING</strong><div class="mt8">' + esc(f.warning) + '</div></div>'
+      : '<div class="interlock-box interlock-banner interlock-ok"><strong>STAGE GATE CLEAR</strong> &mdash; ' + esc(f.moisture_pct) + '% H2O within safe processing threshold.</div>';
+    propsHtml =
+      propCellHtml('TLC', f.tlc, true) +
+      propCellHtml('Stage', stName, false) +
+      propCellHtml('Moisture %', f.moisture_pct + '% H2O', false) +
+      propCellHtml('Bast Yield', f.bast_kg + ' kg', false) +
+      propCellHtml('Tow / Hurd', f.tow_kg + ' kg / ' + f.hurd_kg + ' kg', false) +
+      propCellHtml('Input / Dust', f.input_kg + ' kg / ' + f.dust_kg + ' kg', false);
+    actionsHtml =
+      '<div style="display:flex;flex-wrap:wrap;min-width:0;gap:8px;align-items:center;width:100%">' +
+        '<input id="fDetFibMoist" type="number" step="0.1" value="' + esc(f.moisture_pct) + '" style="max-width:120px" aria-label="Moisture percent" />' +
+        '<button type="button" class="primary sm" data-id="' + esc(f.id) + '" onclick="submitAdvanceFiberFromSheet(this.dataset.id)">Advance Fiber</button>' +
+        '<button type="button" class="sm" onclick="closeModal();setView(\\'plans\\')">Fiber Pipeline</button>' +
+      '</div>';
+  } else if (kind === 'sensor') {
+    const s = item.raw;
+    const isBreach = Number(s.breach_count || 0) > 0;
+    complianceHtml = isBreach
+      ? '<div class="interlock-box interlock-banner interlock-block"><strong>OT CLIMATE BREACH (' + esc(s.breach_count) + ')</strong><div class="mt8">' + esc(s.breach_summary || 'Threshold exceeded (16-22C, 80-95% RH, <=1200 ppm CO2).') + '</div></div>'
+      : '<div class="interlock-box interlock-banner interlock-ok"><strong>CLIMATE NOMINAL</strong> &mdash; Within 16&ndash;22&deg;C, 80&ndash;95% RH, &le;1200 ppm CO2 envelope.</div>';
+    propsHtml =
+      propCellHtml('Room ID', s.room_id || s.id, true) +
+      propCellHtml('Linked Lot', s.lot_id || 'Unassigned', true) +
+      propCellHtml('Samples / Breaches', (s.sample_count || 1) + ' / ' + (s.breach_count || 0), false) +
+      propCellHtml('Temp (min/avg/max)', s.temp_avg != null ? (s.temp_min + '/' + s.temp_avg + '/' + s.temp_max + ' C') : 'Logged event', false) +
+      propCellHtml('RH (min/avg/max)', s.rh_avg != null ? (s.rh_min + '/' + s.rh_avg + '/' + s.rh_max + '%') : 'Logged event', false) +
+      propCellHtml('CO2 Max', s.co2_max != null ? (s.co2_max + ' ppm') : '-', false);
+    actionsHtml =
+      '<button type="button" class="primary sm" data-room="' + esc(s.room_id || s.id) + '" onclick="openOtRollupModal(this.dataset.room)">Ingest OT Rollup</button>' +
+      '<button type="button" class="sm" onclick="closeModal();setView(\\'compliance\\')">Audit Chain</button>';
+  } else if (kind === 'location') {
+    const loc = item.raw;
+    complianceHtml = '<div class="interlock-box interlock-banner interlock-ok"><strong>FSMA 204 VERIFIED FACILITY</strong> &mdash; Registered GS1 GLN &amp; FDA Food Facility ID.</div>';
+    propsHtml =
+      propCellHtml('GS1 GLN', loc.gln, true) +
+      propCellHtml('FDA Facility ID', loc.fda_facility_id, true) +
+      propCellHtml('Address', loc.address, false) +
+      propCellHtml('Contact Phone', loc.contact_phone, false);
+    actionsHtml =
+      '<button type="button" class="primary sm" onclick="openCteModal()">+ Record FSMA CTE</button>' +
+      '<button type="button" class="sm" onclick="closeModal();setView(\\'compliance\\')">Recall &amp; Compliance</button>';
+  }
+
+  openModal(item.name,
+    headHtml +
+    complianceHtml +
+    '<div class="asset-detail-grid mt12">' + propsHtml + '</div>' +
+    '<div class="asset-detail-actions mt12">' + actionsHtml + '</div>'
+  );
+}
+
+function submitAdvanceFiberFromSheet(fid) {
+  const inp = document.getElementById('fDetFibMoist');
+  const moisture_pct = parseFloat((inp && inp.value) || '14.0');
+  closeModal();
+  postJson('/api/fiber/advance', { fiber_id: fid, moisture_pct });
+}
+
+function openAddAssetModal() {
+  openModal('Add New Farm Asset',
+    '<div class="muted" style="margin-bottom:10px">Choose an asset class to create in SQLite (all safety &amp; capacity guards enforced):</div>' +
+    '<div class="qf-grid">' +
+      '<button type="button" class="qf-tile" onclick="openBedModal()"><span class="qf-icon">BED</span><div class="qf-meta"><span class="qf-title">Land Bed</span><span class="qf-hint">Area m2 &amp; biosecurity zone</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openCropModal()"><span class="qf-icon">CRP</span><div class="qf-meta"><span class="qf-title">Crop Plan</span><span class="qf-hint">Overlap &amp; rotation checked</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openAnimalModal()"><span class="qf-icon">HRD</span><div class="qf-meta"><span class="qf-title">Animal / Herd</span><span class="qf-hint">Paddock, species &amp; weights</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openBenchModal()"><span class="qf-icon">BNC</span><div class="qf-meta"><span class="qf-title">Nursery Bench</span><span class="qf-hint">Tray cm2 &amp; overflow guard</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openStructurePlanModal()"><span class="qf-icon">3D</span><div class="qf-meta"><span class="qf-title">3D Structure</span><span class="qf-hint">Greenhouse, barn or pavilion</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openExpandLotModal()"><span class="qf-icon">MYC</span><div class="qf-meta"><span class="qf-title">Expand Myco Lot</span><span class="qf-hint">1:N spawn/block DAG split</span></div></button>' +
+      '<button type="button" class="qf-tile" onclick="openOtRollupModal()"><span class="qf-icon">OT</span><div class="qf-meta"><span class="qf-title">OT Sensor Rollup</span><span class="qf-hint">Ingest climate telemetry window</span></div></button>' +
+    '</div>'
+  );
+}
+
+function openBenchModal(benchId) {
+  const existing = (state && state.benches || []).find(b => b.id === benchId);
+  const bName = existing ? existing.bench_name : 'Prop Bench 3';
+  const cap = existing ? existing.capacity_cm2 : 28800;
+  const crop = existing ? existing.crop_label : 'Lettuce 72-cell';
+  const week = existing ? existing.week : '2026-W22';
+  const addDef = existing ? 1200 : 4800;
+  openModal(existing ? ('Allocate Space: ' + existing.bench_name) : 'Add / Allocate Nursery Bench',
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Bench Name</label><input id="fBnName" value="' + esc(bName) + '" oninput="updateBenchPreview()" /></div>' +
+      '<div class="form-field"><label>Week (ISO)</label><input id="fBnWeek" value="' + esc(week) + '" oninput="updateBenchPreview()" /></div>' +
+    '</div>' +
+    '<div class="form-field"><label>Crop / Tray Label</label><input id="fBnCrop" value="' + esc(crop) + '" /></div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Capacity (cm2)</label><input id="fBnCap" type="number" value="' + esc(cap) + '" oninput="updateBenchPreview()" /></div>' +
+      '<div class="form-field"><label>Allocate Area (cm2)</label><input id="fBnAdd" type="number" value="' + esc(addDef) + '" oninput="updateBenchPreview()" /></div>' +
+    '</div>' +
+    renderPresetChips('fBnAdd', [{ label: '+1200 (1 tray)', val: 1200 }, { label: '+2400 (2 trays)', val: 2400 }, { label: '+4800 (4 trays)', val: 4800 }], 'updateBenchPreview') +
+    '<div id="benchPreview" class="mt8"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitBench()">Save Bench Allocation</button></div>'
+  );
+  updateBenchPreview();
+}
+
+function updateBenchPreview() {
+  const box = document.getElementById('benchPreview');
+  if (!box) return;
+  const name = ((document.getElementById('fBnName') && document.getElementById('fBnName').value) || '').trim();
+  const week = ((document.getElementById('fBnWeek') && document.getElementById('fBnWeek').value) || '').trim();
+  const cap = parseFloat((document.getElementById('fBnCap') && document.getElementById('fBnCap').value) || '28800');
+  const add = parseFloat((document.getElementById('fBnAdd') && document.getElementById('fBnAdd').value) || '0');
+  const nextUsed = sumBenchUsed(name, week) + add;
+  const pct = cap > 0 ? Math.round((nextUsed / cap) * 100) : 0;
+  const cls = pct > 100 ? 'interlock-block' : (pct >= 85 ? 'interlock-warn' : 'interlock-ok');
+  box.innerHTML =
+    '<div class="interlock-box interlock-banner ' + cls + '">' +
+      '<strong>Projected Occupancy: ' + esc(pct) + '% (' + esc(Math.round(nextUsed)) + ' / ' + esc(Math.round(cap)) + ' cm2)</strong>' +
+      renderBenchMiniBar(pct) +
+      '<div class="muted mt8">' + (pct > 100 ? 'Exceeds bench capacity — server will return HTTP 409 BENCH_OVERFLOW.' : (pct >= 85 ? 'Near full capacity warning threshold (>=85%).' : 'Capacity clear.')) + '</div>' +
+    '</div>';
+}
+
+function submitBench() {
+  const payload = {
+    bench_name: (document.getElementById('fBnName') && document.getElementById('fBnName').value) || 'Prop Bench 1',
+    capacity_cm2: parseFloat((document.getElementById('fBnCap') && document.getElementById('fBnCap').value) || '28800'),
+    add_cm2: parseFloat((document.getElementById('fBnAdd') && document.getElementById('fBnAdd').value) || '1200'),
+    crop_label: (document.getElementById('fBnCrop') && document.getElementById('fBnCrop').value) || 'Mixed Plugs',
+    week: (document.getElementById('fBnWeek') && document.getElementById('fBnWeek').value) || '2026-W22'
+  };
+  closeModal();
+  postJson('/api/benches', payload);
+}
+
+function openExpandLotModal(parentId) {
+  const defParent = parentId || selectedLotId || ((state && state.lots && state.lots[0]) ? state.lots[0].id : 'jar-1');
+  const defTlc = 'WOLS-BLK-EXP-' + String(Date.now()).slice(-4);
+  openModal('Expand Mycology / FSMA Lot (1:N DAG)',
+    '<div class="form-field"><label>Parent Lot</label><select id="fExpParent">' + lotOptions(defParent, false) + '</select></div>' +
+    '<div class="form-field"><label>New Child TLC</label><input id="fExpTlc" class="mono" value="' + esc(defTlc) + '" /></div>' +
+    '<div class="muted">Creates a new child lot node linked via an <code>expand</code> DAG edge in SQLite for FSMA 204 lineage tracking.</div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitExpandLot()">Expand Lot</button></div>'
+  );
+}
+
+function submitExpandLot() {
+  const parent_id = (document.getElementById('fExpParent') && document.getElementById('fExpParent').value) || selectedLotId;
+  const tlc = ((document.getElementById('fExpTlc') && document.getElementById('fExpTlc').value) || '').trim() || ('WOLS-BLK-EXP-' + String(Date.now()).slice(-4));
+  closeModal();
+  postJson('/api/dag/expand', { parent_id, tlc });
+}
+
+function applyOtPreset(modeKind) {
+  if (modeKind === 'breach') {
+    setFieldVal('fOtTemp', '24.8');
+    setFieldVal('fOtRh', '74');
+    setFieldVal('fOtCo2', '1650');
+    setFieldVal('fOtSamples', '12');
+  } else {
+    setFieldVal('fOtTemp', '19.2');
+    setFieldVal('fOtRh', '88');
+    setFieldVal('fOtCo2', '780');
+    setFieldVal('fOtSamples', '12');
+  }
+  updateOtPreview();
+}
+
+function computeOtMetricsFromForm() {
+  const tAvg = parseFloat((document.getElementById('fOtTemp') && document.getElementById('fOtTemp').value) || '19.2');
+  const rhAvg = parseFloat((document.getElementById('fOtRh') && document.getElementById('fOtRh').value) || '88');
+  const co2Max = parseFloat((document.getElementById('fOtCo2') && document.getElementById('fOtCo2').value) || '780');
+  const samples = Math.max(1, parseInt((document.getElementById('fOtSamples') && document.getElementById('fOtSamples').value) || '12', 10));
+  const reasons = [];
+  if (tAvg < 16 || tAvg > 22) reasons.push('Temp ' + tAvg.toFixed(1) + 'C outside 16-22C');
+  if (rhAvg < 80 || rhAvg > 95) reasons.push('RH ' + rhAvg.toFixed(0) + '% outside 80-95%');
+  if (co2Max > 1200) reasons.push('CO2 ' + Math.round(co2Max) + 'ppm > 1200ppm');
+  return {
+    temp_min: Number((tAvg - 0.6).toFixed(1)),
+    temp_avg: Number(tAvg.toFixed(1)),
+    temp_max: Number((tAvg + 0.8).toFixed(1)),
+    rh_min: Number(Math.max(0, rhAvg - 2.0).toFixed(1)),
+    rh_avg: Number(rhAvg.toFixed(1)),
+    rh_max: Number(Math.min(100, rhAvg + 2.0).toFixed(1)),
+    co2_max: Number(co2Max.toFixed(0)),
+    sample_count: samples,
+    breach_count: reasons.length,
+    breach_summary: reasons.length ? reasons.join('; ') : 'Nominal climate window'
+  };
+}
+
+function updateOtPreview() {
+  const box = document.getElementById('otRollupPreview');
+  if (!box) return;
+  const m = computeOtMetricsFromForm();
+  box.innerHTML =
+    '<div class="interlock-box interlock-banner ' + (m.breach_count > 0 ? 'interlock-block' : 'interlock-ok') + '">' +
+      '<strong>' + (m.breach_count > 0 ? ('OT THRESHOLD BREACH (' + m.breach_count + ')') : 'CLIMATE ENVELOPE NOMINAL') + '</strong>' +
+      '<div class="muted mt8">' + esc(m.breach_summary) + ' &middot; Safe envelope: 16&ndash;22&deg;C, 80&ndash;95% RH, &le;1200 ppm CO2.</div>' +
+    '</div>';
+}
+
+function openOtRollupModal(roomId) {
+  const defRoom = roomId || 'fruiting-room-1';
+  const defLot = ((state && state.lots || []).find(l => l.domain === 'mushroom' && l.stage === 'FRUITING') || { id: 'blk-1' }).id;
+  openModal('Ingest OT Climate Telemetry Rollup',
+    '<div class="form-field"><label>Quick Telemetry Presets</label><div class="preset-row preset-chips">' +
+      '<button type="button" class="preset-chip" onclick="applyOtPreset(\\'clear\\')">Nominal Fruiting (Clear)</button>' +
+      '<button type="button" class="preset-chip" onclick="applyOtPreset(\\'breach\\')">High CO2 / Temp Breach (Test)</button>' +
+    '</div></div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Room / Sensor ID</label><input id="fOtRoom" value="' + esc(defRoom) + '" /></div>' +
+      '<div class="form-field"><label>Linked Lot</label><select id="fOtLot">' + lotOptions(defLot, true) + '</select></div>' +
+    '</div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Avg Temp (&deg;C, 16-22)</label><input id="fOtTemp" type="number" step="0.1" value="19.2" oninput="updateOtPreview()" /></div>' +
+      '<div class="form-field"><label>Avg RH (%, 80-95)</label><input id="fOtRh" type="number" step="1" value="88" oninput="updateOtPreview()" /></div>' +
+    '</div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Max CO2 (ppm, &le;1200)</label><input id="fOtCo2" type="number" step="10" value="780" oninput="updateOtPreview()" /></div>' +
+      '<div class="form-field"><label>Sample Count</label><input id="fOtSamples" type="number" value="12" oninput="updateOtPreview()" /></div>' +
+    '</div>' +
+    '<div id="otRollupPreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitOtRollup()">POST /api/telemetry/rollup</button></div>'
+  );
+  updateOtPreview();
+}
+
+async function submitOtRollup() {
+  const m = computeOtMetricsFromForm();
+  const room_id = ((document.getElementById('fOtRoom') && document.getElementById('fOtRoom').value) || 'fruiting-room-1').trim();
+  const lot_id = (document.getElementById('fOtLot') && document.getElementById('fOtLot').value) || '';
+  const nowIso = todayIso();
+  const rollup = {
+    id: 'ot-' + room_id + '-' + String(Date.now()).slice(-6),
+    room_id,
+    lot_id,
+    window_start: nowIso + 'T08:00:00Z',
+    window_end: nowIso + 'T08:15:00Z',
+    sample_count: m.sample_count,
+    temp_min: m.temp_min,
+    temp_avg: m.temp_avg,
+    temp_max: m.temp_max,
+    rh_min: m.rh_min,
+    rh_avg: m.rh_avg,
+    rh_max: m.rh_max,
+    co2_max: m.co2_max,
+    breach_count: m.breach_count,
+    breach_summary: m.breach_summary
+  };
+  closeModal();
+  const res = await postJson('/api/telemetry/rollup', rollup);
+  if (res) {
+    sessionOtRollups = (sessionOtRollups || []).filter(x => x.room_id !== rollup.room_id);
+    sessionOtRollups.push(rollup);
+    if (activeView === 'assets') renderAssetsView();
+  }
+}
+
+function csvCell(val) {
+  const s = String(val == null ? '' : val);
+  if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\\n') >= 0 || s.indexOf('\\r') >= 0) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+function buildAssetsCsvText(rows) {
+  const header = ['Type', 'ID', 'Name', 'Status', 'Severity', 'Location_Context', 'Key_Metric', 'Category'];
+  const lines = [header.map(csvCell).join(',')];
+  (rows || []).forEach(it => {
+    lines.push([
+      it.typeCode,
+      it.id,
+      it.name,
+      it.statusLabel,
+      it.sev,
+      it.context,
+      it.metricText,
+      it.cat
+    ].map(csvCell).join(','));
+  });
+  return lines.join('\\r\\n') + '\\r\\n';
+}
+
+function exportAssetsCsv() {
+  if (!state) return '';
+  const res = getFilteredAssets(buildUnifiedAssets());
+  const csv = buildAssetsCsvText(res.filtered);
+  try {
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'agrios-assets-' + todayIso() + '.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+    }
+  } catch (e) {}
+  banner('Exported ' + res.filtered.length + ' asset(s) to CSV', false);
+  return csv;
 }
 
 function setLogFilter(f) {

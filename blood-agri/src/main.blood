@@ -31,6 +31,18 @@ pub enum MapLayer { All, Beds, Lockouts, Structures, Trails }
 @derive(Copy, Eq, std.Json)
 pub enum MapAssetKind { Bed, Lockout, Structure, Trail }
 
+@derive(Copy, Eq, std.Json)
+pub enum OpsView { Dashboard, Assets }
+
+@derive(Copy, Eq, std.Json)
+pub enum AssetCategory { All, Beds, Livestock, Nursery, Structures, Lots, OtRfid }
+
+@derive(Copy, Eq, std.Json)
+pub enum AssetRefKind { None, Bed, Animal, Bench, Structure, Lot, Fiber, Climate }
+
+@derive(Copy, Eq, std.Json)
+pub enum AddAssetKind { Bed, Animal, Bench }
+
 @derive(std.Json)
 pub struct State {
     pub ready: bool = false
@@ -194,6 +206,43 @@ pub struct State {
     pub qf_tour_new_cap: u64 = 16
     pub qf_tour_new_price: u64 = 25
     pub qf_tour_new_cutoff: str = "2026-06-08"
+
+    // Workspace 3 Unified Assets Registry, OT Telemetry & Bluetooth RFID
+    pub ops_view: OpsView = .Dashboard
+    pub asset_category: AssetCategory = .All
+    pub asset_query: str = ""
+    pub asset_alerts_only: bool = false
+    pub asset_sel_kind: AssetRefKind = .None
+    pub asset_sel_id: str = ""
+    pub asset_qr_open: bool = false
+    pub rfid_mac: str = ""
+    pub rfid_input: str = ""
+    pub rfid_connected: bool = false
+    pub rfid_seq: u64 = 0
+    pub rfid_disc_seq: u64 = 0
+    pub rfid_last_tag: str = ""
+    pub rfid_last_ms: i64 = 0
+    pub climate_rollups: Vec<agri_core.ClimateRollup> = []
+    pub add_asset_open: bool = false
+    pub add_asset_kind: AddAssetKind = .Bed
+
+    // Workspace 3 Quick-Create Asset Form Fields
+    pub add_bed_name: str = "Bed B2"
+    pub add_bed_area: str = "30.0"
+    pub add_bed_biosec: bool = false
+    pub add_an_name: str = "Heifer #208"
+    pub add_an_species: str = "Beef Cattle"
+    pub add_an_paddock: str = "South Meadow"
+    pub add_an_weight: str = "260.0"
+    pub add_bn_name: str = "Prop Bench 3"
+    pub add_bn_cap: str = "28800.0"
+    pub add_bn_used: str = "4000.0"
+    pub add_bn_crop: str = "Basil 72-cell"
+    pub add_bn_week: str = "2026-W22"
+
+    // Workspace 3 Bench Detail Quick-Allocate Fields
+    pub alloc_bench_cm2: str = "2000.0"
+    pub alloc_bench_crop: str = "Lettuce Plugs"
 }
 
 @derive(std.Json)
@@ -219,6 +268,13 @@ struct PairClaimPostBody {
     code: str
     device_id: str
     device_name: str
+}
+
+@derive(std.Json)
+struct RfidStreamEvent {
+    tag: str = ""
+    raw: str = ""
+    ts_ms: i64 = 0
 }
 
 @derive(Eq)
@@ -459,6 +515,62 @@ pub enum Msg {
     QfSetStructPreset(str)
     QfSetStructAdaGrade(str)
     SubmitQfStructurePlan
+
+    // Workspace 3 Unified Assets Registry, Contextual Actions, QR/RFID & OT Telemetry
+    SetOpsView(OpsView)
+    OpenAssetsRegistry(AssetCategory)
+    SetAssetCategory(AssetCategory)
+    EditAssetQuery(str)
+    ClearAssetQuery
+    ToggleAssetAlertsOnly
+    OpenAssetDetail(AssetRefKind, str)
+    CloseAssetDetail
+
+    // Contextual 1-tap actions from Asset Detail
+    InspectAssetOnMap(MapAssetKind, str)
+    OpenWeightForAnimal(str)
+    OpenPaddockMoveForAnimal(str)
+    EditAllocBenchCm2(str)
+    EditAllocBenchCrop(str)
+    SubmitBenchQuickAlloc(str)
+    ExportStructureGlb(str)
+    ExportStructureStep(str)
+    OpenContamForLot(str)
+    PrintZplForLot(str)
+    ShareZplForLot(str)
+    AdvanceFiberLot(str)
+
+    // QR / RFID Scanner & OT Climate Telemetry
+    ToggleAssetQr
+    AssetQrScanned(str)
+    EditRfidMac(str)
+    EditRfidInput(str)
+    LookupRfidTag
+    ConnectBtRfid
+    DisconnectBtRfid
+    RfidStreamEventMsg(bool, str)
+    RfidDisconnectDone(bool, str)
+    SampleClimateWindow
+
+    // + Add Asset Quick Creation Sheet
+    OpenAddAsset(AddAssetKind)
+    CloseAddAsset
+    SetAddAssetKind(AddAssetKind)
+    EditAddBedName(str)
+    EditAddBedArea(str)
+    ToggleAddBedBiosec(bool)
+    EditAddAnName(str)
+    EditAddAnSpecies(str)
+    EditAddAnPaddock(str)
+    EditAddAnWeight(str)
+    EditAddBnName(str)
+    EditAddBnCap(str)
+    EditAddBnUsed(str)
+    EditAddBnCrop(str)
+    EditAddBnWeek(str)
+    SubmitAddBed
+    SubmitAddAnimal
+    SubmitAddBench
 }
 
 priv fn pad2(n: i64) -> str {
@@ -546,6 +658,11 @@ priv fn crop_for_bed(ledger: agri_core.FarmLedger, bed_id: str) -> str {
 
 priv fn prepare_quick_form(mut s: State, qa: QuickAction) {
     s.active_qf = qa
+    if !(qa is .None) {
+        s.asset_sel_kind = .None
+        s.asset_sel_id = ""
+        s.add_asset_open = false
+    }
     s.error_banner = ""
     match qa {
         .None => ()
@@ -729,6 +846,385 @@ priv fn count_low_csa(s: State) -> u64 {
         }
     }
     n
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let lb: u8 = b + 32
+            let ch = std.text.from_utf8_slice([lb]) catch { _ => " " }
+            out.push(ch)
+        } else {
+            out.push(s[i..(i + 1)])
+        }
+    }
+    out
+}
+
+priv fn query_matches(q_low: str, haystack: str) -> bool {
+    if q_low.len() == 0 { return true }
+    to_ascii_lower(haystack).contains(q_low)
+}
+
+priv fn effective_now_ms(s: State, cmds: native.Cmds<Msg>) -> i64 {
+    let t = cmds.time()
+    if t > 0 { return t }
+    s.ledger.now_epoch_min.to_i64() * 60000i64
+}
+
+priv fn select_map_asset(mut s: State, kind: MapAssetKind, id: str) {
+    s.map_sel_kind = kind
+    s.map_sel_id = id.clone()
+    match kind {
+        .Bed => {
+            for b in s.ledger.beds {
+                if b.id == id {
+                    s.cursor_lat = b.lat
+                    s.cursor_lon = b.lon
+                    break
+                }
+            }
+        }
+        .Lockout => {
+            for lk in s.ledger.lockouts {
+                if lk.id == id {
+                    s.cursor_lat = lk.lat
+                    s.cursor_lon = lk.lon
+                    break
+                }
+            }
+        }
+        .Structure => {
+            s.selected_structure_id = id.clone()
+            for st in s.ledger.structures {
+                if st.id == id {
+                    s.cursor_lat = st.lat
+                    s.cursor_lon = st.lon
+                    break
+                }
+            }
+        }
+        .Trail => {
+            for tr in s.ledger.trails {
+                if tr.id == id {
+                    s.cursor_lat = tr.lat
+                    s.cursor_lon = tr.lon
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn bench_used_total(ledger: agri_core.FarmLedger, bench_name: str, week: str) -> f64 {
+    let total = 0.0
+    for bn in ledger.benches {
+        if bn.bench_name == bench_name && bn.week == week {
+            total += bn.used_cm2
+        }
+    }
+    total
+}
+
+priv fn bed_alert_sev(s: State, b: agri_core.Bed) -> (u64, str) {
+    for lk in s.ledger.lockouts {
+        if lk.asset_id == b.id {
+            let phi_d = iso_days_between(s.ledger.today, lk.phi_until)
+            let rei_d = iso_days_between(s.ledger.today, lk.rei_until)
+            if phi_d > 0 || rei_d > 0 {
+                return (2, "PHI/REI LOCK")
+            }
+        }
+    }
+    if b.biosecurity_restricted {
+        return (1, "BIOSECURITY")
+    }
+    (0, "CLEAR")
+}
+
+priv fn animal_alert_sev(s: State, a: agri_core.AnimalRecord) -> (u64, str) {
+    for vt in s.ledger.vets {
+        if vt.asset_id == a.id || (a.group_id.len() > 0 && vt.asset_id == a.group_id) {
+            if iso_days_between(s.ledger.today, vt.withdrawal_end_date) >= 0 {
+                return (2, "VET LOCK")
+            }
+        }
+    }
+    (0, "CLEAR")
+}
+
+priv fn bench_alert_sev(s: State, bn: agri_core.BenchAlloc) -> (u64, str) {
+    let used = bench_used_total(s.ledger, bn.bench_name, bn.week)
+    let occ = if bn.capacity_cm2 > 0.0 { (used / bn.capacity_cm2) * 100.0 } else { 0.0 }
+    if occ >= 90.0 {
+        return (2, "FULL ${fmt_dec1(occ)}%")
+    }
+    if occ >= 85.0 {
+        return (1, "NEAR CAP ${fmt_dec1(occ)}%")
+    }
+    (0, "OK ${fmt_dec1(occ)}%")
+}
+
+priv fn structure_alert_sev(st: agri_core.StructureItem) -> (u64, str) {
+    if !st.watertight_ok { return (2, "MESH ERR") }
+    if st.buffer_clearance_m < 30.0 { return (2, "BUFFER <30m") }
+    if st.ada_grade_pct > 5.0 { return (1, "ADA >5%") }
+    (0, "COMPLIANT")
+}
+
+priv fn lot_alert_sev(l: agri_core.LotNode) -> (u64, str) {
+    if l.health == "contaminated" || l.health == "quarantined" {
+        return (2, "CONTAM")
+    }
+    if l.health != "clean" {
+        return (1, "SUSPECT")
+    }
+    (0, "CLEAN")
+}
+
+priv fn fiber_alert_sev(f: agri_core.FiberLot) -> (u64, str) {
+    if f.moisture_pct > 14.0 || f.warning.len() > 0 {
+        return (1, "MOIST ${fmt_dec1(f.moisture_pct)}%")
+    }
+    (0, "SAFE ${fmt_dec1(f.moisture_pct)}%")
+}
+
+priv fn climate_alert_sev(cr: agri_core.ClimateRollup) -> (u64, str) {
+    if cr.breach_count > 0 {
+        return (2, "BREACH x${cr.breach_count}")
+    }
+    (0, "IN BAND")
+}
+
+pub fn bed_matches_filter(s: State, b: agri_core.Bed) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Beds) { return false }
+    let (sev, _) = bed_alert_sev(s, b)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    let crop = crop_for_bed(s.ledger, b.id)
+    query_matches(q_low, "${b.id} ${b.name} ${b.last_family} $crop")
+}
+
+pub fn animal_matches_filter(s: State, a: agri_core.AnimalRecord) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Livestock) { return false }
+    let (sev, _) = animal_alert_sev(s, a)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    query_matches(q_low, "${a.id} ${a.name} ${a.species} ${a.paddock} ${a.group_id}")
+}
+
+pub fn bench_matches_filter(s: State, bn: agri_core.BenchAlloc) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Nursery) { return false }
+    let (sev, _) = bench_alert_sev(s, bn)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    query_matches(q_low, "${bn.id} ${bn.bench_name} ${bn.crop_label} ${bn.week}")
+}
+
+pub fn structure_matches_filter(s: State, st: agri_core.StructureItem) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Structures) { return false }
+    let (sev, _) = structure_alert_sev(st)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    query_matches(q_low, "${st.id} ${st.name} ${st.structure_kind} ${st.bom_summary}")
+}
+
+pub fn lot_matches_filter(s: State, l: agri_core.LotNode) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Lots) { return false }
+    let (sev, _) = lot_alert_sev(l)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    query_matches(q_low, "${l.id} ${l.tlc} ${l.domain} ${l.taxon} ${l.stage} ${l.health} ${l.source_asset_id}")
+}
+
+pub fn fiber_matches_filter(s: State, f: agri_core.FiberLot) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .Lots) { return false }
+    let (sev, _) = fiber_alert_sev(f)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    let stg = agri_core.fiber_stage_name(f.stage_idx)
+    query_matches(q_low, "${f.id} ${f.tlc} $stg ${f.warning}")
+}
+
+pub fn climate_matches_filter(s: State, cr: agri_core.ClimateRollup) -> bool {
+    if !(s.asset_category is .All) && !(s.asset_category is .OtRfid) { return false }
+    let (sev, _) = climate_alert_sev(cr)
+    if s.asset_alerts_only && sev == 0 { return false }
+    let q_low = to_ascii_lower(s.asset_query.trim())
+    query_matches(q_low, "${cr.id} ${cr.room_id} ${cr.lot_id} ${cr.breach_summary}")
+}
+
+pub fn count_all_assets(s: State) -> u64 {
+    s.ledger.beds.len() + s.ledger.animals.len() + s.ledger.benches.len() + s.ledger.structures.len() + s.ledger.lots.len() + s.ledger.fibers.len() + s.climate_rollups.len()
+}
+
+pub fn count_alert_assets(s: State) -> u64 {
+    let n: u64 = 0
+    for b in s.ledger.beds {
+        let (sev, _) = bed_alert_sev(s, b)
+        if sev > 0 { n += 1 }
+    }
+    for a in s.ledger.animals {
+        let (sev, _) = animal_alert_sev(s, a)
+        if sev > 0 { n += 1 }
+    }
+    for bn in s.ledger.benches {
+        let (sev, _) = bench_alert_sev(s, bn)
+        if sev > 0 { n += 1 }
+    }
+    for st in s.ledger.structures {
+        let (sev, _) = structure_alert_sev(st)
+        if sev > 0 { n += 1 }
+    }
+    for l in s.ledger.lots {
+        let (sev, _) = lot_alert_sev(l)
+        if sev > 0 { n += 1 }
+    }
+    for f in s.ledger.fibers {
+        let (sev, _) = fiber_alert_sev(f)
+        if sev > 0 { n += 1 }
+    }
+    for cr in s.climate_rollups {
+        let (sev, _) = climate_alert_sev(cr)
+        if sev > 0 { n += 1 }
+    }
+    n
+}
+
+pub fn count_filtered_assets(s: State) -> u64 {
+    let n: u64 = 0
+    for b in s.ledger.beds { if bed_matches_filter(s, b) { n += 1 } }
+    for a in s.ledger.animals { if animal_matches_filter(s, a) { n += 1 } }
+    for bn in s.ledger.benches { if bench_matches_filter(s, bn) { n += 1 } }
+    for st in s.ledger.structures { if structure_matches_filter(s, st) { n += 1 } }
+    for l in s.ledger.lots { if lot_matches_filter(s, l) { n += 1 } }
+    for f in s.ledger.fibers { if fiber_matches_filter(s, f) { n += 1 } }
+    for cr in s.climate_rollups { if climate_matches_filter(s, cr) { n += 1 } }
+    n
+}
+
+priv fn strip_leading_zeros(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == '0' {
+        i += 1
+    }
+    if i >= s.len() { "" } else { s[i..s.len()].clone() }
+}
+
+priv fn handle_rfid_tag_lookup(mut s: State, raw_tag: str, now_ms: i64) -> Result<str, str> {
+    let canon = match agri_core.parse_iso11784_tag(raw_tag) {
+        .Ok(c) => c
+        .Err(e) => return .Err(move e)
+    }
+    if agri_core.should_debounce_rfid(s.rfid_last_tag, s.rfid_last_ms, canon, now_ms) {
+        s.status_banner = "Debounced duplicate RFID $canon (<3000ms)"
+        s.error_banner = ""
+        return .Ok("debounced")
+    }
+    s.rfid_last_tag = canon.clone()
+    s.rfid_last_ms = now_ms
+
+    let c_low = to_ascii_lower(canon)
+    let nat_trim = if canon.len() == 16 { strip_leading_zeros(canon[4..16].clone()) } else { "" }
+    let matched_id = ""
+    let matched_name = ""
+
+    for a in s.ledger.animals {
+        let hay = to_ascii_lower("${a.id} ${a.name} ${a.group_id}")
+        if hay.contains(c_low) {
+            matched_id = a.id.clone()
+            matched_name = a.name.clone()
+            break
+        }
+    }
+    if matched_id.len() == 0 && nat_trim.len() >= 2 {
+        let nt_low = to_ascii_lower(nat_trim)
+        for a in s.ledger.animals {
+            let hay = to_ascii_lower("${a.id} ${a.name}")
+            if hay.contains(nt_low) {
+                matched_id = a.id.clone()
+                matched_name = a.name.clone()
+                break
+            }
+        }
+    }
+
+    s.asset_query = canon.clone()
+    s.asset_category = .Livestock
+    s.error_banner = ""
+    if matched_id.len() > 0 {
+        s.active_qf = .None
+        s.add_asset_open = false
+        s.asset_sel_kind = .Animal
+        s.asset_sel_id = matched_id.clone()
+        s.status_banner = "RFID $canon -> matched $matched_name ($matched_id)"
+    } else {
+        s.status_banner = "Scanned ISO 11784 RFID: $canon (filtered Livestock)"
+    }
+    .Ok(move canon)
+}
+
+priv fn lookup_direct_asset_by_query(mut s: State, raw_q: str) -> bool {
+    let trimmed = raw_q.trim()
+    let q_low = to_ascii_lower(trimmed)
+    if q_low.len() == 0 { return false }
+
+    // 1. Exact ID / TLC match across all 6 asset classes
+    for b in s.ledger.beds {
+        if to_ascii_lower(b.id) == q_low || to_ascii_lower(b.name) == q_low {
+            s.asset_sel_kind = .Bed; s.asset_sel_id = b.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Bed: ${b.name} (${b.id})"; return true
+        }
+    }
+    for a in s.ledger.animals {
+        if to_ascii_lower(a.id) == q_low || to_ascii_lower(a.name) == q_low {
+            s.asset_sel_kind = .Animal; s.asset_sel_id = a.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Animal: ${a.name} (${a.id})"; return true
+        }
+    }
+    for bn in s.ledger.benches {
+        if to_ascii_lower(bn.id) == q_low || to_ascii_lower(bn.bench_name) == q_low {
+            s.asset_sel_kind = .Bench; s.asset_sel_id = bn.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Bench: ${bn.bench_name} (${bn.id})"; return true
+        }
+    }
+    for st in s.ledger.structures {
+        if to_ascii_lower(st.id) == q_low || to_ascii_lower(st.name) == q_low {
+            s.asset_sel_kind = .Structure; s.asset_sel_id = st.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Structure: ${st.name} (${st.id})"; return true
+        }
+    }
+    for l in s.ledger.lots {
+        if to_ascii_lower(l.id) == q_low || to_ascii_lower(l.tlc) == q_low {
+            s.selected_lot_id = l.id.clone(); s.asset_sel_kind = .Lot; s.asset_sel_id = l.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Lot: ${l.tlc} (${l.id})"; return true
+        }
+    }
+    for f in s.ledger.fibers {
+        if to_ascii_lower(f.id) == q_low || to_ascii_lower(f.tlc) == q_low {
+            s.asset_sel_kind = .Fiber; s.asset_sel_id = f.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Fiber Lot: ${f.tlc} (${f.id})"; return true
+        }
+    }
+
+    // 2. Substring fallback across ID / TLC / Name
+    for b in s.ledger.beds {
+        if to_ascii_lower("${b.id} ${b.name}").contains(q_low) {
+            s.asset_sel_kind = .Bed; s.asset_sel_id = b.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Bed: ${b.name} (${b.id})"; return true
+        }
+    }
+    for a in s.ledger.animals {
+        if to_ascii_lower("${a.id} ${a.name} ${a.paddock}").contains(q_low) {
+            s.asset_sel_kind = .Animal; s.asset_sel_id = a.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Animal: ${a.name} (${a.id})"; return true
+        }
+    }
+    for st in s.ledger.structures {
+        if to_ascii_lower("${st.id} ${st.name}").contains(q_low) {
+            s.asset_sel_kind = .Structure; s.asset_sel_id = st.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Structure: ${st.name} (${st.id})"; return true
+        }
+    }
+    for l in s.ledger.lots {
+        if to_ascii_lower("${l.id} ${l.tlc} ${l.taxon}").contains(q_low) {
+            s.selected_lot_id = l.id.clone(); s.asset_sel_kind = .Lot; s.asset_sel_id = l.id.clone(); s.asset_query = trimmed.clone(); s.asset_qr_open = false; s.active_qf = .None; s.add_asset_open = false; s.error_banner = ""; s.status_banner = "Matched Lot: ${l.tlc} (${l.id})"; return true
+        }
+    }
+    false
 }
 
 priv fn apply_wall_clock(mut s: State, now_ms: i64, iso_date: str) {
@@ -1196,7 +1692,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             if d { s.sunlight = false }
             cmds.haptic(.Select)
         }
-        .SetTab(t) => { s.tab = t; s.error_banner = ""; cmds.haptic(.Select) }
+        .SetTab(t) => {
+            s.tab = t
+            s.asset_sel_kind = .None
+            s.asset_sel_id = ""
+            s.add_asset_open = false
+            s.asset_qr_open = false
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
 
         // --- OPS ---
         .EditFieldNote(t) => { s.field_note = move t }
@@ -1282,7 +1786,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .AddBenchAlloc => {
             match agri_core.add_bench_alloc_checked(mut s.ledger, "Prop Bench 1", 28800.0, 2000.0, "Basil Plugs", "2026-W22") {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.benches.is_empty() {
+                        let bn = s.ledger.benches[s.ledger.benches.len() - 1].clone()
+                        record_outbox_mutation(mut s, "bench_allocations", bn.id.clone(), "upsert", std.json.encode(bn))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -1570,47 +2080,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             cmds.haptic(.Select)
         }
         .SelectMapAsset(kind, id) => {
-            s.map_sel_kind = kind
-            s.map_sel_id = id.clone()
-            match kind {
-                .Bed => {
-                    for b in s.ledger.beds {
-                        if b.id == id {
-                            s.cursor_lat = b.lat
-                            s.cursor_lon = b.lon
-                            break
-                        }
-                    }
-                }
-                .Lockout => {
-                    for lk in s.ledger.lockouts {
-                        if lk.id == id {
-                            s.cursor_lat = lk.lat
-                            s.cursor_lon = lk.lon
-                            break
-                        }
-                    }
-                }
-                .Structure => {
-                    s.selected_structure_id = id.clone()
-                    for st in s.ledger.structures {
-                        if st.id == id {
-                            s.cursor_lat = st.lat
-                            s.cursor_lon = st.lon
-                            break
-                        }
-                    }
-                }
-                .Trail => {
-                    for tr in s.ledger.trails {
-                        if tr.id == id {
-                            s.cursor_lat = tr.lat
-                            s.cursor_lon = tr.lon
-                            break
-                        }
-                    }
-                }
-            }
+            select_map_asset(mut s, kind, id)
             s.error_banner = ""
             cmds.haptic(.Select)
         }
@@ -2228,6 +2698,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.selected_lot_id = move lot_id
             s.tab = .Dag
             s.active_qf = .None
+            s.asset_sel_kind = .None
+            s.asset_sel_id = ""
+            s.add_asset_open = false
+            s.asset_qr_open = false
+            cmds.blur()
             cmds.haptic(.Select)
         }
         .CloseQuickForm => {
@@ -2617,6 +3092,459 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                         native.Choice<Msg> { label: "Approve Placement", msg: .ConfirmCommitStructure }
                     ])
                 }
+            }
+        }
+
+        // --- WORKSPACE 3 UNIFIED ASSETS REGISTRY, QR/RFID & OT TELEMETRY ---
+        .SetOpsView(view) => {
+            s.ops_view = view
+            if view is .Dashboard {
+                s.asset_sel_kind = .None
+                s.asset_sel_id = ""
+                s.asset_qr_open = false
+            }
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .OpenAssetsRegistry(cat) => {
+            s.tab = .Ops
+            s.ops_view = .Assets
+            s.asset_category = cat
+            s.active_qf = .None
+            s.add_asset_open = false
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .SetAssetCategory(cat) => {
+            s.asset_category = cat
+            cmds.haptic(.Select)
+        }
+        .EditAssetQuery(q) => {
+            s.asset_query = move q
+        }
+        .ClearAssetQuery => {
+            s.asset_query = ""
+            s.asset_alerts_only = false
+            s.asset_category = .All
+            cmds.haptic(.Select)
+        }
+        .ToggleAssetAlertsOnly => {
+            s.asset_alerts_only = !s.asset_alerts_only
+            cmds.haptic(.Select)
+        }
+        .OpenAssetDetail(kind, id) => {
+            s.active_qf = .None
+            s.add_asset_open = false
+            s.asset_sel_kind = kind
+            s.asset_sel_id = move id
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .CloseAssetDetail => {
+            s.asset_sel_kind = .None
+            s.asset_sel_id = ""
+            cmds.blur()
+            cmds.haptic(.Select)
+        }
+
+        // Contextual 1-tap actions from Asset Detail
+        .InspectAssetOnMap(kind, id) => {
+            s.asset_sel_kind = .None
+            s.asset_sel_id = ""
+            s.add_asset_open = false
+            s.active_qf = .None
+            s.tab = .Map3D
+            select_map_asset(mut s, kind, id)
+            s.error_banner = ""
+            cmds.blur()
+            cmds.haptic(.Select)
+        }
+        .OpenWeightForAnimal(animal_id) => {
+            s.qf_animal_id = move animal_id
+            prepare_quick_form(mut s, .Weight)
+            cmds.haptic(.Select)
+        }
+        .OpenPaddockMoveForAnimal(animal_id) => {
+            s.qf_animal_id = move animal_id
+            prepare_quick_form(mut s, .PaddockMove)
+            cmds.haptic(.Select)
+        }
+        .EditAllocBenchCm2(v) => { s.alloc_bench_cm2 = move v }
+        .EditAllocBenchCrop(v) => { s.alloc_bench_crop = move v }
+        .SubmitBenchQuickAlloc(bench_id) => {
+            let add_cm2 = std.num.parse_f64(s.alloc_bench_cm2) catch { _ => 0.0 }
+            let crop = if s.alloc_bench_crop.trim().len() > 0 { s.alloc_bench_crop.trim().clone() } else { "Mixed Plugs" }
+            let found = false
+            let b_name = ""
+            let b_cap = 0.0
+            let b_week = ""
+            for b in s.ledger.benches {
+                if b.id == bench_id {
+                    found = true
+                    b_name = b.bench_name.clone()
+                    b_cap = b.capacity_cm2
+                    b_week = b.week.clone()
+                    break
+                }
+            }
+            if !found {
+                s.error_banner = "ERR: bench $bench_id not found"
+                cmds.haptic(.Error)
+                return
+            }
+            match agri_core.add_bench_alloc_checked(mut s.ledger, b_name, b_cap, add_cm2, crop, b_week) {
+                .Ok(m) => {
+                    if !s.ledger.benches.is_empty() {
+                        let nb = s.ledger.benches[s.ledger.benches.len() - 1].clone()
+                        record_outbox_mutation(mut s, "bench_allocations", nb.id.clone(), "upsert", std.json.encode(nb))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .ExportStructureGlb(st_id) => {
+            s.selected_structure_id = st_id.clone()
+            s.map_sel_kind = .Structure
+            s.map_sel_id = move st_id
+            if selected_structure(s) is .Some(st) {
+                let b64 = agri_core.encode_base64(agri_core.generate_structure_glb(st))
+                let fn_q = agri_core.sql_quote("${st.id}.glb")
+                let p_q = agri_core.sql_quote(b64)
+                s.export_method = "export_file"
+                s.export_args = "[$fn_q,$p_q,true,false]"
+                s.export_seq += 1
+                s.error_banner = ""
+                s.status_banner = "Exporting watertight binary glTF 2.0 (${st.id}.glb) to BloodFiles/exports/..."
+                cmds.haptic(.Success)
+            }
+        }
+        .ExportStructureStep(st_id) => {
+            s.selected_structure_id = st_id.clone()
+            s.map_sel_kind = .Structure
+            s.map_sel_id = move st_id
+            if selected_structure(s) is .Some(st) {
+                let step = agri_core.generate_structure_step(st)
+                let fn_q = agri_core.sql_quote("${st.id}.step")
+                let p_q = agri_core.sql_quote(step)
+                s.export_method = "export_file"
+                s.export_args = "[$fn_q,$p_q,false,true]"
+                s.export_seq += 1
+                s.error_banner = ""
+                s.status_banner = "Exporting ISO 10303-21 CAD (${st.id}.step)..."
+                cmds.haptic(.Success)
+            }
+        }
+        .OpenContamForLot(lot_id) => {
+            s.qf_lot_id = lot_id.clone()
+            s.selected_lot_id = move lot_id
+            prepare_quick_form(mut s, .Contamination)
+            cmds.haptic(.Select)
+        }
+        .PrintZplForLot(lot_id) => {
+            s.selected_lot_id = lot_id.clone()
+            for l in s.ledger.lots {
+                if l.id == lot_id {
+                    s.print_zpl = agri_core.generate_wols_zpl(l, agri_core.direct_parent_tlcs(s.ledger, l.id))
+                    s.print_seq += 1
+                    s.error_banner = ""
+                    s.status_banner = "Printing WOLS ZPL (${l.tlc}) to Zebra ${s.printer_host}:9100..."
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
+            s.error_banner = "ERR: lot $lot_id not found"
+            cmds.haptic(.Error)
+        }
+        .ShareZplForLot(lot_id) => {
+            s.selected_lot_id = lot_id.clone()
+            for l in s.ledger.lots {
+                if l.id == lot_id {
+                    let zpl = agri_core.generate_wols_zpl(l, agri_core.direct_parent_tlcs(s.ledger, l.id))
+                    cmds.copy_text(zpl.clone())
+                    let fn_q = agri_core.sql_quote("${l.tlc}.zpl")
+                    let p_q = agri_core.sql_quote(zpl)
+                    s.export_method = "export_file"
+                    s.export_args = "[$fn_q,$p_q,false,true]"
+                    s.export_seq += 1
+                    s.error_banner = ""
+                    s.status_banner = "Exporting & sharing WOLS 1.5 ZPL (${l.tlc}.zpl)..."
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
+            s.error_banner = "ERR: lot $lot_id not found"
+            cmds.haptic(.Error)
+        }
+        .AdvanceFiberLot(fib_id) => {
+            let mval = std.num.parse_f64(s.new_fiber_moist) catch { _ => 14.8 }
+            match agri_core.advance_fiber_lot_checked(mut s.ledger, fib_id.clone(), mval) {
+                .Ok(m) => {
+                    for f in s.ledger.fibers {
+                        if f.id == fib_id {
+                            record_outbox_mutation(mut s, "fiber_lots", f.id.clone(), "upsert", std.json.encode(f))
+                            break
+                        }
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QR / RFID Scanner & OT Climate Telemetry
+        .ToggleAssetQr => {
+            s.asset_qr_open = !s.asset_qr_open
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .AssetQrScanned(raw) => {
+            let wrapped = std.json.decode<BarcodeEvent>(raw) catch { _ => BarcodeEvent {} }
+            let payload = if wrapped.data.len() > 0 { wrapped.data } else { raw }
+            if payload.contains("\"pair_code\"") {
+                let pq = std.json.decode<PairQrPayload>(payload) catch { _ => PairQrPayload {} }
+                if pq.pair_code.trim().len() > 0 {
+                    s.pair_code = pq.pair_code.trim().clone()
+                    if pq.hub_url.trim().len() > 0 { s.hub_url = pq.hub_url.trim().clone() }
+                    s.asset_qr_open = false
+                    s.tab = .Config
+                    s.error_banner = ""
+                    s.status_banner = "Scanned pairing QR (${s.pair_code}); tap Pair Device in Sync/Cfg"
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
+            match agri_core.parse_wols_qr_json(payload) {
+                .Ok(wols) => {
+                    let matched_id = ""
+                    for l in s.ledger.lots {
+                        if l.tlc == wols.specimen_id || l.id == wols.specimen_id {
+                            matched_id = l.id.clone()
+                            break
+                        }
+                    }
+                    s.asset_qr_open = false
+                    s.error_banner = ""
+                    s.asset_category = .Lots
+                    s.asset_query = wols.specimen_id.clone()
+                    if matched_id.len() > 0 {
+                        s.selected_lot_id = matched_id.clone()
+                        s.active_qf = .None
+                        s.add_asset_open = false
+                        s.asset_sel_kind = .Lot
+                        s.asset_sel_id = matched_id.clone()
+                        s.status_banner = "WOLS 1.5 QR: ${wols.specimen_id} (${wols.stage}) -> opened $matched_id"
+                    } else {
+                        s.status_banner = "WOLS 1.5 QR: ${wols.specimen_id} (${wols.stage}) [not in local ledger]"
+                    }
+                    cmds.haptic(.Success)
+                    return
+                }
+                .Err(_) => ()
+            }
+            let now_ms = effective_now_ms(s, cmds)
+            match handle_rfid_tag_lookup(mut s, payload, now_ms) {
+                .Ok(_) => {
+                    s.asset_qr_open = false
+                    cmds.haptic(.Success)
+                    return
+                }
+                .Err(_) => ()
+            }
+            if lookup_direct_asset_by_query(mut s, payload) {
+                cmds.haptic(.Success)
+                return
+            }
+            s.asset_qr_open = false
+            s.asset_query = payload.trim().clone()
+            s.error_banner = "No local asset matched scan '${payload.trim()}'"
+            cmds.haptic(.Warning)
+        }
+        .EditRfidMac(v) => { s.rfid_mac = move v }
+        .EditRfidInput(v) => { s.rfid_input = move v }
+        .LookupRfidTag => {
+            let now_ms = effective_now_ms(s, cmds)
+            match handle_rfid_tag_lookup(mut s, s.rfid_input, now_ms) {
+                .Ok(_) => { cmds.blur(); cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .ConnectBtRfid => {
+            if s.rfid_mac.trim().len() == 0 {
+                s.error_banner = "ERR: Enter Bluetooth RFID reader MAC (e.g. 00:11:22:33:44:55)"
+                cmds.haptic(.Error)
+                return
+            }
+            s.rfid_seq += 1
+            s.rfid_connected = true
+            s.error_banner = ""
+            s.status_banner = "Connecting Bluetooth RFID reader ${s.rfid_mac.trim()}..."
+            cmds.blur()
+            cmds.haptic(.Select)
+        }
+        .DisconnectBtRfid => {
+            s.rfid_disc_seq += 1
+            s.rfid_connected = false
+            s.error_banner = ""
+            s.status_banner = "Disconnecting Bluetooth RFID reader..."
+            cmds.haptic(.Select)
+        }
+        .RfidStreamEventMsg(ok, body) => {
+            if !ok {
+                s.rfid_connected = false
+                s.error_banner = if body.len() > 0 { body } else { "Bluetooth RFID stream disconnected" }
+                cmds.haptic(.Error)
+                return
+            }
+            let ev = std.json.decode<RfidStreamEvent>(body) catch { _ => RfidStreamEvent {} }
+            let tag_str = if ev.tag.trim().len() > 0 { ev.tag } else if ev.raw.trim().len() > 0 { ev.raw } else { body }
+            let ts = if ev.ts_ms > 0 { ev.ts_ms } else { effective_now_ms(s, cmds) }
+            match handle_rfid_tag_lookup(mut s, tag_str, ts) {
+                .Ok(_) => { cmds.haptic(.Success) }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Warning) }
+            }
+        }
+        .RfidDisconnectDone(ok, body) => {
+            s.rfid_connected = false
+            if ok {
+                s.status_banner = if body.len() > 0 { "RFID disconnected: $body" } else { "Bluetooth RFID disconnected" }
+                s.error_banner = ""
+            } else {
+                s.error_banner = move body
+            }
+        }
+        .SampleClimateWindow => {
+            let readings: Vec<agri_core.SensorReading> = [
+                agri_core.SensorReading { ts_ms: 1000i64, temp_c: 19.2, rh_pct: 88.0, co2_ppm: 740.0 }
+                agri_core.SensorReading { ts_ms: 2000i64, temp_c: 20.5, rh_pct: 86.5, co2_ppm: 890.0 }
+                agri_core.SensorReading { ts_ms: 3000i64, temp_c: 24.8, rh_pct: 72.0, co2_ppm: 1380.0 }
+            ]
+            let thresh = agri_core.SensorThreshold {
+                min_temp_c: 16.0,
+                max_temp_c: 22.0,
+                min_rh_pct: 80.0,
+                max_rh_pct: 95.0,
+                max_co2_ppm: 1000.0
+            }
+            match agri_core.aggregate_climate_window("fruiting-room-1", s.selected_lot_id, s.ledger.today, s.ledger.today, readings, thresh) {
+                .Ok(cr) => {
+                    let replaced = false
+                    for i in 0..s.climate_rollups.len() {
+                        if s.climate_rollups[i].id == cr.id {
+                            s.climate_rollups[i] = cr.clone()
+                            replaced = true
+                            break
+                        }
+                    }
+                    let summary = "OT Rollup ${cr.room_id}: avg ${fmt_dec1(cr.temp_avg)}C, RH ${fmt_dec1(cr.rh_avg)}%, CO2 max ${fmt_dec1(cr.co2_max)}ppm (${cr.breach_count} breaches: ${cr.breach_summary})"
+                    if !replaced {
+                        s.climate_rollups.push(move cr)
+                    }
+                    s.status_banner = move summary
+                    s.error_banner = ""
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // + Add Asset Quick Creation Sheet
+        .OpenAddAsset(kind) => {
+            s.active_qf = .None
+            s.asset_sel_kind = .None
+            s.asset_sel_id = ""
+            s.add_asset_open = true
+            s.add_asset_kind = kind
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .CloseAddAsset => {
+            s.add_asset_open = false
+            cmds.blur()
+            cmds.haptic(.Select)
+        }
+        .SetAddAssetKind(kind) => {
+            s.add_asset_kind = kind
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .EditAddBedName(v) => { s.add_bed_name = move v }
+        .EditAddBedArea(v) => { s.add_bed_area = move v }
+        .ToggleAddBedBiosec(v) => { s.add_bed_biosec = v; cmds.haptic(.Select) }
+        .EditAddAnName(v) => { s.add_an_name = move v }
+        .EditAddAnSpecies(v) => { s.add_an_species = move v }
+        .EditAddAnPaddock(v) => { s.add_an_paddock = move v }
+        .EditAddAnWeight(v) => { s.add_an_weight = move v }
+        .EditAddBnName(v) => { s.add_bn_name = move v }
+        .EditAddBnCap(v) => { s.add_bn_cap = move v }
+        .EditAddBnUsed(v) => { s.add_bn_used = move v }
+        .EditAddBnCrop(v) => { s.add_bn_crop = move v }
+        .EditAddBnWeek(v) => { s.add_bn_week = move v }
+        .SubmitAddBed => {
+            let area = std.num.parse_f64(s.add_bed_area) catch { _ => 0.0 }
+            match agri_core.add_bed(mut s.ledger, s.add_bed_name, area, s.add_bed_biosec) {
+                .Ok(m) => {
+                    if !s.ledger.beds.is_empty() {
+                        let b = s.ledger.beds[s.ledger.beds.len() - 1].clone()
+                        record_outbox_mutation(mut s, "beds", b.id.clone(), "upsert", std.json.encode(b))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.add_asset_open = false
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .SubmitAddAnimal => {
+            let w = std.num.parse_f64(s.add_an_weight) catch { _ => 0.0 }
+            if w <= 0.0 {
+                s.error_banner = "ERR: animal starting weight must be > 0 kg"
+                cmds.haptic(.Error)
+                return
+            }
+            match agri_core.add_animal(mut s.ledger, s.add_an_name, s.add_an_species, s.add_an_paddock, w, w, 1.0) {
+                .Ok(m) => {
+                    if !s.ledger.animals.is_empty() {
+                        let a = s.ledger.animals[s.ledger.animals.len() - 1].clone()
+                        record_outbox_mutation(mut s, "animals", a.id.clone(), "upsert", std.json.encode(a))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.add_asset_open = false
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .SubmitAddBench => {
+            let cap = std.num.parse_f64(s.add_bn_cap) catch { _ => 0.0 }
+            let used = std.num.parse_f64(s.add_bn_used) catch { _ => 0.0 }
+            match agri_core.add_bench_alloc_checked(mut s.ledger, s.add_bn_name, cap, used, s.add_bn_crop, s.add_bn_week) {
+                .Ok(m) => {
+                    if !s.ledger.benches.is_empty() {
+                        let bn = s.ledger.benches[s.ledger.benches.len() - 1].clone()
+                        record_outbox_mutation(mut s, "bench_allocations", bn.id.clone(), "upsert", std.json.encode(bn))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.add_asset_open = false
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
     }
@@ -3773,6 +4701,9 @@ priv fn draw_ops_kpi_strip(mut sc: native.View<Msg>, s: State, pal: Palette, lan
     let avail_sum: u64 = 0
     for item in s.ledger.csa { avail_sum += item.qty_available }
     let out_cnt = s.ledger.outbox.len()
+    let total_assets = count_all_assets(s)
+    let alert_assets = count_alert_assets(s)
+    let as_col = if alert_assets > 0 { pal.warn } else { pal.ok }
 
     if landscape {
         sc.row("kpi_grid", native.Style { gap: 8.0, wrap: true }) { mut g =>
@@ -3782,6 +4713,7 @@ priv fn draw_ops_kpi_strip(mut sc: native.View<Msg>, s: State, pal: Palette, lan
             draw_kpi_card(mut g, "k_my", "Myco Lots", "${s.ledger.lots.len()}", "Max BE ${fmt_dec1(max_be)}%", pal.accent, pal, 118.0, .SetTab(.Dag))
             draw_kpi_card(mut g, "k_cs", "CSA & Tours", "$avail_sum", "${s.ledger.holds.len()} holds", pal.accent, pal, 118.0, .SetTab(.Csa))
             draw_kpi_card(mut g, "k_sy", "Outbox Sync", "$out_cnt", "Queued HLC", if out_cnt > 0 { pal.warn } else { pal.ok }, pal, 118.0, .SetTab(.Config))
+            draw_kpi_card(mut g, "k_as", "Assets", "$total_assets", "$alert_assets alerts · Browse", as_col, pal, 118.0, .OpenAssetsRegistry(.All))
         }
     } else {
         sc.strip("kpi_strip", native.Style { gap: 8.0, padding_y: 4.0 }, native.ScrollOptions { bars: false }) { mut st =>
@@ -3791,6 +4723,7 @@ priv fn draw_ops_kpi_strip(mut sc: native.View<Msg>, s: State, pal: Palette, lan
             draw_kpi_card(mut st, "k_my", "Myco Lots", "${s.ledger.lots.len()}", "Max BE ${fmt_dec1(max_be)}%", pal.accent, pal, 126.0, .SetTab(.Dag))
             draw_kpi_card(mut st, "k_cs", "CSA & Tours", "$avail_sum", "${s.ledger.holds.len()} holds", pal.accent, pal, 126.0, .SetTab(.Csa))
             draw_kpi_card(mut st, "k_sy", "Outbox Sync", "$out_cnt", "Queued HLC", if out_cnt > 0 { pal.warn } else { pal.ok }, pal, 126.0, .SetTab(.Config))
+            draw_kpi_card(mut st, "k_as", "Assets", "$total_assets", "$alert_assets alerts · Browse", as_col, pal, 126.0, .OpenAssetsRegistry(.All))
         }
     }
 }
@@ -4446,13 +5379,537 @@ priv fn draw_qf_structure_plan(mut bd: native.View<Msg>, s: State, pal: Palette)
     draw_button(mut bd, "qf_st_sub", "Synthesize & HITL Approve Structure", pal.accent, native.WHITE, .SubmitQfStructurePlan)
 }
 
+// ---------- WORKSPACE 3: UNIFIED ASSETS REGISTRY, INSPECTOR & ADD ASSET SHEET ----------
+
+priv fn sev_color(sev: u64, pal: Palette) -> native.Color {
+    if sev >= 2 { pal.danger } else if sev == 1 { pal.warn } else { pal.ok }
+}
+
+priv fn draw_ops_mode_switcher(mut parent: native.View<Msg>, s: State, pal: Palette) {
+    let total_n = count_all_assets(s)
+    parent.row("ops_mode_sw", native.Style { gap: 8.0 }) { mut rw =>
+        let dash_sel = s.ops_view is .Dashboard
+        let as_sel = s.ops_view is .Assets
+        rw.button("sw_dash", "Dashboard", .SetOpsView(.Dashboard), native.Style {
+            flex: 1.0,
+            min_height: 48.0,
+            background: if dash_sel { pal.accent } else { pal.card },
+            color: if dash_sel { native.WHITE } else { pal.ink },
+            border_color: if dash_sel { pal.accent } else { pal.border },
+            border_width: pal.border_w,
+            radius: 12.0,
+            font_size: 13.5,
+            weight: .Bold,
+            press_opacity: 0.78,
+            press_scale: 0.98
+        })
+        rw.button("sw_assets", "Assets ($total_n)", .SetOpsView(.Assets), native.Style {
+            flex: 1.0,
+            min_height: 48.0,
+            background: if as_sel { pal.accent } else { pal.card },
+            color: if as_sel { native.WHITE } else { pal.ink },
+            border_color: if as_sel { pal.accent } else { pal.border },
+            border_width: pal.border_w,
+            radius: 12.0,
+            font_size: 13.5,
+            weight: .Bold,
+            press_opacity: 0.78,
+            press_scale: 0.98
+        })
+    }
+}
+
+priv fn draw_asset_card(
+    mut parent: native.View<Msg>,
+    key: str,
+    type_tag: str,
+    badge: str,
+    title: str,
+    metric: str,
+    sev: u64,
+    selected: bool,
+    pal: Palette,
+    kind: AssetRefKind,
+    id: str
+) {
+    let col = sev_color(sev, pal)
+    let bg = if selected { pal.card_alt } else { pal.card }
+    parent.col(key, native.Style {
+        min_height: 60.0,
+        background: bg,
+        border_color: if selected { pal.accent } else { col },
+        border_width: pal.border_w,
+        border_left: 5.0,
+        radius: 12.0,
+        padding: 11.0,
+        gap: 4.0,
+        press_opacity: 0.78,
+        press_scale: 0.99,
+        press_area: 4.0
+    }) { mut c =>
+        c.on_press(.OpenAssetDetail(kind, id.clone()))
+        c.row("top", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut tr =>
+            tr.text("ty", "[$type_tag]", native.Style { color: pal.accent, font_size: 11.0, weight: .Bold })
+            tr.text("bg", badge, native.Style { color: col, font_size: 11.0, weight: .Bold })
+        }
+        c.text("nm", title, native.Style { color: pal.ink, font_size: 14.0, weight: .Bold })
+        c.text("mt", metric, native.Style { color: pal.muted, font_size: 12.0 })
+    }
+}
+
+priv fn draw_ot_rfid_panel(mut parent: native.View<Msg>, s: State, pal: Palette) {
+    draw_card(mut parent, "ot_rfid_card", pal) { mut c =>
+        c.text("h", "OT Sensors & Bluetooth ISO 11784 RFID", native.Style { color: pal.ink, font_size: 14.0, weight: .Bold })
+        let conn_txt = if s.rfid_connected { "BT Connected (${s.rfid_mac})" } else { "BT Idle" }
+        let last_txt = if s.rfid_last_tag.len() > 0 { "Last Tag: ${s.rfid_last_tag}" } else { "No tag read yet" }
+        c.text("st", "$conn_txt · $last_txt · ${s.climate_rollups.len()} climate rollup(s)", native.Style { color: pal.muted, font_size: 11.5 })
+
+        c.row("rfid_in_row", native.Style { gap: 6.0 }) { mut rw =>
+            draw_input(mut rw, "rfid_in", s.rfid_input, "ISO 11784 tag (e.g. 840-000000000104)", pal, 0.0, { move t => Msg.EditRfidInput(move t) })
+            draw_button(mut rw, "rfid_lk", "Lookup", pal.accent, native.WHITE, .LookupRfidTag)
+        }
+        c.row("rfid_mac_row", native.Style { gap: 6.0 }) { mut rw =>
+            draw_input(mut rw, "rfid_mac", s.rfid_mac, "BT Reader MAC (00:11:22:33:44:55)", pal, 0.0, { move t => Msg.EditRfidMac(move t) })
+            if s.rfid_connected {
+                draw_button(mut rw, "rfid_dc", "Disconnect", pal.danger, native.WHITE, .DisconnectBtRfid)
+            } else {
+                draw_button(mut rw, "rfid_cn", "Connect BT", pal.accent, native.WHITE, .ConnectBtRfid)
+            }
+        }
+        draw_button(mut c, "ot_samp", "Sample / Test Climate Rollup (fruiting-room-1)", pal.warn, native.WHITE, .SampleClimateWindow)
+    }
+}
+
+priv fn draw_asset_detail_content(mut bd: native.View<Msg>, s: State, pal: Palette) {
+    match s.asset_sel_kind {
+        .None => {
+            draw_card(mut bd, "det_empty", pal) { mut c =>
+                c.text("h", "Asset Detail Inspector", native.Style { color: pal.ink, font_size: 14.5, weight: .Bold })
+                c.text("s", "Tap any Bed, Animal, Nursery Bench, Structure, Lot, Fiber Lot, or Climate Rollup on the left to inspect compliance status and trigger 1-tap field actions.", native.Style { color: pal.muted, font_size: 12.0 })
+            }
+            draw_ot_rfid_panel(mut bd, s, pal)
+        }
+        .Bed => {
+            for b in s.ledger.beds {
+                if b.id == s.asset_sel_id {
+                    let (sev, badge) = bed_alert_sev(s, b)
+                    let col = sev_color(sev, pal)
+                    let bid = b.id.clone()
+                    let crop = crop_for_bed(s.ledger, b.id)
+                    bd.text("t", "${b.name} (${b.id})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · Area: ${fmt_dec1(b.area_m2)} m² · Active Crop: $crop", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    let fam = if b.last_family.len() > 0 { b.last_family.clone() } else { "None" }
+                    bd.text("g", "Last Family: $fam · GPS: (${fmt_coord4(b.lat)}, ${fmt_coord4(b.lon)})", native.Style { color: pal.muted, font_size: 12.0 })
+                    for lk in s.ledger.lockouts {
+                        if lk.asset_id == b.id {
+                            let active_lk = iso_days_between(s.ledger.today, lk.phi_until) > 0 || iso_days_between(s.ledger.today, lk.rei_until) > 0
+                            if active_lk {
+                                bd.text("lk_${lk.id}", "Spray Lockout: ${lk.product} · REI until ${lk.rei_until} · PHI until ${lk.phi_until}", native.Style { color: pal.danger, font_size: 12.0, weight: .Bold })
+                            } else {
+                                bd.text("lk_${lk.id}", "[EXPIRED] Spray: ${lk.product} · REI ${lk.rei_until} · PHI ${lk.phi_until}", native.Style { color: pal.muted, font_size: 11.5 })
+                            }
+                        }
+                    }
+                    bd.row("act", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+                        draw_button(mut rw, "d_sp", "Log Spray", pal.warn, native.WHITE, .OpenSprayForBed(bid.clone()))
+                        draw_button(mut rw, "d_hv", "Log Harvest", pal.accent, native.WHITE, .OpenHarvestForBed(bid.clone()))
+                        draw_button(mut rw, "d_mp", "Inspect on Map", pal.card_alt, pal.ink, .InspectAssetOnMap(.Bed, bid.clone()))
+                    }
+                    return
+                }
+            }
+            bd.text("nf", "Bed '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Animal => {
+            for a in s.ledger.animals {
+                if a.id == s.asset_sel_id {
+                    let (sev, badge) = animal_alert_sev(s, a)
+                    let col = sev_color(sev, pal)
+                    let adg = agri_core.compute_adg(a.weight1_kg, a.weight2_kg, a.days_between)
+                    let aid = a.id.clone()
+                    bd.text("t", "${a.name} (${a.id})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · ${a.species} · Paddock: ${a.paddock}", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("w", "Weight: ${fmt_dec1(a.weight1_kg)}kg -> ${fmt_dec1(a.weight2_kg)}kg (${fmt_dec1(a.days_between)}d) · ADG: ${fmt_dec2(adg)} kg/d", native.Style { color: pal.muted, font_size: 12.0 })
+                    for vt in s.ledger.vets {
+                        if vt.asset_id == a.id || (a.group_id.len() > 0 && vt.asset_id == a.group_id) {
+                            let active_vt = iso_days_between(s.ledger.today, vt.withdrawal_end_date) >= 0
+                            if active_vt {
+                                bd.text("vt_${vt.id}", "Vet Lock: ${vt.medicine} (Batch ${vt.batch_id}) blocked until after ${vt.withdrawal_end_date}", native.Style { color: pal.danger, font_size: 12.0, weight: .Bold })
+                            } else {
+                                bd.text("vt_${vt.id}", "[EXPIRED] Vet: ${vt.medicine} (Batch ${vt.batch_id}) ended ${vt.withdrawal_end_date}", native.Style { color: pal.muted, font_size: 11.5 })
+                            }
+                        }
+                    }
+                    bd.row("act", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+                        draw_button(mut rw, "d_wt", "Log Weight", pal.accent, native.WHITE, .OpenWeightForAnimal(aid.clone()))
+                        draw_button(mut rw, "d_mv", "Move Paddock", pal.card_alt, pal.ink, .OpenPaddockMoveForAnimal(aid.clone()))
+                        draw_button(mut rw, "d_vt", "Vet Treatment", pal.danger, native.WHITE, .OpenVetForAnimal(aid.clone()))
+                    }
+                    return
+                }
+            }
+            bd.text("nf", "Animal '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Bench => {
+            for bn in s.ledger.benches {
+                if bn.id == s.asset_sel_id {
+                    let (sev, badge) = bench_alert_sev(s, bn)
+                    let col = sev_color(sev, pal)
+                    let used_tot = bench_used_total(s.ledger, bn.bench_name, bn.week)
+                    let bnid = bn.id.clone()
+                    bd.text("t", "${bn.bench_name} (${bn.week})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · Used: ${fmt_dec1(used_tot)} / ${fmt_dec1(bn.capacity_cm2)} cm²", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("c", "Allocation ${bn.id}: ${fmt_dec1(bn.used_cm2)} cm² · Crop: ${bn.crop_label}", native.Style { color: pal.muted, font_size: 12.0 })
+                    bd.text("lbl", "Quick Allocate Bench Space (Overflow Guarded):", native.Style { color: pal.ink, font_size: 12.5, weight: .Bold })
+                    bd.row("al_in", native.Style { gap: 6.0 }) { mut rw =>
+                        draw_num_input(mut rw, "al_cm2", s.alloc_bench_cm2, "Add cm²", pal, 110.0, { move t => Msg.EditAllocBenchCm2(move t) })
+                        draw_input(mut rw, "al_cr", s.alloc_bench_crop, "Crop label", pal, 0.0, { move t => Msg.EditAllocBenchCrop(move t) })
+                    }
+                    draw_button(mut bd, "d_al", "Allocate Space + HLC Outbox", pal.accent, native.WHITE, .SubmitBenchQuickAlloc(bnid))
+                    return
+                }
+            }
+            bd.text("nf", "Bench '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Structure => {
+            for st in s.ledger.structures {
+                if st.id == s.asset_sel_id {
+                    let (sev, badge) = structure_alert_sev(st)
+                    let col = sev_color(sev, pal)
+                    let stid = st.id.clone()
+                    bd.text("t", "${st.name} (${st.id})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · ${fmt_dec1(st.length_m)}×${fmt_dec1(st.width_m)}×${fmt_dec1(st.eave_m)}m · Rain: ${fmt_dec1(st.rainwater_l_yr)} L/yr", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("m", "Footprint: ${fmt_dec1(st.footprint_m2)}m² · ADA: ${fmt_dec1(st.ada_grade_pct)}% · Buffer: ${fmt_dec1(st.buffer_clearance_m)}m", native.Style { color: pal.muted, font_size: 12.0 })
+                    if st.bom_summary.len() > 0 {
+                        bd.text("bom", "BOM: ${st.bom_summary}", native.Style { color: pal.muted, font_size: 11.5 })
+                    }
+                    bd.row("act", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+                        draw_button(mut rw, "d_mp", "Inspect on Map", pal.accent, native.WHITE, .InspectAssetOnMap(.Structure, stid.clone()))
+                        draw_button(mut rw, "d_glb", "Export .GLB", pal.card_alt, pal.ink, .ExportStructureGlb(stid.clone()))
+                        draw_button(mut rw, "d_stp", "Export .STEP", pal.card_alt, pal.ink, .ExportStructureStep(stid.clone()))
+                    }
+                    return
+                }
+            }
+            bd.text("nf", "Structure '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Lot => {
+            for l in s.ledger.lots {
+                if l.id == s.asset_sel_id {
+                    let (sev, badge) = lot_alert_sev(l)
+                    let col = sev_color(sev, pal)
+                    let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+                    let lid = l.id.clone()
+                    bd.text("t", "${l.tlc} (${l.id})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · Stage: ${l.stage} · Domain: ${l.domain}", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("m", "Taxon: ${l.taxon} · Qty: ${fmt_dec2(l.qty)} ${l.unit} · BE: ${fmt_dec1(be)}% · Flushes: ${l.flushes}", native.Style { color: pal.muted, font_size: 12.0 })
+                    bd.row("act", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+                        draw_button(mut rw, "d_fl", "+ Flush", pal.accent, native.WHITE, .OpenFlushForLot(lid.clone()))
+                        draw_button(mut rw, "d_ct", "Flag Contam", pal.danger, native.WHITE, .OpenContamForLot(lid.clone()))
+                        draw_button(mut rw, "d_zp", "Print ZPL", pal.card_alt, pal.ink, .PrintZplForLot(lid.clone()))
+                        draw_button(mut rw, "d_sz", "Share ZPL", pal.card_alt, pal.ink, .ShareZplForLot(lid.clone()))
+                        draw_button(mut rw, "d_dg", "Trace DAG", pal.card_alt, pal.ink, .InspectLotOnDag(lid.clone()))
+                    }
+                    return
+                }
+            }
+            bd.text("nf", "Lot '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Fiber => {
+            for f in s.ledger.fibers {
+                if f.id == s.asset_sel_id {
+                    let (sev, badge) = fiber_alert_sev(f)
+                    let col = sev_color(sev, pal)
+                    let stg = agri_core.fiber_stage_name(f.stage_idx)
+                    let fid = f.id.clone()
+                    bd.text("t", "${f.tlc} (${f.id})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · Stage: $stg · Moisture: ${fmt_dec1(f.moisture_pct)}%", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("m", "Input: ${fmt_dec1(f.input_kg)}kg | Bast ${fmt_dec1(f.bast_kg)} · Tow ${fmt_dec1(f.tow_kg)} · Hurd ${fmt_dec1(f.hurd_kg)} · Dust ${fmt_dec1(f.dust_kg)}kg", native.Style { color: pal.muted, font_size: 12.0 })
+                    if f.warning.len() > 0 {
+                        bd.text("w", f.warning, native.Style { color: pal.warn, font_size: 12.0, weight: .Bold })
+                    }
+                    bd.row("act", native.Style { gap: 8.0 }) { mut rw =>
+                        draw_num_input(mut rw, "d_fm", s.new_fiber_moist, "Moisture %", pal, 100.0, { move t => Msg.EditFiberMoist(move t) })
+                        draw_button(mut rw, "d_adv", "Advance Stage", pal.accent, native.WHITE, .AdvanceFiberLot(fid.clone()))
+                    }
+                    return
+                }
+            }
+            bd.text("nf", "Fiber lot '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+        .Climate => {
+            for cr in s.climate_rollups {
+                if cr.id == s.asset_sel_id {
+                    let (sev, badge) = climate_alert_sev(cr)
+                    let col = sev_color(sev, pal)
+                    bd.text("t", "OT Room: ${cr.room_id} (${cr.window_start})", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
+                    bd.text("b", "Status: $badge · Samples: ${cr.sample_count} · Lot: ${cr.lot_id}", native.Style { color: col, font_size: 12.5, weight: .Bold })
+                    bd.text("m1", "Temp: ${fmt_dec1(cr.temp_min)} / ${fmt_dec1(cr.temp_avg)} / ${fmt_dec1(cr.temp_max)} °C (min/avg/max)", native.Style { color: pal.ink, font_size: 12.0 })
+                    bd.text("m2", "RH: ${fmt_dec1(cr.rh_min)} / ${fmt_dec1(cr.rh_avg)} / ${fmt_dec1(cr.rh_max)} % · CO2 Max: ${fmt_dec1(cr.co2_max)} ppm", native.Style { color: pal.ink, font_size: 12.0 })
+                    bd.text("bs", "Breach Summary: ${cr.breach_summary}", native.Style { color: col, font_size: 12.0, weight: .Bold })
+                    draw_button(mut bd, "d_samp", "Re-Sample Climate Rollup", pal.warn, native.WHITE, .SampleClimateWindow)
+                    return
+                }
+            }
+            bd.text("nf", "Climate rollup '${s.asset_sel_id}' not found.", native.Style { color: pal.muted, font_size: 12.5 })
+        }
+    }
+}
+
+priv fn draw_assets_controls_and_cards(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    let total_all = count_all_assets(s)
+    let total_alerts = count_alert_assets(s)
+    let lots_cnt = s.ledger.lots.len() + s.ledger.fibers.len()
+
+    draw_card(mut sc, "as_ctrl", pal) { mut c =>
+        c.text("h", "Unified Farm Assets Registry", native.Style { color: pal.ink, font_size: 14.5, weight: .Bold })
+        c.row("as_srch", native.Style { gap: 6.0 }) { mut rw =>
+            draw_input(mut rw, "as_q", s.asset_query, "Search ID, name, paddock, TLC, species, RFID...", pal, 0.0, { move t => Msg.EditAssetQuery(move t) })
+            if s.asset_query.len() > 0 {
+                draw_button(mut rw, "as_clr", "Clear", pal.card_alt, pal.ink, .ClearAssetQuery)
+            }
+        }
+        c.row("as_bar", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+            draw_button(mut rw, "as_qr", if s.asset_qr_open { "Close Scanner" } else { "Scan QR/RFID" }, pal.warn, native.WHITE, .ToggleAssetQr)
+            draw_button(mut rw, "as_add", "+ Add Asset", pal.accent, native.WHITE, .OpenAddAsset(.Bed))
+            let al_bg = if s.asset_alerts_only { pal.danger } else { pal.card_alt }
+            let al_fg = if s.asset_alerts_only { native.WHITE } else { pal.ink }
+            draw_button(mut rw, "as_al", "Alerts Only ($total_alerts)", al_bg, al_fg, .ToggleAssetAlertsOnly)
+        }
+        if s.asset_qr_open {
+            c.native("as_qr_cam", "ExpoCamera", "{\"facing\":\"back\",\"barcodeScannerEnabled\":true}", native.Style { height: 180.0, width_pct: 100.0, radius: 10.0 }) { mut cam =>
+                cam.on_event("topBarcodeScanned", { move ev => Msg.AssetQrScanned(move ev.body) })
+            }
+        }
+        c.strip("as_cats", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "ac_all", "All ($total_all)", s.asset_category == .All, pal, .SetAssetCategory(.All))
+            draw_chip(mut st, "ac_bd", "Beds (${s.ledger.beds.len()})", s.asset_category == .Beds, pal, .SetAssetCategory(.Beds))
+            draw_chip(mut st, "ac_lv", "Livestock (${s.ledger.animals.len()})", s.asset_category == .Livestock, pal, .SetAssetCategory(.Livestock))
+            draw_chip(mut st, "ac_nr", "Nursery (${s.ledger.benches.len()})", s.asset_category == .Nursery, pal, .SetAssetCategory(.Nursery))
+            draw_chip(mut st, "ac_st", "Structures (${s.ledger.structures.len()})", s.asset_category == .Structures, pal, .SetAssetCategory(.Structures))
+            draw_chip(mut st, "ac_lt", "Lots ($lots_cnt)", s.asset_category == .Lots, pal, .SetAssetCategory(.Lots))
+            draw_chip(mut st, "ac_ot", "OT/RFID (${s.climate_rollups.len()})", s.asset_category == .OtRfid, pal, .SetAssetCategory(.OtRfid))
+        }
+    }
+
+    if s.asset_category == .OtRfid {
+        draw_ot_rfid_panel(mut sc, s, pal)
+    }
+
+    let shown: u64 = 0
+    for b in s.ledger.beds {
+        if bed_matches_filter(s, b) {
+            let (sev, badge) = bed_alert_sev(s, b)
+            let crop = crop_for_bed(s.ledger, b.id)
+            let sel = (s.asset_sel_kind is .Bed) && s.asset_sel_id == b.id
+            draw_asset_card(mut sc, "ac_bed_${b.id}", "BED", badge, b.name, "${fmt_dec1(b.area_m2)}m² · $crop · ${b.id}", sev, sel, pal, .Bed, b.id.clone())
+            shown += 1
+        }
+    }
+    for a in s.ledger.animals {
+        if animal_matches_filter(s, a) {
+            let (sev, badge) = animal_alert_sev(s, a)
+            let adg = agri_core.compute_adg(a.weight1_kg, a.weight2_kg, a.days_between)
+            let sel = (s.asset_sel_kind is .Animal) && s.asset_sel_id == a.id
+            draw_asset_card(mut sc, "ac_an_${a.id}", "LIVESTOCK", badge, "${a.name} (${a.species})", "ADG ${fmt_dec2(adg)} kg/d · ${a.paddock} · ${fmt_dec1(a.weight2_kg)}kg", sev, sel, pal, .Animal, a.id.clone())
+            shown += 1
+        }
+    }
+    for bn in s.ledger.benches {
+        if bench_matches_filter(s, bn) {
+            let (sev, badge) = bench_alert_sev(s, bn)
+            let used_tot = bench_used_total(s.ledger, bn.bench_name, bn.week)
+            let occ = if bn.capacity_cm2 > 0.0 { (used_tot / bn.capacity_cm2) * 100.0 } else { 0.0 }
+            let sel = (s.asset_sel_kind is .Bench) && s.asset_sel_id == bn.id
+            draw_asset_card(mut sc, "ac_bn_${bn.id}", "NURSERY", badge, "${bn.bench_name} · ${bn.crop_label}", "${fmt_dec1(used_tot)}/${fmt_dec1(bn.capacity_cm2)} cm² (${fmt_dec1(occ)}%) · ${bn.week}", sev, sel, pal, .Bench, bn.id.clone())
+            shown += 1
+        }
+    }
+    for st in s.ledger.structures {
+        if structure_matches_filter(s, st) {
+            let (sev, badge) = structure_alert_sev(st)
+            let sel = (s.asset_sel_kind is .Structure) && s.asset_sel_id == st.id
+            draw_asset_card(mut sc, "ac_st_${st.id}", "STRUCTURE", badge, st.name, "${fmt_dec1(st.length_m)}×${fmt_dec1(st.width_m)}×${fmt_dec1(st.eave_m)}m · ${fmt_dec1(st.rainwater_l_yr)} L/yr rain", sev, sel, pal, .Structure, st.id.clone())
+            shown += 1
+        }
+    }
+    for l in s.ledger.lots {
+        if lot_matches_filter(s, l) {
+            let (sev, badge) = lot_alert_sev(l)
+            let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+            let sel = (s.asset_sel_kind is .Lot) && s.asset_sel_id == l.id
+            draw_asset_card(mut sc, "ac_lt_${l.id}", "LOT", badge, "${l.tlc} · ${l.taxon}", "BE ${fmt_dec1(be)}% · ${l.flushes} flushes · ${l.stage}", sev, sel, pal, .Lot, l.id.clone())
+            shown += 1
+        }
+    }
+    for f in s.ledger.fibers {
+        if fiber_matches_filter(s, f) {
+            let (sev, badge) = fiber_alert_sev(f)
+            let stg = agri_core.fiber_stage_name(f.stage_idx)
+            let sel = (s.asset_sel_kind is .Fiber) && s.asset_sel_id == f.id
+            draw_asset_card(mut sc, "ac_fb_${f.id}", "FIBER", badge, f.tlc, "$stg · Moist ${fmt_dec1(f.moisture_pct)}% · ${fmt_dec1(f.input_kg)}kg", sev, sel, pal, .Fiber, f.id.clone())
+            shown += 1
+        }
+    }
+    for cr in s.climate_rollups {
+        if climate_matches_filter(s, cr) {
+            let (sev, badge) = climate_alert_sev(cr)
+            let sel = (s.asset_sel_kind is .Climate) && s.asset_sel_id == cr.id
+            draw_asset_card(mut sc, "ac_cr_${cr.id}", "OT SENSOR", badge, "${cr.room_id} (${cr.window_start})", "${fmt_dec1(cr.temp_avg)}°C · ${fmt_dec1(cr.rh_avg)}% RH · CO2 ${fmt_dec1(cr.co2_max)}ppm · ${cr.breach_count} breach(es)", sev, sel, pal, .Climate, cr.id.clone())
+            shown += 1
+        }
+    }
+
+    if shown == 0 {
+        draw_card(mut sc, "as_empty", pal) { mut c =>
+            c.text("t", "No matching assets in current filter.", native.Style { color: pal.muted, font_size: 13.0 })
+            draw_button(mut c, "as_rst", "Reset Search & Filters", pal.accent, native.WHITE, .ClearAssetQuery)
+        }
+    }
+}
+
+priv fn draw_assets_registry(mut body: native.View<Msg>, s: State, pal: Palette, landscape: bool) {
+    if landscape {
+        body.row("assets_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
+            sp.scroll("assets_left", native.Style { flex: 1.0, gap: 10.0, padding_bottom: 84.0 }) { mut l =>
+                draw_ops_mode_switcher(mut l, s, pal)
+                draw_assets_controls_and_cards(mut l, s, pal)
+            }
+            sp.scroll("assets_right", native.Style { flex: 1.0, gap: 10.0, padding_bottom: 84.0 }) { mut rg =>
+                draw_card(mut rg, "as_insp", pal) { mut c =>
+                    if !(s.asset_sel_kind is .None) {
+                        c.row("ih", native.Style { justify: .Between, align: .Center, gap: 8.0 }) { mut hr =>
+                            hr.text("t", "Live Asset Inspector", native.Style { flex: 1.0, color: pal.accent, font_size: 13.5, weight: .Bold })
+                            draw_button(mut hr, "ih_x", "Deselect", pal.card_alt, pal.ink, .CloseAssetDetail)
+                        }
+                    }
+                    draw_asset_detail_content(mut c, s, pal)
+                }
+            }
+        }
+    } else {
+        body.scroll("assets_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
+            draw_ops_mode_switcher(mut sc, s, pal)
+            draw_assets_controls_and_cards(mut sc, s, pal)
+        }
+    }
+}
+
+priv fn draw_asset_detail_sheet(mut r: native.View<Msg>, s: State, pal: Palette, kb_pad: f32, pad_left: f32, pad_right: f32, sheet_h: f32) {
+    r.col("ad_dim", native.Style {
+        position: .Absolute,
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        right: 0.0,
+        z: 40.0,
+        background: native.BLACK.fade(0.55)
+    }) { mut d =>
+        d.on_press(.CloseAssetDetail)
+    }
+
+    r.col("ad_sheet", native.Style {
+        position: .Absolute,
+        bottom: kb_pad,
+        left: pad_left,
+        right: pad_right,
+        max_height: sheet_h,
+        z: 50.0,
+        background: pal.card,
+        border_top: 2.0,
+        border_color: pal.accent,
+        radius_top_left: 20.0,
+        radius_top_right: 20.0,
+        padding: 14.0,
+        gap: 10.0
+    }) { mut sh =>
+        sh.row("ad_hdr", native.Style { justify: .Between, align: .Center, gap: 8.0 }) { mut hr =>
+            hr.text("t", "Asset Inspector & Actions", native.Style { flex: 1.0, color: pal.ink, font_size: 15.5, weight: .Bold })
+            draw_button(mut hr, "ad_x", "Close", pal.card_alt, pal.ink, .CloseAssetDetail)
+        }
+        sh.scroll("ad_body", native.Style { gap: 10.0, padding_bottom: 14.0 }) { mut bd =>
+            draw_asset_detail_content(mut bd, s, pal)
+        }
+    }
+}
+
+priv fn draw_add_asset_sheet(mut r: native.View<Msg>, s: State, pal: Palette, kb_pad: f32, pad_left: f32, pad_right: f32, sheet_h: f32) {
+    r.col("aa_dim", native.Style {
+        position: .Absolute,
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        right: 0.0,
+        z: 40.0,
+        background: native.BLACK.fade(0.55)
+    }) { mut d =>
+        d.on_press(.CloseAddAsset)
+    }
+
+    r.col("aa_sheet", native.Style {
+        position: .Absolute,
+        bottom: kb_pad,
+        left: pad_left,
+        right: pad_right,
+        max_height: sheet_h,
+        z: 50.0,
+        background: pal.card,
+        border_top: 2.0,
+        border_color: pal.accent,
+        radius_top_left: 20.0,
+        radius_top_right: 20.0,
+        padding: 14.0,
+        gap: 10.0
+    }) { mut sh =>
+        sh.row("aa_hdr", native.Style { justify: .Between, align: .Center, gap: 8.0 }) { mut hr =>
+            hr.text("t", "+ Add Farm Asset (Offline + HLC Sync)", native.Style { flex: 1.0, color: pal.ink, font_size: 15.5, weight: .Bold })
+            draw_button(mut hr, "aa_x", "Close", pal.card_alt, pal.ink, .CloseAddAsset)
+        }
+        sh.strip("aa_kinds", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut sw =>
+            draw_chip(mut sw, "ak_bd", "Add Bed", s.add_asset_kind == .Bed, pal, .SetAddAssetKind(.Bed))
+            draw_chip(mut sw, "ak_an", "Add Animal", s.add_asset_kind == .Animal, pal, .SetAddAssetKind(.Animal))
+            draw_chip(mut sw, "ak_bn", "Add Bench", s.add_asset_kind == .Bench, pal, .SetAddAssetKind(.Bench))
+        }
+        sh.scroll("aa_body", native.Style { gap: 10.0, padding_bottom: 14.0 }) { mut bd =>
+            match s.add_asset_kind {
+                .Bed => {
+                    draw_input(mut bd, "ab_nm", s.add_bed_name, "Bed Name (e.g. Bed B2)", pal, 0.0, { move t => Msg.EditAddBedName(move t) })
+                    draw_num_input(mut bd, "ab_ar", s.add_bed_area, "Area (m²)", pal, 0.0, { move t => Msg.EditAddBedArea(move t) })
+                    draw_chip(mut bd, "ab_bio", if s.add_bed_biosec { "Biosecurity Zone: RESTRICTED (30m)" } else { "Biosecurity Zone: Open" }, s.add_bed_biosec, pal, .ToggleAddBedBiosec(!s.add_bed_biosec))
+                    draw_button(mut bd, "ab_sub", "Create Bed + HLC Outbox", pal.accent, native.WHITE, .SubmitAddBed)
+                }
+                .Animal => {
+                    draw_input(mut bd, "aa_nm", s.add_an_name, "Animal / Group Name (e.g. Heifer #208)", pal, 0.0, { move t => Msg.EditAddAnName(move t) })
+                    draw_input(mut bd, "aa_sp", s.add_an_species, "Species (e.g. Beef Cattle)", pal, 0.0, { move t => Msg.EditAddAnSpecies(move t) })
+                    draw_input(mut bd, "aa_pd", s.add_an_paddock, "Paddock (e.g. South Meadow)", pal, 0.0, { move t => Msg.EditAddAnPaddock(move t) })
+                    draw_num_input(mut bd, "aa_wt", s.add_an_weight, "Starting Weight (kg)", pal, 0.0, { move t => Msg.EditAddAnWeight(move t) })
+                    draw_button(mut bd, "aa_sub", "Create Animal + HLC Outbox", pal.accent, native.WHITE, .SubmitAddAnimal)
+                }
+                .Bench => {
+                    draw_input(mut bd, "an_nm", s.add_bn_name, "Bench Name (e.g. Prop Bench 3)", pal, 0.0, { move t => Msg.EditAddBnName(move t) })
+                    bd.row("an_dims", native.Style { gap: 6.0 }) { mut rw =>
+                        draw_num_input(mut rw, "an_cp", s.add_bn_cap, "Capacity cm²", pal, 0.0, { move t => Msg.EditAddBnCap(move t) })
+                        draw_num_input(mut rw, "an_us", s.add_bn_used, "Used cm²", pal, 0.0, { move t => Msg.EditAddBnUsed(move t) })
+                    }
+                    draw_input(mut bd, "an_cr", s.add_bn_crop, "Crop Label (e.g. Basil 72-cell)", pal, 0.0, { move t => Msg.EditAddBnCrop(move t) })
+                    draw_input(mut bd, "an_wk", s.add_bn_week, "Week (e.g. 2026-W22)", pal, 0.0, { move t => Msg.EditAddBnWeek(move t) })
+                    draw_button(mut bd, "an_sub", "Create Bench Allocation (Overflow Guarded)", pal.accent, native.WHITE, .SubmitAddBench)
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bool) {
     r.col("body", native.Style { flex: 1.0 }) { mut body =>
         match s.tab {
             .Ops => {
-                if landscape {
+                if s.ops_view is .Assets {
+                    draw_assets_registry(mut body, s, pal, landscape)
+                } else if landscape {
                     body.row("ops_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
                         sp.scroll("ops_left", native.Style { flex: 1.05, gap: 10.0, padding_bottom: 76.0 }) { mut l =>
+                            draw_ops_mode_switcher(mut l, s, pal)
                             draw_ops_status_bar(mut l, s, pal)
                             draw_ops_lockout_deck(mut l, s, pal)
                             draw_ops_kpi_strip(mut l, s, pal, true)
@@ -4465,6 +5922,7 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
                     }
                 } else {
                     body.scroll("ops_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 86.0, gap: 10.0 }) { mut sc =>
+                        draw_ops_mode_switcher(mut sc, s, pal)
                         draw_ops_status_bar(mut sc, s, pal)
                         draw_ops_lockout_deck(mut sc, s, pal)
                         draw_ops_kpi_strip(mut sc, s, pal, false)
@@ -4664,8 +6122,16 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
         v.call("print_${s.print_seq}", "printer", "zpl_tcp", "[$h_q,9100,$z_q]", { move r => Msg.PrintDone(r.ok, move r.body) })
     }
 
-    if s.qr_open {
+    if s.qr_open || s.asset_qr_open {
         v.call("cam_perm", "ExpoCamera", "requestCameraPermissionsAsync", "[]", { move r => Msg.CamPermDone(r.ok, move r.body) })
+    }
+
+    if s.rfid_connected && s.rfid_seq > 0 && s.rfid_mac.trim().len() > 0 {
+        v.listen("rfid_stream_${s.rfid_seq}", "rfid", "bt_connect", "[${agri_core.sql_quote(s.rfid_mac.trim())}]", { move r => Msg.RfidStreamEventMsg(r.ok, move r.body) })
+    }
+
+    if s.rfid_disc_seq > 0 {
+        v.call("rfid_disc_${s.rfid_disc_seq}", "rfid", "disconnect", "[]", { move r => Msg.RfidDisconnectDone(r.ok, move r.body) })
     }
 
     if s.llama_gen_seq > 0 && s.chat_busy && s.llm_provider is .OnDeviceLlama {
@@ -4798,7 +6264,7 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
             }
         }
 
-        if s.active_qf is .None && !kb_open {
+        if s.active_qf is .None && s.asset_sel_kind is .None && !s.add_asset_open && !kb_open {
             ar.button("fab_ql", "+ Quick Log", .OpenQuickForm(.FieldNote), native.Style {
                 position: .Absolute,
                 right: pad_right + 14.0,
@@ -4822,6 +6288,14 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
 
         if !(s.active_qf is .None) {
             draw_quick_form_sheet(mut ar, s, pal, kb_pad, pad_left, pad_right, sheet_h)
+        }
+
+        if (s.tab is .Ops) && (s.ops_view is .Assets) && !landscape && !(s.asset_sel_kind is .None) {
+            draw_asset_detail_sheet(mut ar, s, pal, kb_pad, pad_left, pad_right, sheet_h)
+        }
+
+        if s.add_asset_open {
+            draw_add_asset_sheet(mut ar, s, pal, kb_pad, pad_left, pad_right, sheet_h)
         }
     }
 }
