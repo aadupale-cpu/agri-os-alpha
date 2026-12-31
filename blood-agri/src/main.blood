@@ -90,8 +90,13 @@ pub struct State {
     pub export_method: str = ""
     pub export_args: str = "[]"
 
-    // LAN Hub Sync & Settings
+    // LAN Hub Sync, Device Pairing & Settings
     pub hub_url: str = "http://192.168.1.100:8080"
+    pub pair_code: str = ""
+    pub pair_claim_code: str = ""
+    pub hub_token: str = ""
+    pub pair_seq: u64 = 0
+    pub hub_tok_save_seq: u64 = 0
     pub sync_seq: u64 = 0
     pub sync_kind: str = ""
     pub ping_seq: u64 = 0
@@ -114,6 +119,19 @@ struct BarcodeEvent {
     data: str = ""
 }
 
+@derive(std.Json)
+struct PairQrPayload {
+    pair_code: str = ""
+    hub_url: str = ""
+}
+
+@derive(std.Json)
+struct PairClaimPostBody {
+    code: str
+    device_id: str
+    device_name: str
+}
+
 @derive(Eq)
 pub enum Msg {
     InitDone(bool, str)
@@ -123,6 +141,8 @@ pub enum Msg {
     SqlInfoDone(bool, str)
     ClockTick(i64, str)
     KeyLoaded(bool, str)
+    HubTokenLoaded(bool, str)
+    HubTokenSaved(bool, str)
     LlamaInfoDone(bool, str)
     LlamaActionDone(bool, str)
     LlamaGenDone(bool, str)
@@ -131,6 +151,7 @@ pub enum Msg {
     PrintDone(bool, str)
     CamPermDone(bool, str)
     PingDone(bool, u32, str)
+    PairDone(bool, u32, str)
     SyncDone(bool, u32, str)
 
     SetMode(agri_core.FocusMode)
@@ -238,8 +259,11 @@ pub enum Msg {
     LoadOnDeviceGguf
     UnloadOnDeviceGguf
     EditHubUrl(str)
+    EditPairCode(str)
+    ClaimPairCode
     SyncPullHub
     SyncPushHub
+    SyncSnapshotPull
     BackupSqliteFile
     VerifyAuditChain
     RefreshDiagnostics
@@ -303,6 +327,30 @@ priv fn ensure_selected_structure(mut s: State) {
 priv fn persist_all(mut s: State, mut cmds: native.Cmds<Msg>) {
     cmds.save("agri_ledger_v2", std.json.encode(s.ledger))
     s.sql_sync_seq += 1
+}
+
+pub fn record_outbox_mutation(mut s: State, table: str, record_id: str, op: str, payload_json: str) {
+    let prev = match agri_core.hlc_parse(s.ledger.last_hlc) {
+        .Ok(h) => h
+        .Err(_) => agri_core.Hlc { physical_ms: 0, counter: 0, node_id: s.ledger.device_id.clone() }
+    }
+    let now_ms = s.ledger.now_epoch_min * 60000u64
+    let next = agri_core.hlc_tick(prev, now_ms, s.ledger.device_id)
+    let hlc_str = agri_core.hlc_format(next)
+    s.ledger.last_hlc = hlc_str.clone()
+    let mid = agri_core.next_uuid_v7(mut s.ledger, "mut")
+    if !s.ledger.applied_mutation_ids.contains(mid) {
+        s.ledger.applied_mutation_ids.push(mid.clone())
+    }
+    s.ledger.outbox.push(agri_core.OutboxEntry {
+        id: move mid,
+        hlc: move hlc_str,
+        device_id: s.ledger.device_id.clone(),
+        entity_type: table.clone(),
+        entity_id: record_id.clone(),
+        op: op.clone(),
+        payload_json: payload_json.clone()
+    })
 }
 
 priv fn active_thread_idx(s: State) -> u64 {
@@ -501,6 +549,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             }
         }
         .KeyLoaded(ok, body) => { if ok && body.len() > 0 { s.llm_api_key = move body } }
+        .HubTokenLoaded(ok, body) => { if ok && body.len() > 0 { s.hub_token = move body } }
+        .HubTokenSaved(ok, body) => {
+            if !ok {
+                s.error_banner = "Failed to save hub token in AndroidKeyStore: $body"
+            }
+        }
         .LlamaInfoDone(ok, body) => {
             if ok {
                 s.llama_loaded = body.contains("\"loaded\":true")
@@ -568,9 +622,88 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 cmds.haptic(.Error)
             }
         }
+        .PairDone(ok, status, body) => {
+            s.pair_claim_code = ""
+            if ok && status >= 200 && status < 300 {
+                let decoded_ok = true
+                let resp = std.json.decode<agri_core.PairClaimResp>(body) catch {
+                    _ => {
+                        decoded_ok = false
+                        agri_core.PairClaimResp { token: "", device_id: "" }
+                    }
+                }
+                if !decoded_ok || resp.token.len() == 0 {
+                    s.error_banner = "Hub pairing returned invalid PairClaimResp JSON"
+                    cmds.haptic(.Error)
+                    return
+                }
+                s.hub_token = resp.token.clone()
+                if resp.device_id.len() > 0 {
+                    s.ledger.device_id = resp.device_id.clone()
+                }
+                s.pair_code = ""
+                s.hub_tok_save_seq += 1
+                let role_lbl = match resp.role {
+                    .Owner => "Owner"
+                    .Operator => "Operator"
+                    .Lab => "Lab"
+                    .GuestKiosk => "GuestKiosk"
+                }
+                s.status_banner = "Paired with PC Hub as ${s.ledger.device_id} ($role_lbl); token saved in AndroidKeyStore"
+                s.error_banner = ""
+                persist_all(mut s, mut cmds)
+                cmds.haptic(.Success)
+            } else {
+                s.error_banner = "Device pairing failed (HTTP $status): $body"
+                cmds.haptic(.Error)
+            }
+        }
         .SyncDone(ok, status, body) => {
             if ok && status >= 200 && status < 300 {
-                if s.sync_kind == "pull" {
+                if s.sync_kind == "delta_push" {
+                    let decoded_ok = true
+                    let resp = std.json.decode<agri_core.SyncPushResp>(body) catch {
+                        _ => {
+                            decoded_ok = false
+                            agri_core.SyncPushResp {}
+                        }
+                    }
+                    if !decoded_ok {
+                        s.error_banner = "Hub delta push returned invalid SyncPushResp JSON"
+                        cmds.haptic(.Error)
+                        return
+                    }
+                    let pushed_count = s.ledger.outbox.len()
+                    s.ledger.outbox = []
+                    if agri_core.hlc_str_gt(resp.head_hlc, s.ledger.last_hlc) {
+                        s.ledger.last_hlc = resp.head_hlc.clone()
+                    }
+                    persist_all(mut s, mut cmds)
+                    s.status_banner = "Delta push OK ($pushed_count sent: ${resp.applied} applied, ${resp.duplicates} dup, ${resp.conflicts_added} conflict(s))"
+                } else if s.sync_kind == "delta_pull" {
+                    let decoded_ok = true
+                    let resp = std.json.decode<agri_core.SyncPullResp>(body) catch {
+                        _ => {
+                            decoded_ok = false
+                            agri_core.SyncPullResp {}
+                        }
+                    }
+                    if !decoded_ok {
+                        s.error_banner = "Hub delta pull returned invalid SyncPullResp JSON"
+                        cmds.haptic(.Error)
+                        return
+                    }
+                    let pending_outbox = s.ledger.outbox.clone()
+                    let merged = agri_core.apply_sync_batch(mut s.ledger, resp.entries)
+                    s.ledger.outbox = move pending_outbox
+                    if agri_core.hlc_str_gt(resp.head_hlc, s.ledger.last_hlc) {
+                        s.ledger.last_hlc = resp.head_hlc.clone()
+                    }
+                    ensure_selected_structure(mut s)
+                    persist_all(mut s, mut cmds)
+                    let more_lbl = if resp.has_more { " (more available)" } else { "" }
+                    s.status_banner = "Delta pull OK: ${merged.applied} applied, ${merged.duplicates} dup, ${merged.conflicts_added} conflict(s)$more_lbl"
+                } else if s.sync_kind == "snapshot_pull" || s.sync_kind == "pull" {
                     let pulled = std.json.decode<agri_core.FarmLedger>(body) catch {
                         _ => {
                             s.error_banner = "Hub pull returned invalid ledger JSON"
@@ -578,8 +711,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                         }
                     }
                     s.ledger = move pulled
+                    if s.ledger.threads.is_empty() {
+                        s.ledger.threads.push(agri_core.ChatThread { id: "t-main", title: "Farm Operations", mode: s.mode, pinned: true })
+                    }
+                    s.active_thread_id = s.ledger.threads[0].id.clone()
+                    ensure_selected_structure(mut s)
                     persist_all(mut s, mut cmds)
-                    s.status_banner = "Pulled live farm snapshot from ${s.hub_url} into SQLite"
+                    s.status_banner = "Pulled full farm snapshot from ${s.hub_url} into SQLite"
                 } else {
                     s.status_banner = "Pushed local SQLite snapshot to ${s.hub_url} (HTTP $status)"
                 }
@@ -603,7 +741,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .EditFieldNote(t) => { s.field_note = move t }
         .SaveFieldNote => {
             if s.field_note.trim().len() == 0 { return }
-            s.ledger.field_logs.push(agri_core.FieldLog { id: "fl-${s.ledger.field_logs.len() + 1}", mode: s.mode, created_at: s.ledger.today.clone(), note: s.field_note.trim().clone() })
+            let fl_id = agri_core.next_uuid_v7(mut s.ledger, "fl")
+            let fl = agri_core.FieldLog { id: fl_id.clone(), mode: s.mode, created_at: s.ledger.today.clone(), note: s.field_note.trim().clone() }
+            let fl_json = std.json.encode(fl)
+            s.ledger.field_logs.push(move fl)
+            record_outbox_mutation(mut s, "field_logs", fl_id, "upsert", fl_json)
             s.field_note = ""
             s.status_banner = "Field note persisted to SQLite field_logs"
             persist_all(mut s, mut cmds)
@@ -612,7 +754,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .EditBedName(t) => { s.new_bed_name = move t }
         .AddBed => {
             match agri_core.add_bed(mut s.ledger, s.new_bed_name, 30.0, false) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.beds.is_empty() {
+                        let b = s.ledger.beds[s.ledger.beds.len() - 1].clone()
+                        record_outbox_mutation(mut s, "beds", b.id.clone(), "upsert", std.json.encode(b))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -630,14 +778,26 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .ToggleCropIntercrop(v) => { s.new_crop_intercrop = v }
         .AddCropPlan => {
             match agri_core.add_crop_plan_checked(mut s.ledger, s.new_crop_bed, s.new_crop_family, s.new_crop_variety, s.new_crop_start, s.new_crop_end, s.new_crop_intercrop, 65.0) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.crops.is_empty() {
+                        let cp = s.ledger.crops[s.ledger.crops.len() - 1].clone()
+                        record_outbox_mutation(mut s, "crop_plans", cp.id.clone(), "upsert", std.json.encode(cp))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
         .EditSprayProduct(t) => { s.new_spray_product = move t }
         .LogSprayLockout => {
             match agri_core.log_spray_lockout(mut s.ledger, s.new_crop_bed, s.new_spray_product, "2026-06-04", "2026-06-11", s.cursor_lat, s.cursor_lon, "Field spray") {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Warning) }
+                .Ok(m) => {
+                    if !s.ledger.lockouts.is_empty() {
+                        let lk = s.ledger.lockouts[s.ledger.lockouts.len() - 1].clone()
+                        record_outbox_mutation(mut s, "spray_lockouts", lk.id.clone(), "upsert", std.json.encode(lk))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Warning)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -711,6 +871,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             match agri_core.record_vet_treatment(mut s.ledger, "steer-104", s.new_vet_med, "BATCH-2026", 21, s.new_vet_end) {
                 .Ok(m) => {
                     let _ = agri_core.append_audit_event(mut s.ledger, "operator", "record_vet_treatment", "steer-104", m)
+                    if !s.ledger.vets.is_empty() {
+                        let vt = s.ledger.vets[s.ledger.vets.len() - 1].clone()
+                        record_outbox_mutation(mut s, "vet_treatments", vt.id.clone(), "upsert", std.json.encode(vt))
+                    }
                     s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
                 }
                 .Err(e) => { s.error_banner = move e }
@@ -833,6 +997,21 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .QrScanned(raw) => {
             let wrapped = std.json.decode<BarcodeEvent>(raw) catch { _ => BarcodeEvent {} }
             let payload = if wrapped.data.len() > 0 { wrapped.data } else { raw }
+            if payload.contains("\"pair_code\"") {
+                let pq = std.json.decode<PairQrPayload>(payload) catch { _ => PairQrPayload {} }
+                if pq.pair_code.trim().len() > 0 {
+                    s.pair_code = pq.pair_code.trim().clone()
+                    if pq.hub_url.trim().len() > 0 {
+                        s.hub_url = pq.hub_url.trim().clone()
+                    }
+                    s.qr_open = false
+                    s.tab = .Config
+                    s.error_banner = ""
+                    s.status_banner = "Scanned pairing QR (${s.pair_code}); tap Pair Device in Sync/Cfg"
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
             match agri_core.parse_wols_qr_json(payload) {
                 .Err(e) => {
                     s.error_banner = move e
@@ -996,8 +1175,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .ReserveCsa(id) => {
             sync_wall_clock(mut s, cmds)
-            match agri_core.reserve_csa_with_hold(mut s.ledger, id, "Walk-In Member", 1) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+            match agri_core.reserve_csa_with_hold(mut s.ledger, id.clone(), "Walk-In Member", 1) {
+                .Ok(m) => {
+                    let sync_payload = agri_core.CsaReserveSyncPayload { item_id: id.clone(), member: "Walk-In Member", qty: 1 }
+                    record_outbox_mutation(mut s, "csa_reserve", id, "upsert", std.json.encode(sync_payload))
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -1198,8 +1381,22 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.status_banner = "Unloading on-device GGUF model..."
         }
         .EditHubUrl(t) => { s.hub_url = move t }
-        .SyncPullHub => { s.sync_kind = "pull"; s.sync_seq += 1; s.status_banner = "Pulling snapshot from ${s.hub_url}..." }
-        .SyncPushHub => { s.sync_kind = "push"; s.sync_seq += 1; s.status_banner = "Pushing snapshot to ${s.hub_url}..." }
+        .EditPairCode(t) => { s.pair_code = move t }
+        .ClaimPairCode => {
+            let code = s.pair_code.trim().clone()
+            if code.len() == 0 {
+                s.error_banner = "Enter a pairing code from the PC FarmOS web app first"
+                cmds.haptic(.Error)
+                return
+            }
+            s.pair_claim_code = code.clone()
+            s.pair_seq += 1
+            s.error_banner = ""
+            s.status_banner = "Pairing device with ${s.hub_url.trim()} using code $code..."
+        }
+        .SyncPullHub => { s.sync_kind = "delta_pull"; s.sync_seq += 1; s.status_banner = "Pulling HLC deltas from ${s.hub_url}..." }
+        .SyncPushHub => { s.sync_kind = "delta_push"; s.sync_seq += 1; s.status_banner = "Pushing ${s.ledger.outbox.len()} HLC delta(s) to ${s.hub_url}..." }
+        .SyncSnapshotPull => { s.sync_kind = "snapshot_pull"; s.sync_seq += 1; s.status_banner = "Pulling full farm snapshot from ${s.hub_url}..." }
         .BackupSqliteFile => {
             s.export_method = "backup_sqlite"
             s.export_args = "[]"
@@ -1784,11 +1981,18 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
                         }
                     }
                     draw_card(mut sc, "sy_c", pal) { mut c =>
-                        c.text("h", "Docker / PC Hub LAN Sync & SQLite Controls", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                        c.text("h", "PC FarmOS Hub Pairing, HLC Delta Sync & SQLite Controls", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                        let pair_status = if s.hub_token.len() > 0 { "Paired (AndroidKeyStore Bearer token active)" } else { "Unpaired (enter PC FarmOS code or scan pairing QR)" }
+                        c.text("ps_st", "Device: ${s.ledger.device_id} · $pair_status", native.Style { color: pal.muted, font_size: 11.0 })
                         draw_input(mut c, "hu", s.hub_url, "http://192.168.1.100:8080", pal, 0.0, { move t => Msg.EditHubUrl(move t) })
+                        c.row("pair_row", native.Style { gap: 6.0 }) { mut rw =>
+                            draw_input(mut rw, "pc", s.pair_code, "Pairing code (e.g. AGRI-123456)", pal, 0.0, { move t => Msg.EditPairCode(move t) })
+                            draw_button(mut rw, "pb", "Pair Device", pal.accent, native.WHITE, .ClaimPairCode)
+                        }
                         c.row("sb", native.Style { gap: 6.0, wrap: true }) { mut rw =>
                             draw_button(mut rw, "pl", "Pull Hub", pal.accent, native.WHITE, .SyncPullHub)
-                            draw_button(mut rw, "ps", "Push Hub", pal.card_alt, pal.ink, .SyncPushHub)
+                            draw_button(mut rw, "ps", "Push Hub (${s.ledger.outbox.len()})", pal.card_alt, pal.ink, .SyncPushHub)
+                            draw_button(mut rw, "sp_snap", "Full Snapshot Pull", pal.warn, native.WHITE, .SyncSnapshotPull)
                             draw_button(mut rw, "bk", "Backup .sqlite", pal.card_alt, pal.ink, .BackupSqliteFile)
                         }
                         c.row("rs", native.Style { gap: 6.0, wrap: true }) { mut rw =>
@@ -1824,8 +2028,15 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
     v.on_open(.ClockTick(now_ms, iso_today.clone()))
     v.every("clock_tick", 60000.0, .ClockTick(now_ms, iso_today))
     v.call("key_init", "secure", "get", "[\"agri_byok_key\"]", { move r => Msg.KeyLoaded(r.ok, move r.body) })
+    v.call("hub_tok_init", "secure", "get", "[\"agri_hub_token\"]", { move r => Msg.HubTokenLoaded(r.ok, move r.body) })
     v.call("llama_init", "llama", "info", "[]", { move r => Msg.LlamaInfoDone(r.ok, move r.body) })
     v.call("sql_init", "sqlite", "batch", "[${agri_core.android_sqlite_init_batch_json()}]", { move r => Msg.SqlInited(r.ok, move r.body) })
+
+    if s.hub_tok_save_seq > 0 && s.hub_token.len() > 0 {
+        let k = agri_core.sql_quote("agri_hub_token")
+        let val = agri_core.sql_quote(s.hub_token)
+        v.call("hub_tok_save_${s.hub_tok_save_seq}", "secure", "set", "[$k,$val]", { move r => Msg.HubTokenSaved(r.ok, move r.body) })
+    }
 
     if s.sql_ready && !s.hydrated {
         v.call("sql_hydrate", "sqlite", "execute", "[\"SELECT ledger_json FROM sync_snapshots WHERE id = ?\",[\"main\"]]", { move r => Msg.SqlHydrated(r.ok, move r.body) })
@@ -1893,14 +2104,68 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
         }
     }
 
+    if s.pair_seq > 0 && s.pair_claim_code.len() > 0 {
+        let base = s.hub_url.trim()
+        let pair_body = std.json.encode(PairClaimPostBody {
+            code: s.pair_claim_code.clone(),
+            device_id: s.ledger.device_id.clone(),
+            device_name: s.ledger.device_id.clone()
+        })
+        let req = native.Request {
+            url: "$base/api/auth/pair/claim",
+            method: "POST",
+            body: move pair_body,
+            headers: [("Content-Type", "application/json")]
+        }
+        v.fetch("pair_${s.pair_seq}", req, { move r => Msg.PairDone(r.ok, r.status, move r.body) })
+    }
+
     if s.sync_seq > 0 {
         let base = s.hub_url.trim()
-        if s.sync_kind == "pull" {
-            let req = native.Request { url: "$base/api/sync/export", method: "GET", body: "", headers: [] }
+        let get_hdrs: Vec<(str, str)> = []
+        let post_hdrs: Vec<(str, str)> = [("Content-Type", "application/json")]
+        if s.hub_token.trim().len() > 0 {
+            let auth_val = "Bearer ${s.hub_token.trim()}"
+            get_hdrs.push(("Authorization", auth_val.clone()))
+            post_hdrs.push(("Authorization", move auth_val))
+        }
+        if s.sync_kind == "delta_pull" {
+            let req = native.Request {
+                url: "$base/api/sync/pull?since_hlc=${s.ledger.last_hlc}&limit=200",
+                method: "GET",
+                body: "",
+                headers: move get_hdrs
+            }
+            v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
+        } else if s.sync_kind == "delta_push" {
+            let push_req = agri_core.SyncPushReq {
+                device_id: s.ledger.device_id.clone(),
+                entries: s.ledger.outbox.clone()
+            }
+            let payload = std.json.encode(push_req)
+            let req = native.Request {
+                url: "$base/api/sync/push",
+                method: "POST",
+                body: move payload,
+                headers: move post_hdrs
+            }
+            v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
+        } else if s.sync_kind == "snapshot_pull" || s.sync_kind == "pull" {
+            let req = native.Request {
+                url: "$base/api/sync/export",
+                method: "GET",
+                body: "",
+                headers: move get_hdrs
+            }
             v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
         } else {
             let payload = std.json.encode(s.ledger)
-            let req = native.Request { url: "$base/api/sync/import", method: "POST", body: move payload, headers: [("Content-Type", "application/json")] }
+            let req = native.Request {
+                url: "$base/api/sync/import",
+                method: "POST",
+                body: move payload,
+                headers: move post_hdrs
+            }
             v.fetch("sync_${s.sync_seq}", req, { move r => Msg.SyncDone(r.ok, r.status, move r.body) })
         }
     }

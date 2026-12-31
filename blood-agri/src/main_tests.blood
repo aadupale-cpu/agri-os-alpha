@@ -276,3 +276,191 @@ test "on-device llama.cpp token streaming accumulation, EOF finalization, and ca
     assert s.ledger.threads[0].messages[s.ledger.threads[0].messages.len() - 1].text.contains("[stopped]")
 }
 
+test "local field mutations append HLC-stamped OutboxEntry records and advance last_hlc" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    assert s.ledger.outbox.is_empty()
+    assert s.ledger.last_hlc == ""
+
+    // 1. SaveFieldNote
+    on(mut s, .EditFieldNote("Checked drip lines on Bed A1"), mut cmds)
+    on(mut s, .SaveFieldNote, mut cmds)
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "field_logs"
+    assert s.ledger.outbox[0].op == "upsert"
+    assert s.ledger.last_hlc == s.ledger.outbox[0].hlc
+    assert s.ledger.last_hlc.len() > 0
+    let hlc1 = s.ledger.last_hlc.clone()
+
+    // 2. AddCropPlan (intercrop on bed-1 so it succeeds without overlap)
+    on(mut s, .ToggleCropIntercrop(true), mut cmds)
+    on(mut s, .EditCropVariety("French Marigold"), mut cmds)
+    on(mut s, .AddCropPlan, mut cmds)
+    assert s.ledger.outbox.len() == 2
+    assert s.ledger.outbox[1].entity_type == "crop_plans"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc1)
+    let hlc2 = s.ledger.last_hlc.clone()
+
+    // 3. LogSprayLockout
+    on(mut s, .EditSprayProduct("Neem Extract"), mut cmds)
+    on(mut s, .LogSprayLockout, mut cmds)
+    assert s.ledger.outbox.len() == 3
+    assert s.ledger.outbox[2].entity_type == "spray_lockouts"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc2)
+    let hlc3 = s.ledger.last_hlc.clone()
+
+    // 4. ConfirmRecordVet
+    on(mut s, .ConfirmRecordVet, mut cmds)
+    assert s.ledger.outbox.len() == 4
+    assert s.ledger.outbox[3].entity_type == "vet_treatments"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc3)
+    let hlc4 = s.ledger.last_hlc.clone()
+
+    // 5. ReserveCsa
+    on(mut s, .ReserveCsa("addon-egg"), mut cmds)
+    assert s.ledger.outbox.len() == 5
+    assert s.ledger.outbox[4].entity_type == "csa_reserve"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc4)
+}
+
+test "device pairing via QR or code decodes PairClaimResp, stores hub_token, and persists to AndroidKeyStore" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Startup HubTokenLoaded restores saved token from AndroidKeyStore
+    on(mut s, .HubTokenLoaded(true, "agrios-tok-saved"), mut cmds)
+    assert s.hub_token == "agrios-tok-saved"
+
+    // Pairing QR populates pair_code & hub_url and routes operator to Config tab
+    s.qr_open = true
+    on(mut s, .QrScanned("{\"pair_code\":\"AGRI-778899\",\"hub_url\":\"http://192.168.1.42:8080\"}"), mut cmds)
+    assert !s.qr_open
+    assert s.tab == .Config
+    assert s.pair_code == "AGRI-778899"
+    assert s.hub_url == "http://192.168.1.42:8080"
+
+    // ClaimPairCode triggers keyed v.fetch("pair_1", ...)
+    on(mut s, .ClaimPairCode, mut cmds)
+    assert s.pair_seq == 1
+    assert s.pair_claim_code == "AGRI-778899"
+
+    // Verify PairClaimPostBody wire format decodes cleanly into server's agri_core.PairClaimReq
+    let wire = std.json.encode(PairClaimPostBody { code: s.pair_claim_code.clone(), device_id: s.ledger.device_id.clone(), device_name: s.ledger.device_id.clone() })
+    let server_req = std.json.decode<agri_core.PairClaimReq>(wire) catch { _ => agri_core.PairClaimReq { code: "" } }
+    assert server_req.code == "AGRI-778899"
+    assert server_req.device_name == "hub-01"
+
+    // draw() renders pair fetch cleanly
+    let v = native.View.new<Msg>()
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+
+    // PairDone(true, 200, ...) decodes PairClaimResp, stores hub_token, updates device_id, and triggers keyed secure.set
+    let resp_json = std.json.encode(agri_core.PairClaimResp { token: "agrios-tok-9-AGRI-778899", device_id: "dev-9", role: .Operator })
+    on(mut s, .PairDone(true, 200, move resp_json), mut cmds)
+    assert s.hub_token == "agrios-tok-9-AGRI-778899"
+    assert s.ledger.device_id == "dev-9"
+    assert s.pair_code == ""
+    assert s.pair_claim_code == ""
+    assert s.hub_tok_save_seq == 1
+    assert s.error_banner == ""
+    assert s.status_banner.contains("dev-9")
+
+    // draw() renders keyed hub_tok_save_1 call cleanly
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+}
+
+test "HLC delta sync push clears outbox and delta pull merges incoming entries via apply_sync_batch" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, hub_token: "agrios-tok-9", ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Create two local mutations queued in outbox
+    on(mut s, .EditFieldNote("Local phone field note"), mut cmds)
+    on(mut s, .SaveFieldNote, mut cmds)
+    on(mut s, .ReserveCsa("csa-veg"), mut cmds)
+    assert s.ledger.outbox.len() == 2
+
+    // Push Hub uses delta_push and clears outbox on 200 SyncPushResp
+    on(mut s, .SyncPushHub, mut cmds)
+    assert s.sync_kind == "delta_push"
+    assert s.sync_seq == 1
+
+    let v = native.View.new<Msg>()
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+
+    let push_resp = std.json.encode(agri_core.SyncPushResp {
+        applied: 2,
+        duplicates: 0,
+        conflicts_added: 1,
+        head_hlc: "0001780272099999-000002-pc-hub"
+    })
+    on(mut s, .SyncDone(true, 200, move push_resp), mut cmds)
+    assert s.ledger.outbox.is_empty()
+    assert s.ledger.last_hlc == "0001780272099999-000002-pc-hub"
+    assert s.status_banner.contains("2 applied")
+    assert s.status_banner.contains("1 conflict")
+
+    // Pull Hub uses delta_pull and merges incoming HLC entries via apply_sync_batch
+    let logs_before = s.ledger.field_logs.len()
+    let lockouts_before = s.ledger.lockouts.len()
+    on(mut s, .SyncPullHub, mut cmds)
+    assert s.sync_kind == "delta_pull"
+    assert s.sync_seq == 2
+
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+
+    let remote_fl = agri_core.FieldLog { id: "fl-pc-remote-1", mode: .Production, created_at: "2026-06-02", note: "Synced from PC FarmOS Hub" }
+    let remote_lk = agri_core.SprayLockout { id: "spray-pc-1", asset_id: "bed-1", asset_name: "Bed A1", product: "Copper Soap", occurred_at: "2026-06-02", rei_until: "2026-06-03", phi_until: "2026-06-06" }
+    let pull_resp = std.json.encode(agri_core.SyncPullResp {
+        entries: [
+            agri_core.OutboxEntry {
+                id: "mut-pc-1",
+                hlc: "0001780272100000-000001-pc-hub",
+                device_id: "pc-hub",
+                entity_type: "field_logs",
+                entity_id: "fl-pc-remote-1",
+                op: "upsert",
+                payload_json: std.json.encode(remote_fl)
+            }
+            agri_core.OutboxEntry {
+                id: "mut-pc-2",
+                hlc: "0001780272100000-000002-pc-hub",
+                device_id: "pc-hub",
+                entity_type: "spray_lockouts",
+                entity_id: "spray-pc-1",
+                op: "upsert",
+                payload_json: std.json.encode(remote_lk)
+            }
+        ],
+        head_hlc: "0001780272100000-000002-pc-hub",
+        has_more: false
+    })
+    on(mut s, .SyncDone(true, 200, pull_resp.clone()), mut cmds)
+    assert s.ledger.field_logs.len() == logs_before + 1
+    assert s.ledger.lockouts.len() == lockouts_before + 1
+    assert s.ledger.last_hlc == "0001780272100000-000002-pc-hub"
+    assert s.ledger.outbox.is_empty()
+    assert s.status_banner.contains("2 applied")
+
+    // Replaying identical delta_pull batch is idempotent (0 new rows, 2 duplicates)
+    on(mut s, .SyncDone(true, 200, move pull_resp), mut cmds)
+    assert s.ledger.field_logs.len() == logs_before + 1
+    assert s.ledger.lockouts.len() == lockouts_before + 1
+    assert s.status_banner.contains("2 dup")
+
+    // Secondary Full Snapshot Pull still works for first-time bootstrap
+    on(mut s, .SyncSnapshotPull, mut cmds)
+    assert s.sync_kind == "snapshot_pull"
+    assert s.sync_seq == 3
+    v.start(native.Env {})
+    draw(s, mut v)
+    v.finish()
+}
+

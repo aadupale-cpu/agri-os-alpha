@@ -4,6 +4,57 @@ namespace agri_server
 pub struct BedReq { pub name: str, pub area_m2: f64 = 30.0, pub biosecurity: bool = false }
 
 @derive(std.Json)
+pub struct DeleteBedReq { pub bed_id: str }
+
+@derive(std.Json)
+pub struct AddAnimalReq {
+    pub name: str
+    pub species: str = "Livestock"
+    pub paddock: str = "Pasture A"
+    pub weight1_kg: f64 = 0.0
+    pub weight2_kg: f64 = 0.0
+    pub days_between: f64 = 30.0
+}
+
+@derive(std.Json)
+pub struct MoveAnimalReq { pub animal_id: str, pub to_paddock: str }
+
+@derive(std.Json)
+pub struct AnimalWeightReq { pub animal_id: str, pub new_weight_kg: f64, pub days_elapsed: f64 }
+
+@derive(std.Json)
+pub struct FlowerReconcileReq { pub variety: str, pub planned_stems: u64, pub harvested_stems: u64 }
+
+@derive(std.Json)
+pub struct AddCsaItemReq {
+    pub title: str
+    pub item_type: str = "csa_share"
+    pub mode: str = "production"
+    pub qty_total: u64
+    pub price_cents: u64 = 0
+    pub cutoff_date: str = "2026-06-05"
+}
+
+@derive(std.Json)
+pub struct RestockCsaReq { pub item_id: str, pub qty: u64 }
+
+@derive(std.Json)
+pub struct DagExpandReq { pub parent_id: str, pub tlc: str = "" }
+
+@derive(std.Json)
+pub struct SkillInfoResp {
+    pub name: str
+    pub description: str
+    pub body: str
+}
+
+@derive(std.Json)
+pub struct MemorySaveReq {
+    pub category: str = "farm_fact"
+    pub content: str
+}
+
+@derive(std.Json)
 pub struct AddCropReq { pub bed_id: str, pub family: str = "Solanaceae", pub variety: str, pub start_date: str, pub end_date: str, pub is_intercrop: bool = false }
 
 @derive(std.Json)
@@ -356,6 +407,140 @@ pub fn evaluate_dem_slope_req(req: DemSlopeReq) -> Result<DemSlopeResp, str> {
         .Ok(g) => .Ok(DemSlopeResp { ok: true, max_grade_pct: g, ada_compliant: true })
         .Err(e) => .Err(move e)
     }
+}
+
+pub fn restock_csa_item(mut st: agri_core.FarmLedger, item_id: str, qty: u64) -> Result<str, str> {
+    if qty == 0 { return .Err("ERR: restock qty must be >= 1") }
+    for i in 0..st.csa.len() {
+        if st.csa[i].id == item_id {
+            st.csa[i].qty_available += qty
+            st.csa[i].qty_total += qty
+            let title = st.csa[i].title.clone()
+            let avail = st.csa[i].qty_available
+            let total = st.csa[i].qty_total
+            return .Ok("Restocked $title (+$qty -> $avail/$total)")
+        }
+    }
+    .Err("ERR: inventory item '$item_id' not found")
+}
+
+pub fn expand_dag_lot(mut st: agri_core.FarmLedger, parent_id: str, tlc: str) -> Result<str, str> {
+    let pid = parent_id.trim()
+    if pid.len() == 0 { return .Err("ERR: parent_id is required") }
+    let parent_opt: Option<agri_core.LotNode> = .None
+    for n in st.lots {
+        if n.id == pid {
+            parent_opt = .Some(n.clone())
+            break
+        }
+    }
+    let parent = match parent_opt {
+        .Some(p) => p
+        .None => return .Err("ERR: parent lot '$pid' not found")
+    }
+    if parent.health == "contaminated" || parent.health == "quarantined" {
+        return .Err("CONTAMINATION BLOCK: cannot expand ${parent.health} lot ${parent.tlc}")
+    }
+    let child_id = agri_core.next_uuid_v7(mut st, "blk")
+    let child_tlc = if tlc.trim().len() > 0 { tlc.trim().clone() } else { "WOLS-BLK-${st.id_counter}" }
+    let eerr = agri_core.add_edge_checked(mut st.edges, pid.clone(), child_id.clone(), 0.35, "kg", "expand")
+    if eerr.len() > 0 { return .Err(move eerr) }
+    st.lots.push(agri_core.LotNode {
+        id: child_id.clone(),
+        tlc: child_tlc.clone(),
+        domain: parent.domain.clone(),
+        taxon: parent.taxon.clone(),
+        stage: "FRUITING",
+        qty: 2.5,
+        unit: "kg",
+        health: "clean",
+        dry_substrate_kg: 1.0,
+        fresh_harvest_kg: 0.0,
+        flushes: 0,
+        clonal_gen: parent.clonal_gen + 1,
+        source_asset_id: parent.source_asset_id.clone(),
+        substrate_recipe: parent.substrate_recipe.clone()
+    })
+    let _ = agri_core.append_audit_event(mut st, "lab", "dag_expand", child_id.clone(), "$pid -> $child_tlc")
+    .Ok("Expanded $pid -> fruiting block $child_tlc ($child_id)")
+}
+
+pub fn list_skills_info() -> Vec<SkillInfoResp> {
+    let out: Vec<SkillInfoResp> = []
+    for sname in agri_core.skill_names() {
+        let body = match agri_core.load_skill_md(sname) {
+            .Ok(md) => md
+            .Err(_) => ""
+        }
+        let fm = agri_core.parse_skill_frontmatter(body)
+        let desc = if fm.0.len() > 0 && fm.1.len() > 0 && fm.0 != sname {
+            "${fm.0}: ${fm.1}"
+        } else if fm.1.len() > 0 {
+            fm.1.clone()
+        } else {
+            fm.0.clone()
+        }
+        out.push(SkillInfoResp {
+            name: sname.clone(),
+            description: move desc,
+            body: move body
+        })
+    }
+    out
+}
+
+pub fn search_memories_query(st: agri_core.FarmLedger, q: str) -> Vec<agri_core.MemoryNote> {
+    let trimmed = q.trim()
+    if trimmed.len() == 0 {
+        return st.memories.clone()
+    }
+    agri_core.memory_search(st.memories, trimmed, 10)
+}
+
+pub fn save_memory_note(mut st: agri_core.FarmLedger, category: str, content: str) -> Result<str, str> {
+    let body = content.trim()
+    if body.len() == 0 { return .Err("ERR: memory content is required") }
+    let cat = if category.trim().len() > 0 { category.trim().clone() } else { "farm_fact" }
+    let mid = agri_core.next_uuid_v7(mut st, "mem")
+    st.memories.push(agri_core.MemoryNote {
+        id: mid.clone(),
+        category: cat.clone(),
+        content: body.clone(),
+        created_at: st.today.clone()
+    })
+    .Ok("Saved memory note $mid [$cat]")
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(10u8 + (b - 'a')) }
+    if b >= 'A' && b <= 'F' { return .Some(10u8 + (b - 'A')) }
+    .None
+}
+
+pub fn url_decode_query(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push(' ')
+            i += 1
+        } else if b == '%' && i + 2 < n {
+            if hex_nibble(s.byte(i + 1)) is .Some(hi) && hex_nibble(s.byte(i + 2)) is .Some(lo) {
+                out.push((hi << 4) | lo)
+                i += 3
+            } else {
+                out.push(b)
+                i += 1
+            }
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => s.clone() }
 }
 
 @derive(std.Json)
@@ -1293,7 +1478,128 @@ priv fn parse_mode(s: str) -> agri_core.FocusMode {
     if s == "agritourism" { .Agritourism } else { .Production }
 }
 
-layer App.Agri: http.App needs { Store, Security, std.sys.Clock } {
+priv fn init_gpkg_lock() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(0u64)
+}
+
+priv fn write_gpkg_sqlite_file(export_path: str, st: agri_core.FarmLedger) -> Result<(), str> needs { std.sys.Fs } {
+    try {
+        let db = bsqlite.Database.open_rw(export_path)?
+        defer db.close()
+        db.set_busy_timeout(std.time.millis(5000))
+        let _ = db.exec_params("PRAGMA journal_mode=DELETE", []) catch { _ => 0i64 }
+        let _ = db.exec_params("PRAGMA foreign_keys=ON", []) catch { _ => 0i64 }
+        for ddl in agri_core.gpkg_schema_ddl() {
+            if ddl.starts_with("PRAGMA ") {
+                let _ = db.exec_params(ddl, []) catch { _ => 0i64 }
+            } else {
+                let _ = db.exec_params(ddl, [])?
+            }
+        }
+        bsqlite.Database.transaction_immediate(mut db, { mut tx =>
+            let _ = tx.exec_params("DELETE FROM structures_geom", [])?
+            let _ = tx.exec_params("DELETE FROM trails_geom", [])?
+            let _ = tx.exec_params("DELETE FROM lockouts_geom", [])?
+            for s in st.structures {
+                let ring = agri_core.structure_footprint_ring(s.lat, s.lon, s.length_m, s.width_m, 0.0)
+                let gpb = agri_core.encode_gpkg_geom(4326i32, agri_core.encode_wkb_polygon(ring))
+                let _ = tx.exec_params(
+                    "INSERT INTO structures_geom (id, name, structure_kind, mode, footprint_m2, geom) VALUES (?,?,?,?,?,?)",
+                    [
+                        bsqlite.OwnedVal.text(s.id),
+                        bsqlite.OwnedVal.text(s.name),
+                        bsqlite.OwnedVal.text(s.structure_kind),
+                        bsqlite.OwnedVal.text(mode_to_str(s.mode)),
+                        bsqlite.OwnedVal.Real(s.footprint_m2),
+                        bsqlite.OwnedVal.blob(gpb.view_of())
+                    ]
+                )?
+            }
+            for t in st.trails {
+                let pts: Vec<(f64, f64)> = [(t.lon, t.lat), (t.lon + 0.0005, t.lat + 0.0002)]
+                let gpb = agri_core.encode_gpkg_geom(4326i32, agri_core.encode_wkb_linestring(pts))
+                let _ = tx.exec_params(
+                    "INSERT INTO trails_geom (id, name, length_m, grade_pct, ada_compliant, geom) VALUES (?,?,?,?,?,?)",
+                    [
+                        bsqlite.OwnedVal.text(t.id),
+                        bsqlite.OwnedVal.text(t.name),
+                        bsqlite.OwnedVal.Real(t.length_m),
+                        bsqlite.OwnedVal.Real(t.grade_pct),
+                        bsqlite.OwnedVal.bool(t.ada_compliant),
+                        bsqlite.OwnedVal.blob(gpb.view_of())
+                    ]
+                )?
+            }
+            for lk in st.lockouts {
+                let ring = agri_core.circle_polygon_ring(lk.lat, lk.lon, 30.0, 16)
+                let gpb = agri_core.encode_gpkg_geom(4326i32, agri_core.encode_wkb_polygon(ring))
+                let _ = tx.exec_params(
+                    "INSERT INTO lockouts_geom (id, asset_name, rei_until, phi_until, radius_m, geom) VALUES (?,?,?,?,?,?)",
+                    [
+                        bsqlite.OwnedVal.text(lk.id),
+                        bsqlite.OwnedVal.text(lk.asset_name),
+                        bsqlite.OwnedVal.text(lk.rei_until),
+                        bsqlite.OwnedVal.text(lk.phi_until),
+                        bsqlite.OwnedVal.Real(30.0),
+                        bsqlite.OwnedVal.blob(gpb.view_of())
+                    ]
+                )?
+            }
+        })?
+        .Ok(())
+    } catch {
+        e => .Err("gpkg sqlite build failed: ${bsqlite.error_text(e)}")
+    }
+}
+
+service GpkgExport {
+    fn build_gpkg_bytes(st: agri_core.FarmLedger) -> Result<Vec<u8>, str>
+}
+
+layer GpkgExport.Live(export_path: str): GpkgExport needs { std.sys.Fs } {
+    let lock: std.sync.Shared<std.sync.Mutex<u64>> = init_gpkg_lock()
+
+    fn build_gpkg_bytes(st: agri_core.FarmLedger) -> Result<Vec<u8>, str> {
+        std.sync.Shared.with_mutex(lock, { mut seq =>
+            seq += 1
+            match write_gpkg_sqlite_file(export_path, st) {
+                .Err(e) => .Err(move e)
+                .Ok(_) => {
+                    let raw = std.sys.Fs.read_regular_bounded(export_path, 33554432u64) catch {
+                        _ => return .Err("gpkg read_regular_bounded failed for '$export_path'")
+                    }
+                    let bytes = raw.into_vec()
+                    // Ensure OGC GeoPackage v1.4.0 SQLite header fields (user_version=10400, application_id=0x47504B47 "GPKG")
+                    if bytes.len() >= 100 {
+                        bytes[60] = 0x00u8
+                        bytes[61] = 0x00u8
+                        bytes[62] = 0x28u8
+                        bytes[63] = 0xA0u8
+                        bytes[68] = 0x47u8
+                        bytes[69] = 0x50u8
+                        bytes[70] = 0x4Bu8
+                        bytes[71] = 0x47u8
+                    }
+                    .Ok(move bytes)
+                }
+            }
+        })
+    }
+}
+
+layer GpkgExport.Mock: GpkgExport {
+    fn build_gpkg_bytes(st: agri_core.FarmLedger) -> Result<Vec<u8>, str> {
+        let out: Vec<u8> = [
+            0x53u8, 0x51u8, 0x4Cu8, 0x69u8, 0x74u8, 0x65u8, 0x20u8, 0x66u8,
+            0x6Fu8, 0x72u8, 0x6Du8, 0x61u8, 0x74u8, 0x20u8, 0x33u8, 0x00u8
+        ]
+        let pt = agri_core.encode_gpkg_geom(4326i32, agri_core.encode_wkb_point(st.parcel_lon, st.parcel_lat))
+        for b in pt { out.push(b) }
+        .Ok(move out)
+    }
+}
+
+layer App.Agri: http.App needs { Store, Security, GpkgExport, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/health", 1)?
@@ -1348,6 +1654,18 @@ layer App.Agri: http.App needs { Store, Security, std.sys.Clock } {
         b.add(.Get, "/api/metrics", 50)?
         b.add(.Get, "/api/commerce/catalog", 51)?
         b.add(.Post, "/api/commerce/reconcile", 52)?
+        b.add(.Post, "/api/beds/delete", 53)?
+        b.add(.Post, "/api/animals", 54)?
+        b.add(.Post, "/api/animals/move", 55)?
+        b.add(.Post, "/api/animals/weight", 56)?
+        b.add(.Post, "/api/flowers/reconcile", 57)?
+        b.add(.Post, "/api/csa/items", 58)?
+        b.add(.Post, "/api/csa/restock", 59)?
+        b.add(.Post, "/api/dag/expand", 60)?
+        b.add(.Get, "/api/skills", 61)?
+        b.add(.Get, "/api/memory", 62)?
+        b.add(.Post, "/api/memory", 63)?
+        b.add(.Get, "/api/gis/gpkg/download", 64)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -1860,6 +2178,92 @@ layer App.Agri: http.App needs { Store, Security, std.sys.Clock } {
                     }
                 }
             }
+            53 => {
+                let body = req.json<DeleteBedReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid bed delete payload") }
+                match (Store.mutate { mut st => agri_core.delete_bed(mut st, body.bed_id) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(404, "BED_NOT_FOUND", e)
+                }
+            }
+            54 => {
+                let body = req.json<AddAnimalReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid animal payload") }
+                match (Store.mutate { mut st => agri_core.add_animal(mut st, body.name, body.species, body.paddock, body.weight1_kg, body.weight2_kg, body.days_between) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "ANIMAL_ERR", e)
+                }
+            }
+            55 => {
+                let body = req.json<MoveAnimalReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid animal move payload") }
+                match (Store.mutate { mut st => agri_core.log_paddock_move(mut st, body.animal_id, body.to_paddock) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(404, "ANIMAL_NOT_FOUND", e)
+                }
+            }
+            56 => {
+                let body = req.json<AnimalWeightReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid animal weight payload") }
+                match (Store.mutate { mut st => agri_core.log_animal_weight(mut st, body.animal_id, body.new_weight_kg, body.days_elapsed) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => {
+                        let status: u16 = if e.contains("not found") { 404u16 } else { 400u16 }
+                        http.Response.error_json(status, "WEIGHT_ERR", e)
+                    }
+                }
+            }
+            57 => {
+                let body = req.json<FlowerReconcileReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid cut flower reconcile payload") }
+                match (Store.mutate { mut st => agri_core.reconcile_cut_flowers(mut st, body.variety, body.planned_stems, body.harvested_stems) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "FLOWER_ERR", e)
+                }
+            }
+            58 => {
+                let body = req.json<AddCsaItemReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid CSA item payload") }
+                match (Store.mutate { mut st => agri_core.add_csa_item(mut st, body.title, body.item_type, parse_mode(body.mode), body.qty_total, body.price_cents, body.cutoff_date) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "CSA_ITEM_ERR", e)
+                }
+            }
+            59 => {
+                let body = req.json<RestockCsaReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid CSA restock payload") }
+                match (Store.mutate { mut st => restock_csa_item(mut st, body.item_id, body.qty) }) {
+                    .Ok(m) => http.Response.json(200, ApiMsg { ok: true, message: move m })
+                    .Err(e) => {
+                        let status: u16 = if e.contains("not found") { 404u16 } else { 400u16 }
+                        http.Response.error_json(status, "CSA_RESTOCK_ERR", e)
+                    }
+                }
+            }
+            60 => {
+                let body = req.json<DagExpandReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid DAG expand payload") }
+                match (Store.mutate { mut st => expand_dag_lot(mut st, body.parent_id, body.tlc) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => {
+                        let status: u16 = if e.contains("not found") { 404u16 } else { 409u16 }
+                        http.Response.error_json(status, "DAG_EXPAND_ERR", e)
+                    }
+                }
+            }
+            61 => http.Response.json(200, list_skills_info())
+            62 => {
+                let raw_q = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+                let q = url_decode_query(query_param(raw_q, "q") ?? "")
+                http.Response.json(200, search_memories_query(Store.snapshot(), q))
+            }
+            63 => {
+                let body = req.json<MemorySaveReq>() catch { _ => return http.Response.error_json(400, "BAD_JSON", "Invalid memory payload") }
+                match (Store.mutate { mut st => save_memory_note(mut st, body.category, body.content) }) {
+                    .Ok(m) => http.Response.json(201, ApiMsg { ok: true, message: move m })
+                    .Err(e) => http.Response.error_json(400, "MEMORY_ERR", e)
+                }
+            }
+            64 => {
+                match GpkgExport.build_gpkg_bytes(Store.snapshot()) {
+                    .Ok(bytes) => http.Response.bytes(200, move bytes)
+                        .with_content_type("application/geopackage+sqlite3")
+                        .with_header("Content-Disposition", "attachment; filename=\"agri_os_property.gpkg\"")
+                    .Err(e) => http.Response.error_json(500, "GPKG_EXPORT_ERR", e)
+                }
+            }
             _ => http.Response.status(404)
         }
     }
@@ -1872,7 +2276,8 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
         let auth_req_env = std.sys.Env.var("AGRI_AUTH_REQUIRED") ?? "0"
         let auth_required = auth_req_env == "1" || auth_req_env == "true"
         let port = (std.num.parse_u64(port_str) catch { _ => 8080u64 }).to_u16()
-        provide { Store.Sqlite(db_path), Security.Live(auth_required), App.Agri } {
+        let gpkg_export_path = "$db_path.export.gpkg"
+        provide { Store.Sqlite(db_path), Security.Live(auth_required), GpkgExport.Live(gpkg_export_path), App.Agri } {
             std.sys.Stdio.eprintln("AgriOS Blood Server listening on http://0.0.0.0:$port (28-table Schema v3 SQLite: $db_path)")
             let listener = http.listen_on(http.ANY_ADDR, port)?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -2147,7 +2552,7 @@ test "query param parsing, ?id= lookups, and sweep epoch resolution" {
 }
 
 test "loopback HTTP server verifies Apple detection, relational API, GLB binary, ?id= lookup, sweep, HITL 202, reset 403, and sync" {
-    provide { std.sys.Clock.Fixed, Store.Memory, Security.Live(false), App.Agri } {
+    provide { std.sys.Clock.Fixed, Store.Memory, Security.Live(false), GpkgExport.Mock, App.Agri } {
         let mac = http.call(.Get, "/", "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")
         assert mac.status == 200
         assert resp_text(mac).contains("filthy fucking apple user")
@@ -2201,5 +2606,141 @@ test "loopback HTTP server verifies Apple detection, relational API, GLB binary,
 
         let sync = http.call(.Get, "/api/sync/export")
         assert sync.status == 200
+
+        // FarmOS CRUD, DAG expand, skills, memory, and binary GPKG download routes
+        let del_bed = http.call(.Post, "/api/beds/delete", "Content-Type: application/json", "{\"bed_id\":\"bed-3\"}")
+        assert del_bed.status == 200
+        let del_bed_404 = http.call(.Post, "/api/beds/delete", "Content-Type: application/json", "{\"bed_id\":\"bed-3\"}")
+        assert del_bed_404.status == 404
+
+        let add_an = http.call(.Post, "/api/animals", "Content-Type: application/json", "{\"name\":\"Heifer #205\",\"species\":\"Beef Cattle\",\"paddock\":\"South Meadow\",\"weight1_kg\":220.0,\"weight2_kg\":250.0,\"days_between\":30.0}")
+        assert add_an.status == 201
+        assert resp_text(add_an).contains("Heifer #205")
+
+        let move_an = http.call(.Post, "/api/animals/move", "Content-Type: application/json", "{\"animal_id\":\"steer-104\",\"to_paddock\":\"East Clover\"}")
+        assert move_an.status == 200
+        assert resp_text(move_an).contains("East Clover")
+
+        let wt_an = http.call(.Post, "/api/animals/weight", "Content-Type: application/json", "{\"animal_id\":\"steer-104\",\"new_weight_kg\":325.0,\"days_elapsed\":20.0}")
+        assert wt_an.status == 200
+        assert resp_text(wt_an).contains("325")
+
+        let flw = http.call(.Post, "/api/flowers/reconcile", "Content-Type: application/json", "{\"variety\":\"Zinnia Benary Giant\",\"planned_stems\":300,\"harvested_stems\":270}")
+        assert flw.status == 201
+        assert resp_text(flw).contains("270/300")
+
+        let csa_add = http.call(.Post, "/api/csa/items", "Content-Type: application/json", "{\"title\":\"Autumn Honey Jar\",\"item_type\":\"addon\",\"mode\":\"production\",\"qty_total\":15,\"price_cents\":1400,\"cutoff_date\":\"2026-06-10\"}")
+        assert csa_add.status == 201
+        assert resp_text(csa_add).contains("Autumn Honey Jar")
+
+        let csa_restock = http.call(.Post, "/api/csa/restock", "Content-Type: application/json", "{\"item_id\":\"csa-veg\",\"qty\":10}")
+        assert csa_restock.status == 200
+        assert resp_text(csa_restock).contains("+10")
+
+        let exp = http.call(.Post, "/api/dag/expand", "Content-Type: application/json", "{\"parent_id\":\"jar-1\",\"tlc\":\"WOLS-BLK-EXP99\"}")
+        assert exp.status == 201
+        assert resp_text(exp).contains("WOLS-BLK-EXP99")
+
+        let sk = http.call(.Get, "/api/skills")
+        assert sk.status == 200
+        let sk_list = std.json.decode<Vec<SkillInfoResp>>(resp_text(sk)) catch { _ => [] }
+        assert sk_list.len() == 6
+
+        let mem_post = http.call(.Post, "/api/memory", "Content-Type: application/json", "{\"category\":\"compost\",\"content\":\"Thermophilic windrow hit 61C for 3 days\"}")
+        assert mem_post.status == 201
+
+        let mem_search = http.call(.Get, "/api/memory?q=thermophilic+windrow")
+        assert mem_search.status == 200
+        assert resp_text(mem_search).contains("Thermophilic windrow")
+
+        let mem_all = http.call(.Get, "/api/memory")
+        assert mem_all.status == 200
+        let all_notes = std.json.decode<Vec<agri_core.MemoryNote>>(resp_text(mem_all)) catch { _ => [] }
+        assert all_notes.len() >= 5
+
+        let gpkg_dl = http.call(.Get, "/api/gis/gpkg/download")
+        assert gpkg_dl.status == 200
+        assert gpkg_dl.header("content-type") == .Some("application/geopackage+sqlite3")
+        match gpkg_dl.body {
+            .Bytes(b) => assert b.len() >= 16
+            _ => assert false
+        }
+    }
+}
+
+test "FarmOS pure handlers: bed delete, animals, flowers, csa items/restock, dag expand, skills, and memory" {
+    let st = agri_core.seed_ledger()
+
+    // 1. Delete bed cascades crop plans
+    let beds_before = st.beds.len()
+    assert agri_core.delete_bed(mut st, "bed-3").is_ok()
+    assert st.beds.len() == beds_before - 1
+    assert agri_core.delete_bed(mut st, "bed-3").is_err()
+
+    // 2. Animals: add, move paddock, update weight
+    let animals_before = st.animals.len()
+    assert agri_core.add_animal(mut st, "Heifer #205", "Beef Cattle", "South Meadow", 220.0, 250.0, 30.0).is_ok()
+    assert st.animals.len() == animals_before + 1
+    assert agri_core.log_paddock_move(mut st, "steer-104", "East Clover").is_ok()
+    assert st.animals[0].paddock == "East Clover"
+    assert agri_core.log_animal_weight(mut st, "steer-104", 325.0, 20.0).is_ok()
+    assert st.animals[0].weight2_kg == 325.0
+
+    // 3. Cut flowers reconcile
+    let cf_before = st.cut_flowers.len()
+    assert agri_core.reconcile_cut_flowers(mut st, "Zinnia Benary Giant", 300, 270).is_ok()
+    assert st.cut_flowers.len() == cf_before + 1
+    assert agri_core.reconcile_cut_flowers(mut st, "Zero Stem", 0, 10).is_err()
+
+    // 4. CSA add item + restock
+    let csa_before = st.csa.len()
+    assert agri_core.add_csa_item(mut st, "Autumn Honey Jar", "addon", .Production, 15, 1400, "2026-06-10").is_ok()
+    assert st.csa.len() == csa_before + 1
+    let avail_before = st.csa[0].qty_available
+    let total_before = st.csa[0].qty_total
+    assert restock_csa_item(mut st, "csa-veg", 5).is_ok()
+    assert st.csa[0].qty_available == avail_before + 5
+    assert st.csa[0].qty_total == total_before + 5
+    assert restock_csa_item(mut st, "csa-veg", 0).is_err()
+    assert restock_csa_item(mut st, "missing-sku", 2).is_err()
+
+    // 5. DAG expand creates fruiting block + expand edge and blocks missing/contaminated parents
+    let lots_before = st.lots.len()
+    let edges_before = st.edges.len()
+    assert expand_dag_lot(mut st, "jar-1", "WOLS-BLK-NEW01").is_ok()
+    assert st.lots.len() == lots_before + 1
+    assert st.edges.len() == edges_before + 1
+    assert st.lots[st.lots.len() - 1].tlc == "WOLS-BLK-NEW01"
+    assert st.lots[st.lots.len() - 1].stage == "FRUITING"
+    assert st.edges[st.edges.len() - 1].parent_id == "jar-1"
+    assert st.edges[st.edges.len() - 1].edge_type == "expand"
+    assert expand_dag_lot(mut st, "no-such-lot", "").is_err()
+
+    // 6. Skills listing via skill_names + load_skill_md + parse_skill_frontmatter
+    let skills = list_skills_info()
+    assert skills.len() == 6
+    assert skills[0].name == "crop-planner"
+    assert skills[0].description.len() > 0
+    assert skills[0].body.contains("Crop Planner")
+
+    // 7. Memory save + search + query URL decoding
+    assert url_decode_query("thermophilic+windrow%2061C") == "thermophilic windrow 61C"
+    assert save_memory_note(mut st, "irrigation", "Drip zone 3 valve replaced with pressure regulator").is_ok()
+    assert save_memory_note(mut st, "ops", "   ").is_err()
+    let mem_hits = search_memories_query(st, "drip regulator")
+    assert !mem_hits.is_empty()
+    assert mem_hits[0].category == "irrigation"
+    let all_mems = search_memories_query(st, "")
+    assert all_mems.len() == st.memories.len()
+
+    // 8. GpkgExport.Mock produces valid SQLite magic + GPB geometry bytes
+    provide { GpkgExport.Mock } {
+        match GpkgExport.build_gpkg_bytes(st) {
+            .Ok(b) => {
+                assert b.len() >= 16
+                assert b[0] == 0x53u8 && b[1] == 0x51u8 && b[2] == 0x4Cu8
+            }
+            .Err(_) => assert false
+        }
     }
 }

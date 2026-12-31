@@ -37,45 +37,31 @@ pub fn apple_user_page() -> str {
 }
 
 pub fn web_dashboard_page() -> str {
+    let out = html_head_shell()
+    out.push(web_app_css())
+    out.push(html_body_shell_part1())
+    out.push(html_body_shell_part2())
+    out.push(web_app_js())
+    out.push("</body>\n</html>\n")
+    out
+}
+
+priv fn html_head_shell() -> str {
     """
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>AgriOS — Self-Hosted Blood Edition (3D GIS + Agent OS)</title>
-<style>
-  :root { --bg:#f4f6f4; --card:#fff; --alt:#ebf0ec; --ink:#111b13; --muted:#455a4a; --border:#c8d6cb; --accent:#1b5e20; --agri:#d97706; --danger:#b71c1c; }
-  body.amoled { --bg:#000; --card:#0d120f; --alt:#17201a; --ink:#f1f8f2; --muted:#9eb3a3; --border:#26352a; --accent:#2e7d32; --danger:#ef5350; }
-  * { box-sizing:border-box; }
-  html, body { margin:0; padding:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,sans-serif; }
-  header { position:sticky; top:0; z-index:10; background:var(--card); border-bottom:1px solid var(--border); padding:10px 16px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
-  main { max-width:1360px; margin:0 auto; padding:14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:12px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
-  .card.wide { grid-column:1 / -1; }
-  .card h2 { margin:0 0 8px; font-size:15px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
-  input, select, textarea { flex:1 1 140px; min-height:40px; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--alt); color:var(--ink); font-size:13px; }
-  button { min-height:40px; padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:var(--alt); color:var(--ink); font-weight:700; cursor:pointer; font-size:12.5px; }
-  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
-  button.agri { background:var(--agri); color:#fff; border-color:var(--agri); }
-  button.danger { background:var(--danger); color:#fff; border-color:var(--danger); }
-  .banner { max-width:1360px; margin:10px auto 0; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:600; display:none; }
-  .banner.show { display:block; }
-  .banner.err { background:var(--danger); color:#fff; }
-  .banner.ok { background:var(--alt); border:1px solid var(--accent); }
-  .item { padding:7px 9px; border-radius:8px; background:var(--alt); margin-top:6px; font-size:12px; display:flex; justify-content:space-between; gap:8px; align-items:center; }
-  canvas { width:100%; height:280px; border-radius:10px; border:1px solid var(--border); background:#0b130d; cursor:crosshair; display:block; }
-  pre { background:var(--alt); padding:10px; border-radius:8px; overflow:auto; font-size:11.5px; max-height:190px; white-space:pre-wrap; }
-  #appleScreen { display:none; position:fixed; inset:0; z-index:99999; background:#000; color:#ff2e2e; align-items:center; justify-content:center; text-align:center; padding:24px; }
-  #appleScreen h1 { font-size:clamp(2rem,8vw,5.5rem); font-weight:900; }
-  #hitlModal { display:none; position:fixed; inset:0; z-index:9000; background:rgba(0,0,0,0.7); align-items:center; justify-content:center; padding:16px; }
-  #hitlBox { background:var(--card); border:2px solid var(--agri); border-radius:14px; max-width:520px; width:100%; padding:18px; }
-</style>
+<title>Offline-First Agricultural OS — Self-Hosted FarmOS Workstation</title>
+"""
+}
+
+priv fn html_body_shell_part1() -> str {
+    """
 </head>
 <body>
 <div id="appleScreen"><h1>filthy fucking apple user</h1></div>
-<div id="hitlModal"><div id="hitlBox"><h3 style="margin-top:0">HITL Tool Approval Required</h3><pre id="hitlArgs"></pre><div class="row"><button class="danger" onclick="denyHitl()">Deny</button><button class="primary" onclick="approveHitl()">Allow Write to SQLite</button></div></div></div>
 <script>
 (function(){
   var ua = navigator.userAgent || '';
@@ -88,433 +74,575 @@ pub fn web_dashboard_page() -> str {
   }
 })();
 </script>
-<header>
-  <div>
-    <strong>Offline-First Agricultural OS</strong>
-    <div style="font-size:11px;color:var(--muted)">Blood 0.0.26 · 28-Table Relational SQLite (Schema v3) · HLC Delta Sync · Server-Enforced HITL · Android LAN Sync</div>
+
+<div id="hitlModal">
+  <div id="hitlBox">
+    <h3 style="margin:0 0 8px">Server-Enforced HITL Tool Approval Required</h3>
+    <div class="muted">HTTP 202 safety gate: review this mutating tool call before writing to Blood SQLite.</div>
+    <pre id="hitlArgs" class="code-out"></pre>
+    <div class="row mt12" style="justify-content:flex-end">
+      <button class="danger" onclick="denyHitl()">Deny</button>
+      <button class="primary" onclick="approveHitl()">Approve &amp; Write to SQLite</button>
+    </div>
   </div>
-  <div class="row" style="margin:0">
-    <span id="conflictBadge" style="font-size:12px;font-weight:700;padding:6px 10px;border-radius:8px;background:var(--alt);border:1px solid var(--border)">0 sync conflicts</span>
-    <span id="auditBadge" style="font-size:12px;font-weight:700;padding:6px 10px;border-radius:8px;background:var(--alt);border:1px solid var(--border)">Audit: Checking</span>
-    <button onclick="checkAudit()">Verify Audit</button>
-    <button onclick="window.open('/api/metrics')">Metrics JSON</button>
-    <button onclick="generatePairCode()">Pair Device</button>
-    <button id="btnProd" class="primary" onclick="setMode('production')">Production</button>
-    <button id="btnAgri" onclick="setMode('agritourism')">Agritourism</button>
-    <button onclick="document.body.classList.toggle('amoled')">AMOLED Dark</button>
-    <button onclick="resetFarm('blank')" class="danger">Blank Farm</button>
-    <button onclick="resetFarm('demo')">Reset Demo</button>
+</div>
+
+<div id="appModal" class="modal-backdrop" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div class="card-head">
+      <h3 id="appModalTitle">Action</h3>
+      <button class="sm" onclick="closeModal()">Close</button>
+    </div>
+    <div id="appModalBody"></div>
   </div>
-</header>
-<div id="pairBanner" class="banner ok" style="display:none"></div>
-<div id="banner" class="banner"></div>
-<main>
-  <section class="card wide">
-    <h2>Interactive 3D Property &amp; GIS Canvas (Click to Place · Drag to Orbit · Live GLB Synthesis) <span id="pinCoords" style="font-size:12px;color:var(--muted)"></span></h2>
-    <canvas id="canvas3d" width="960" height="280"></canvas>
-    <div class="row">
-      <input id="structPrompt" value="Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches" />
-      <input id="adaGrade" value="4.8" style="max-width:90px" title="ADA Grade %" />
-      <button class="primary" onclick="planStructure(false)">Synthesize &amp; Commit</button>
-      <button class="danger" onclick="planStructure(true)">Test 30m REI Block</button>
-      <button onclick="window.open('/api/structures/glb')">Download .GLB</button>
-      <button onclick="window.open('/api/structures/step')">.STEP</button>
-      <button onclick="window.open('/api/kml?mode=' + mode)">.KML</button>
-      <button onclick="window.open('/api/geojson?mode=' + mode)">.GeoJSON</button>
-      <button onclick="window.open('/api/gis/gpkg')">.GPKG JSON</button>
-      <button onclick="checkDemSlope(false)">DEM Slope OK</button>
-      <button class="danger" onclick="checkDemSlope(true)">Test DEM &gt;8%</button>
-      <button onclick="importSampleGeoJson()">Import GeoJSON</button>
-      <button onclick="window.open('/api/sync/export')">Sync JSON</button>
+</div>
+
+<div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
+
+<div class="app-shell">
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-row">
+        <div class="brand-mark">A</div>
+        <div>
+          <div class="brand-title">Offline-First Agricultural OS</div>
+          <div class="brand-sub">Blood 0.0.26 · 28-Table SQLite v3</div>
+        </div>
+      </div>
     </div>
-    <div id="structList"></div>
-  </section>
 
-  <section class="card">
-    <h2>Food Crops, Beds, Rotation &amp; PHI Lockouts <span id="cropCount"></span></h2>
-    <div id="cropList"></div>
-    <div class="row">
-      <input id="bedName" value="Bed B1" placeholder="New Bed" />
-      <button onclick="addBed()">+ Bed</button>
-      <input id="cropVar" value="Heirloom Pepper" placeholder="Variety" />
-      <label style="font-size:12px"><input id="cropIc" type="checkbox" style="min-height:auto;flex:none" /> Intercrop</label>
-      <button class="primary" onclick="addCrop()">+ Crop Plan</button>
-      <button class="danger" onclick="testPhi()">Test PHI</button>
+    <div class="mode-switch">
+      <button id="btnProd" class="mode-btn active-prod" onclick="setMode('production')">Production</button>
+      <button id="btnAgri" class="mode-btn" onclick="setMode('agritourism')">Agritourism</button>
     </div>
-  </section>
 
-  <section class="card">
-    <h2>Nursery, Bast Fiber (5-Stage) &amp; Livestock Vet</h2>
-    <div id="vetList"></div>
-    <div class="row">
-      <button onclick="addBench(2000)">+2000cm² Bench</button>
-      <button class="danger" onclick="addBench(9000)">Test Overflow</button>
-      <button class="primary" onclick="advanceFiber()">Decorticate Fiber</button>
-      <button onclick="mergeEggs()">FSMA Egg Merge</button>
-      <button class="danger" onclick="testVet()">Test Vet Lock</button>
+    <nav class="nav-list">
+      <div class="nav-section">Farm Workstation</div>
+      <button class="nav-item active" data-view="dashboard" onclick="setView('dashboard')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        <span>Dashboard</span>
+        <span id="navBadgeLockouts" class="nav-badge warn" style="display:none"></span>
+      </button>
+      <button class="nav-item" data-view="map" onclick="setView('map')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+        <span>Map &amp; 3D Planner</span>
+      </button>
+      <button class="nav-item" data-view="assets" onclick="setView('assets')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <span>Assets</span>
+      </button>
+      <button class="nav-item" data-view="logs" onclick="setView('logs')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
+        <span>Logs &amp; Quick Forms</span>
+      </button>
+
+      <div class="nav-section">Production &amp; Sales</div>
+      <button class="nav-item" data-view="plans" onclick="setView('plans')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="16" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="14" y2="18"/></svg>
+        <span>Plans &amp; Pipelines</span>
+      </button>
+      <button class="nav-item" data-view="commerce" onclick="setView('commerce')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+        <span>Commerce &amp; Tours</span>
+        <span id="navBadgeHolds" class="nav-badge" style="display:none"></span>
+      </button>
+
+      <div class="nav-section">Intelligence &amp; Ops</div>
+      <button class="nav-item" data-view="agent" onclick="setView('agent')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Founder Agent OS</span>
+      </button>
+      <button class="nav-item" data-view="compliance" onclick="setView('compliance')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>Compliance &amp; Sync</span>
+        <span id="navBadgeConflicts" class="nav-badge warn" style="display:none"></span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <button onclick="toggleAmoled()"><span id="themeBtnLabel">AMOLED #000 Dark</span><span>Theme</span></button>
+      <button onclick="generatePairCode('Operator')"><span>Pair Android Device</span><span>LAN</span></button>
     </div>
-  </section>
+  </aside>
 
-  <section class="card">
-    <h2>M:N DAG Lineage, BE% &amp; WOLS 1.5 ZPL</h2>
-    <div id="lotList"></div>
-    <div class="row">
-      <button class="primary" onclick="logFlush()">Flush +0.35kg</button>
-      <button class="danger" onclick="contaminate()">Flag Contam</button>
-      <button onclick="showZpl()">WOLS ZPL</button>
-      <button onclick="window.open('/api/fsma/recall?lot_id=jar-1')">FSMA 24h Recall CSV</button>
-    </div>
-    <pre id="zplOut" style="display:none"></pre>
-  </section>
+  <div class="main-col">
+    <header class="topbar">
+      <button class="menu-toggle" onclick="toggleSidebar()">&#9776;</button>
+      <div class="page-heading">
+        <strong id="viewTitle">Farm Dashboard</strong>
+        <span id="viewSub">Live KPIs, active safety lockouts, farm mini-map, and quick actions</span>
+      </div>
+      <div class="global-search-wrap">
+        <input id="globalSearch" type="search" placeholder="Search beds, crops, animals, lots, structures, SKUs..." oninput="onGlobalSearch(this.value)" onfocus="onGlobalSearch(this.value)" />
+        <div id="globalSearchResults" class="search-results"></div>
+      </div>
+      <div class="topbar-right">
+        <button class="primary sm" onclick="openQuickLogMenu()">+ Quick Log</button>
+        <span id="conflictBadge" class="status-pill" onclick="setView('compliance')">0 sync conflicts</span>
+        <span id="auditBadge" class="status-pill" onclick="checkAudit(false)">Audit: Checking</span>
+        <button class="sm" onclick="refresh()">Refresh</button>
+      </div>
+    </header>
 
-  <section class="card">
-    <h2>Atomic CSA, 15m Holds, Swaps &amp; ADA Trails</h2>
-    <div id="csaList"></div>
-    <div class="row">
-      <button class="primary" onclick="sweepHolds()">Sweep 15m Holds</button>
-      <button onclick="applySwap()">Cutoff Swap</button>
-      <button onclick="addTrail(5.2)">+ ADA Trail (5.2%)</button>
-      <button class="danger" onclick="addTrail(10.5)">Test ADA &gt;8%</button>
-      <button onclick="window.open('/api/packlist')">Pack CSV</button>
-      <button onclick="window.open('/api/packlist/html')">Pack HTML</button>
-    </div>
-  </section>
+    <div id="pairBanner" class="banner ok"><span id="pairBannerText"></span><button class="banner-close" onclick="document.getElementById('pairBanner').className='banner'">&times;</button></div>
+    <div id="banner" class="banner"><span id="bannerText"></span><button class="banner-close" onclick="closeBanner()">&times;</button></div>
 
-  <section class="card wide">
-    <h2>Standalone BYOK Agent Chat (Multi-Turn + Tool Calling + HITL + BM25/Trigram RRF Memory)</h2>
-    <div class="row">
-      <select id="prov" style="max-width:200px">
-        <option value="offline">Offline Blood Server (/slash + RRF)</option>
-        <option value="local">Local llama-server (127.0.0.1:8080)</option>
-        <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
-        <option value="groq">Groq (OpenAI-compat)</option>
-        <option value="openrouter">OpenRouter</option>
-        <option value="openai">OpenAI</option>
-      </select>
-      <input id="llmKey" type="password" placeholder="Optional BYOK API Key (kept in browser localStorage)" />
-      <input id="agentIn" value="/status" placeholder="Ask a question or /status, /skills, /memory spinosad, /plan 14m x 8m barn" />
-      <button class="primary" onclick="runAgent()">Send</button>
-    </div>
-    <pre id="agentOut">Ready. Try /status, /skills crop-planner, /memory spinosad, or select a BYOK provider for live tool-calling with HITL approval.</pre>
-  </section>
-</main>
-<script>
-let mode = 'production';
-let state = null;
-let pinLat = 38.5447, pinLon = -121.7403;
-let yaw = 0.65, pitch = 0.55, dragging = false, lastX = 0, lastY = 0;
-let pendingHitl = null;
+    <div class="workspace">
+      <!-- 1. DASHBOARD -->
+      <section id="view-dashboard" class="view active">
+        <div id="dashKpis" class="kpi-grid"></div>
+        <div class="quick-bar">
+          <button class="quick-chip" onclick="openCropModal()">+ Planting</button>
+          <button class="quick-chip" onclick="openHarvestModal()">+ Harvest</button>
+          <button class="quick-chip" onclick="openSprayModal()">+ Spray</button>
+          <button class="quick-chip" onclick="openVetModal()">+ Vet Lock</button>
+          <button class="quick-chip" onclick="openAnimalModal()">+ Animal</button>
+          <button class="quick-chip" onclick="openMovePaddockModal()">+ Move Paddock</button>
+          <button class="quick-chip" onclick="openDairyModal()">+ Dairy Vat</button>
+          <button class="quick-chip" onclick="openFlushModal()">+ Flush</button>
+          <button class="quick-chip" onclick="setView('commerce')">+ Reserve CSA</button>
+          <button class="quick-chip" onclick="setView('map')">+ 3D Structure</button>
+          <button class="quick-chip" onclick="openNoteModal()">+ Field Note</button>
+        </div>
 
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+        <div class="grid-2">
+          <div>
+            <div class="card">
+              <div class="card-head">
+                <h2>Active Safety Lockouts &amp; Biosecurity</h2>
+                <div class="row">
+                  <button class="danger sm" onclick="testPhi()">Test PHI</button>
+                  <button class="danger sm" onclick="testVetCheck('steer-104')">Test Vet Lock</button>
+                </div>
+              </div>
+              <div id="dashLockouts"></div>
+            </div>
 
-function getAuthHeaders(extra) {
-  const h = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
-  const tok = localStorage.getItem('agrios_bearer_token') || '';
-  if (tok) h['Authorization'] = 'Bearer ' + tok;
-  return h;
-}
+            <div class="card">
+              <div class="card-head">
+                <h2>Recent Activity Feed</h2>
+                <button class="sm" onclick="setView('logs')">Open Full Journal</button>
+              </div>
+              <div id="dashActivity"></div>
+            </div>
+          </div>
 
-(function initStoredByok() {
-  const keyEl = document.getElementById('llmKey');
-  const provEl = document.getElementById('prov');
-  if (keyEl) {
-    keyEl.value = localStorage.getItem('agrios_byok_key') || '';
-    keyEl.addEventListener('input', () => localStorage.setItem('agrios_byok_key', keyEl.value.trim()));
-  }
-  if (provEl) {
-    const savedProv = localStorage.getItem('agrios_byok_prov');
-    if (savedProv) provEl.value = savedProv;
-    provEl.addEventListener('change', () => localStorage.setItem('agrios_byok_prov', provEl.value));
-  }
-})();
+          <div>
+            <div class="card">
+              <div class="card-head">
+                <h2>Interactive Farm Mini-Map</h2>
+                <button class="primary sm" onclick="setView('map')">Open Map &amp; 3D Planner</button>
+              </div>
+              <div id="dashMiniMap" class="svg-frame" style="padding:0;overflow:hidden;background:#0b160f"></div>
+            </div>
 
-async function generatePairCode() {
-  const r = await fetch('/api/auth/pair/start', { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ role: 'Operator' }) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { banner(d.message || ('Pair failed: HTTP ' + r.status), true); return; }
-  const pb = document.getElementById('pairBanner');
-  pb.textContent = 'Pairing Code: ' + d.code + ' (role: ' + d.role + ', valid 10 min) — claim via POST /api/auth/pair/claim';
-  pb.style.display = 'block';
-  banner('Generated device pairing code: ' + d.code, false);
-}
+            <div class="card">
+              <div class="card-head">
+                <h2>Nursery &amp; Bast Fiber Pulse</h2>
+                <button class="sm" onclick="setView('plans')">Open Pipelines</button>
+              </div>
+              <div id="dashPulse"></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-function banner(msg, isErr) {
-  const b = document.getElementById('banner');
-  b.textContent = msg;
-  b.className = 'banner show ' + (isErr ? 'err' : 'ok');
-}
-function setMode(m) {
-  mode = m;
-  document.getElementById('btnProd').className = m === 'production' ? 'primary' : '';
-  document.getElementById('btnAgri').className = m === 'agritourism' ? 'agri' : '';
-  document.getElementById('structPrompt').value = m === 'agritourism'
-    ? 'Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests'
-    : 'Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches';
-  pinLat = m === 'agritourism' ? 38.5462 : 38.5447;
-  pinLon = m === 'agritourism' ? -121.7378 : -121.7403;
-  render();
-}
-async function refresh() {
-  state = await (await fetch('/api/state')).json();
-  render();
-  checkAudit(true);
-}
-async function checkAudit(silent) {
-  const r = await fetch('/api/audit');
-  const d = await r.json().catch(() => ({ chain_valid: false, count: 0 }));
-  const ab = document.getElementById('auditBadge');
-  if (ab) {
-    ab.textContent = 'Audit: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + esc(d.count) + ')';
-    ab.style.borderColor = d.chain_valid ? 'var(--accent)' : 'var(--danger)';
-    ab.style.color = d.chain_valid ? 'var(--accent)' : 'var(--danger)';
-  }
-  if (!silent) banner('Hash-chained audit log: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + d.count + ' events)', !d.chain_valid);
-}
-async function checkDemSlope(steep) {
-  const samples = steep
-    ? [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5452, lon: -121.7400, elev_m: 15.0 }]
-    : [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5459, lon: -121.7400, elev_m: 14.0 }];
-  const res = await postJson('/api/gis/dem-slope', { samples });
-  if (res && res.ok) banner('DEM ADA Path PASS: max grade ' + res.max_grade_pct.toFixed(2) + '% <= 8.0%', false);
-}
-async function importSampleGeoJson() {
-  const sample = JSON.stringify({
-    type: 'FeatureCollection',
-    features: [{
-      type: 'Feature',
-      properties: { name: 'West Orchard Pad', kind: 'barn' },
-      geometry: { type: 'Point', coordinates: [pinLon, pinLat] }
-    }]
-  });
-  await postJson('/api/geojson/import', { geojson: sample, mode });
-}
-function project3d(x, y, z, w, h) {
-  const cy = Math.cos(yaw), sy = Math.sin(yaw);
-  const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const rx = x * cy - z * sy;
-  const rz = x * sy + z * cy;
-  const ry = y * cp - rz * sp;
-  const dz = y * sp + rz * cp + 180;
-  const scale = 340 / Math.max(40, dz);
-  return [w / 2 + rx * scale, h * 0.68 - ry * scale];
-}
-function draw3dCanvas() {
-  const cv = document.getElementById('canvas3d');
-  const ctx = cv.getContext('2d');
-  const w = cv.width, h = cv.height;
-  ctx.fillStyle = '#09110b';
-  ctx.fillRect(0, 0, w, h);
-  document.getElementById('pinCoords').textContent = 'Pin: (' + pinLat.toFixed(4) + ', ' + pinLon.toFixed(4) + ') · Orbit yaw ' + Math.round(yaw * 57) + 'deg';
+      <!-- 2. MAP & 3D PLANNER -->
+      <section id="view-map" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div class="row">
+              <button id="btnMap2d" class="primary sm" onclick="setMapMode('2d')">2D Parcel GIS Map</button>
+              <button id="btnMap3d" class="sm" onclick="setMapMode('3d')">3D Orbit Extrusion</button>
+              <button class="sm" onclick="toggleMapLayer('beds')">Beds</button>
+              <button class="sm" onclick="toggleMapLayer('structures')">Structures</button>
+              <button class="sm" onclick="toggleMapLayer('trails')">Trails</button>
+              <button class="sm" onclick="toggleMapLayer('rei')">30m REI</button>
+              <button class="sm" onclick="toggleMapLayer('bio')">Biosecurity</button>
+            </div>
+            <div class="row">
+              <a class="btn sm" href="/api/structures/glb" target="_blank">.GLB</a>
+              <a class="btn sm" href="/api/structures/step" target="_blank">.STEP</a>
+              <a id="linkKml" class="btn sm" href="/api/kml?mode=production" target="_blank">.KML</a>
+              <a id="linkGeojson" class="btn sm" href="/api/geojson?mode=production" target="_blank">.GeoJSON</a>
+              <a class="btn sm" href="/api/gis/gpkg/download" target="_blank">.GPKG Binary</a>
+              <a class="btn sm" href="/api/gis/gpkg" target="_blank">.GPKG JSON</a>
+              <button class="primary sm" onclick="openGisImportModal()">Import KML / GeoJSON</button>
+            </div>
+          </div>
 
-  // Ground parcel grid
-  ctx.strokeStyle = '#1b2e20';
-  ctx.lineWidth = 1;
-  for (let g = -120; g <= 120; g += 24) {
-    let a = project3d(g, 0, -120, w, h), b = project3d(g, 0, 120, w, h);
-    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-    let c = project3d(-120, 0, g, w, h), d = project3d(120, 0, g, w, h);
-    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
-  }
-  if (!state) return;
+          <div class="map-split">
+            <div>
+              <div class="map-stage">
+                <div id="map2dWrap"></div>
+                <canvas id="canvas3d" width="960" height="430" style="display:none"></canvas>
+                <div id="pinCoords" class="map-overlay-hud"></div>
+              </div>
 
-  // REI 30m red buffer rings
-  for (const l of state.lockouts) {
-    const cx = (l.lon - state.parcel_lon) * 28000;
-    const cz = -(l.lat - state.parcel_lat) * 28000;
-    ctx.strokeStyle = '#ef5350'; ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (let k = 0; k <= 24; k++) {
-      const ang = (k / 24) * Math.PI * 2;
-      const p = project3d(cx + Math.cos(ang) * 26, 0.5, cz + Math.sin(ang) * 26, w, h);
-      if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
-    }
-    ctx.stroke();
-  }
+              <div class="row mt12">
+                <input id="structPrompt" style="flex:1 1 320px" value="Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches" />
+                <input id="adaGrade" value="4.8" style="max-width:90px" title="ADA Grade %" />
+                <button class="primary" onclick="planStructure(false)">Synthesize &amp; Commit</button>
+                <button class="danger" onclick="planStructure(true)">Test 30m REI Block</button>
+              </div>
+              <div class="row mt8">
+                <button class="sm" onclick="checkDemSlope(false)">DEM Slope Check (OK)</button>
+                <button class="danger sm" onclick="checkDemSlope(true)">Test DEM &gt;8% Block</button>
+                <button class="sm" onclick="openTrailModal()">+ ADA Trail Segment</button>
+                <button class="sm" onclick="yaw=0.62;pitch=0.54;camZoom=1.0;if(mapMode==='3d')draw3dCanvas()">Reset 3D Camera</button>
+              </div>
+            </div>
 
-  // Real 3D extruded gable prisms matching binary .glb coordinates
-  for (const st of state.structures) {
-    if (mode === 'agritourism' && st.mode !== 'Agritourism') continue;
-    const cx = (st.lon - state.parcel_lon) * 28000;
-    const cz = -(st.lat - state.parcel_lat) * 28000;
-    const hx = st.length_m * 1.4, hz = st.width_m * 1.4, eh = st.eave_m * 2.5, rh = eh + st.width_m * 0.9;
-    const pts = [
-      [-hx,0,-hz],[hx,0,-hz],[hx,0,hz],[-hx,0,hz],
-      [-hx,eh,-hz],[hx,eh,-hz],[hx,eh,hz],[-hx,eh,hz],
-      [-hx,rh,0],[hx,rh,0]
-    ].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
-    const faces = [[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5],[4,5,9,8],[7,6,9,8]];
-    ctx.fillStyle = st.mode === 'Agritourism' ? 'rgba(217,119,6,0.65)' : 'rgba(46,125,50,0.65)';
-    ctx.strokeStyle = st.mode === 'Agritourism' ? '#fbbf24' : '#86efac';
-    ctx.lineWidth = 1.5;
-    for (const f of faces) {
-      ctx.beginPath();
-      ctx.moveTo(pts[f[0]][0], pts[f[0]][1]);
-      for (let i = 1; i < f.length; i++) ctx.lineTo(pts[f[i]][0], pts[f[i]][1]);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-    }
-    ctx.fillStyle = '#fff'; ctx.font = '11px system-ui';
-    ctx.fillText(st.name + ' (' + st.length_m + 'x' + st.width_m + 'm)', pts[8][0] - 25, pts[8][1] - 6);
-  }
-
-  // Active placement pin
-  const px = (pinLon - state.parcel_lon) * 28000;
-  const pz = -(pinLat - state.parcel_lat) * 28000;
-  const p = project3d(px, 2, pz, w, h);
-  ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.stroke();
-}
-
-const cv = document.getElementById('canvas3d');
-cv.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
-window.addEventListener('mouseup', () => dragging = false);
-window.addEventListener('mousemove', e => {
-  if (!dragging) return;
-  yaw += (e.clientX - lastX) * 0.01;
-  pitch = Math.max(0.2, Math.min(1.4, pitch + (e.clientY - lastY) * 0.01));
-  lastX = e.clientX; lastY = e.clientY;
-  draw3dCanvas();
-});
-cv.addEventListener('click', e => {
-  if (!state) return;
-  const r = cv.getBoundingClientRect();
-  const nx = (e.clientX - r.left) / r.width - 0.5;
-  const ny = (e.clientY - r.top) / r.height - 0.5;
-  pinLon = state.parcel_lon + nx * 0.005;
-  pinLat = state.parcel_lat - ny * 0.004;
-  draw3dCanvas();
-});
-
-function render() {
-  if (!state) return;
-  draw3dCanvas();
-  const conflictCount = (state.conflicts || []).length;
-  const badge = document.getElementById('conflictBadge');
-  if (badge) {
-    badge.textContent = conflictCount + ' sync conflict' + (conflictCount === 1 ? '' : 's');
-    badge.style.borderColor = conflictCount > 0 ? 'var(--danger)' : 'var(--border)';
-    badge.style.color = conflictCount > 0 ? 'var(--danger)' : 'var(--ink)';
-  }
-  document.getElementById('cropCount').textContent = state.beds.length + ' beds · ' + state.crops.length + ' plans';
-  document.getElementById('cropList').innerHTML = state.crops.map(c =>
-    '<div class="item"><span><strong>' + esc(c.bed_name) + '</strong>: ' + esc(c.variety) + ' [' + esc(c.family) + ']' + (c.is_intercrop ? ' (intercrop)' : '') + '</span><span>' + esc(c.start_date) + '..' + esc(c.end_date) + '</span></div>'
-  ).join('') + state.lockouts.map(l =>
-    '<div class="item" style="border-left:4px solid var(--danger)"><span><strong>REI/PHI:</strong> ' + esc(l.asset_name) + ' (' + esc(l.product) + ')</span><span>REI ' + esc(l.rei_until) + ' / PHI ' + esc(l.phi_until) + '</span></div>'
-  ).join('');
-  document.getElementById('vetList').innerHTML =
-    state.benches.map(b => '<div class="item"><span>Bench ' + esc(b.bench_name) + ' (' + esc(b.week) + ')</span><strong>' + esc(b.used_cm2) + '/' + esc(b.capacity_cm2) + ' cm²</strong></div>').join('') +
-    state.vets.map(v => '<div class="item" style="border-left:4px solid var(--danger)"><span>' + esc(v.asset_name) + ' (' + esc(v.medicine) + ')</span><strong>Locked until ' + esc(v.withdrawal_end_date) + '</strong></div>').join('');
-  document.getElementById('lotList').innerHTML = state.lots.slice(0, 8).map(l => {
-    const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
-    return '<div class="item"><span><strong>' + esc(l.tlc) + '</strong> (' + esc(l.stage) + ') · ' + esc(l.health) + '</span><strong>BE ' + esc(be) + '</strong></div>';
-  }).join('');
-  document.getElementById('structList').innerHTML = state.structures.map(s =>
-    '<div class="item"><span><strong>' + esc(s.name) + '</strong> · ' + esc(s.length_m) + 'x' + esc(s.width_m) + 'm · ' + esc(Math.round(s.rainwater_l_yr)) + ' L/yr</span><span>' + esc(s.bom_summary) + '</span></div>'
-  ).join('');
-  document.getElementById('csaList').innerHTML = state.csa.map(i =>
-    '<div class="item"><span><strong>' + esc(i.title) + '</strong> (' + esc(i.qty_available) + '/' + esc(i.qty_total) + ')</span><button class="primary" data-id="' + esc(i.id) + '" onclick="reserve(this.dataset.id)">Reserve -1</button></div>'
-  ).join('');
-}
-
-async function postJson(url, body, extraHeaders) {
-  const r = await fetch(url, { method:'POST', headers: getAuthHeaders(extraHeaders), body:JSON.stringify(body) });
-  const data = await r.json().catch(() => ({ message: 'HTTP ' + r.status }));
-  if (!r.ok && r.status !== 202) { banner(data.message || data.error || ('HTTP ' + r.status), true); return null; }
-  if (r.status === 202 && data && data.approval_id) {
-    pendingHitl = data;
-    document.getElementById('hitlArgs').textContent = 'Ticket: ' + data.approval_id + '\n' + (data.preview || (data.tool_name + '\n' + data.args_json));
-    document.getElementById('hitlModal').style.display = 'flex';
-    banner('HITL approval required (' + data.approval_id + ')', false);
-    return data;
-  }
-  banner(data.message || 'Saved in Blood SQLite', false);
-  await refresh();
-  return data;
-}
-function addBed() { postJson('/api/beds', { name:document.getElementById('bedName').value, area_m2:30, biosecurity:false }); }
-function addCrop() { postJson('/api/crops', { bed_id:'bed-1', family:'Solanaceae', variety:document.getElementById('cropVar').value, start_date:'2026-06-05', end_date:'2026-08-20', is_intercrop:document.getElementById('cropIc').checked }); }
-function testPhi() { postJson('/api/harvest', { asset_id:'bed-2', harvest_date:'2026-06-05', crop_label:'Kale', qty_kg:10 }); }
-function addBench(cm2) { postJson('/api/benches', { bench_name:'Prop Bench 1', capacity_cm2:28800, add_cm2:cm2, crop_label:'Plugs', week:'2026-W22' }); }
-function advanceFiber() { postJson('/api/fiber/advance', { fiber_id:'fib-1', moisture_pct:14.8 }); }
-function mergeEggs() { postJson('/api/dag/merge', { parent_ids:['egg-a','egg-b'], new_tlc:'FSMA-EGG-PACK-' + Date.now(), domain:'livestock', taxon:'Gallus gallus', stage:'PACKED', unit:'eggs' }); }
-function testVet() { postJson('/api/vet/check', { asset_id:'steer-104', sale_date:'2026-06-01' }); }
-function logFlush() { postJson('/api/dag/flush', { lot_id:'blk-1', fresh_kg:0.35 }); }
-function contaminate() { postJson('/api/dag/contaminate', { lot_id:'blk-1' }); }
-function reserve(id) { postJson('/api/csa/reserve', { item_id:id, member:'Web Operator', qty:1 }); }
-function sweepHolds() { postJson('/api/csa/sweep', {}); }
-function applySwap() { postJson('/api/csa/swap', { member:'Elena Morales', from_item:'Radish', to_item:'Lions Mane', cutoff_date:'2026-06-05' }); }
-function addTrail(g) { postJson('/api/trails', { name:'Pond Trail', length_m:120, grade_pct:g, lat:pinLat, lon:pinLon }); }
-function resetFarm(kind) {
-  if (!window.confirm('Confirm farm reset (' + kind + ')?')) return;
-  postJson('/api/reset/' + kind, {}, { 'X-Confirm-Reset': 'YES' });
-}
-function planStructure(forceRei) {
-  postJson('/api/structures/plan', {
-    prompt: document.getElementById('structPrompt').value,
-    mode: forceRei ? 'agritourism' : mode,
-    lat: forceRei ? 38.5451 : pinLat,
-    lon: forceRei ? -121.7414 : pinLon,
-    ada_grade_pct: parseFloat(document.getElementById('adaGrade').value || '4.8')
-  });
-}
-async function showZpl() { const t = await (await fetch('/api/zpl')).text(); const el = document.getElementById('zplOut'); el.style.display='block'; el.textContent = t; }
-async function approveHitl() {
-  if (!pendingHitl || !pendingHitl.approval_id) return;
-  const ticket = pendingHitl; pendingHitl = null;
-  document.getElementById('hitlModal').style.display = 'none';
-  const res = await postJson('/api/agent/approve', { approval_id: ticket.approval_id });
-  document.getElementById('agentOut').textContent += '\n[HITL APPROVED ' + ticket.approval_id + '] ' + (res ? res.message : 'Blocked');
-}
-async function denyHitl() {
-  const ticket = pendingHitl;
-  pendingHitl = null;
-  document.getElementById('hitlModal').style.display = 'none';
-  if (ticket && ticket.approval_id) {
-    await postJson('/api/agent/deny', { approval_id: ticket.approval_id });
-  }
-  document.getElementById('agentOut').textContent += '\n[HITL DENIED BY OPERATOR]';
-}
-async function runAgent() {
-  const prompt = document.getElementById('agentIn').value.trim();
-  const prov = document.getElementById('prov').value;
-  if (prov === 'offline' || prompt.startsWith('/')) {
-    const r = await fetch('/api/agent', { method:'POST', headers: getAuthHeaders(), body:JSON.stringify({ prompt, mode }) });
-    const d = await r.json();
-    document.getElementById('agentOut').textContent = d.reply || JSON.stringify(d);
-    return;
-  }
-  const endpoints = { local:'http://127.0.0.1:8080/v1/chat/completions', ollama:'http://127.0.0.1:11434/v1/chat/completions', groq:'https://api.groq.com/openai/v1/chat/completions', openrouter:'https://openrouter.ai/api/v1/chat/completions', openai:'https://api.openai.com/v1/chat/completions' };
-  const models = { local:'qwen3-8b-q4km', ollama:'qwen2.5:7b', groq:'llama-3.3-70b-versatile', openrouter:'meta-llama/llama-3.3-70b-instruct:free', openai:'gpt-4o-mini' };
-  const key = document.getElementById('llmKey').value.trim();
-  localStorage.setItem('agrios_byok_key', key);
-  const headers = { 'Content-Type':'application/json' };
-  if (key) headers['Authorization'] = 'Bearer ' + key;
-  try {
-    const res = await fetch(endpoints[prov], {
-      method:'POST', headers,
-      body: JSON.stringify({ model: models[prov], n:1, temperature:0.25, messages:[{role:'system',content:'You are AgriOS Founder Brain ('+mode+' mode). Respond concisely or emit <tool_call>{"name":"...","arguments":{...}}</tool_call>.'},{role:'user',content:prompt}] })
-    });
-    const j = await res.json();
-    const txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
-    document.getElementById('agentOut').textContent = txt;
-    const m = txt.match(/<tool_call>([\\s\\S]*?)<\\/tool_call>/);
-    if (m) {
-      const parsed = JSON.parse(m[1]);
-      await postJson('/api/agent/tool', { name: parsed.name, args_json: JSON.stringify(parsed.arguments || {}), mode });
-    }
-  } catch (e) {
-    document.getElementById('agentOut').textContent = 'BYOK error: ' + e.message;
-  }
-}
-refresh();
-</script>
-</body>
-</html>
+            <div class="inspector-panel">
+              <div class="card-head"><h3>Feature Inspector</h3><span class="badge">Live CAD/GIS</span></div>
+              <div id="mapInspector"></div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+              <div class="card-head"><h3>Committed Structures</h3></div>
+              <div id="structList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
 """
 }
+
+priv fn html_body_shell_part2() -> str {
+    """
+      <!-- 3. ASSETS REGISTRY -->
+      <section id="view-assets" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>farmOS Asset Registry</h2>
+            <input id="assetSearch" type="search" placeholder="Filter assets..." style="min-width:240px" oninput="renderAssetsView()" />
+          </div>
+          <div id="assetTabBar" class="tab-bar"></div>
+          <div id="assetTabBody"></div>
+        </div>
+      </section>
+
+      <!-- 4. LOGS & QUICK FORMS -->
+      <section id="view-logs" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>Create Operational Log</h2>
+            <span class="muted">Every log enforces safety rules &amp; writes atomically to SQLite</span>
+          </div>
+          <div class="row">
+            <button class="primary sm" onclick="openHarvestModal()">+ Harvest Log</button>
+            <button class="danger sm" onclick="openSprayModal()">+ Spray REI/PHI</button>
+            <button class="danger sm" onclick="openVetModal()">+ Vet Lock</button>
+            <button class="sm" onclick="openMovePaddockModal()">+ Paddock Move</button>
+            <button class="sm" onclick="openDairyModal()">+ Dairy Vat</button>
+            <button class="sm" onclick="openCteModal()">+ FSMA 204 CTE</button>
+            <button class="sm" onclick="openTrailModal()">+ ADA Trail</button>
+            <button class="sm" onclick="openNoteModal()">+ Field Note</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Unified Event Journal</h2>
+            <input id="logSearch" type="search" placeholder="Search logs..." style="min-width:220px" oninput="renderLogsView()" />
+          </div>
+          <div id="logFilterBar" class="tab-bar"></div>
+          <div id="logJournalList"></div>
+        </div>
+      </section>
+
+      <!-- 5. PLANS & PIPELINES -->
+      <section id="view-plans" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>Crop Succession Gantt Timeline (Intercrop &amp; REI/PHI Overlays)</h2>
+            <div class="row">
+              <button class="primary sm" onclick="openCropModal()">+ Crop Plan</button>
+              <button class="sm" onclick="openSprayModal()">+ Spray Overlay</button>
+            </div>
+          </div>
+          <div id="ganttSvgWrap" class="svg-frame"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Nursery Bench Occupancy</h2>
+              <div class="row">
+                <button class="primary sm" onclick="addBenchAlloc(2000)">+2000 cm2</button>
+                <button class="danger sm" onclick="addBenchAlloc(9000)">Test Overflow</button>
+              </div>
+            </div>
+            <div id="benchList"></div>
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+            <div class="card-head"><h3>Cut-Flower Stem Reconciliation</h3></div>
+            <div class="row">
+              <input id="flVar" value="Cafe Dahlia" style="flex:1 1 130px" placeholder="Variety" />
+              <input id="flPlan" type="number" value="200" style="max-width:95px" title="Planned Stems" />
+              <input id="flHarv" type="number" value="185" style="max-width:95px" title="Harvested Stems" />
+              <button class="primary sm" onclick="reconcileFlowers()">Reconcile</button>
+            </div>
+            <div id="flowerList" class="mt8"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Bast Fiber 5-Stage Pipeline</h2>
+              <span class="badge info">Moisture-Gated Decortication</span>
+            </div>
+            <div id="fiberPipeline"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Mushroom &amp; FSMA M:N Lineage DAG Lab</h2>
+            <span class="muted">Click any node in the graph to inspect BE%, split/expand, log flush, flag contamination, or print WOLS 1.5 ZPL</span>
+          </div>
+          <div class="dag-layout">
+            <div id="dagSvgWrap" class="svg-frame"></div>
+            <div class="inspector-panel">
+              <div class="card-head"><h3>Selected Lot Inspector</h3></div>
+              <div id="dagLotDetail"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. COMMERCE & TOURS -->
+      <section id="view-commerce" class="view">
+        <div class="card">
+          <div class="card-head">
+            <h2>CSA &amp; Agritourism SKU Catalog</h2>
+            <div class="row">
+              <button class="sm" onclick="commerceShowAll=!commerceShowAll;renderCommerceView()">Toggle All / Current Mode</button>
+              <button class="primary sm" onclick="openAddSkuModal()">+ Add SKU</button>
+            </div>
+          </div>
+          <div id="csaCatalogGrid" class="grid-3"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Active 15-Min Cart Holds</h2>
+              <button class="primary sm" onclick="postJson('/api/csa/sweep',{})">Sweep Expired Holds</button>
+            </div>
+            <div id="holdsTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>Cutoff-Enforced Member Swap Editor</h2></div>
+            <div class="row">
+              <input id="swMember" value="Elena Morales" placeholder="Member" />
+              <input id="swFrom" value="Radish" placeholder="From item" />
+              <input id="swTo" value="Lions Mane" placeholder="To item" />
+              <input id="swCut" value="2026-06-05" style="max-width:120px" title="Cutoff Date" />
+              <button class="primary sm" onclick="submitSwap()">Apply Swap</button>
+            </div>
+            <div id="swapsList" class="mt8"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Unified Single-Sheet Pack List</h2>
+              <div class="row">
+                <a class="btn sm" href="/api/packlist" target="_blank">Export CSV</a>
+                <a class="btn primary sm" href="/api/packlist/html" target="_blank">Printable HTML</a>
+              </div>
+            </div>
+            <div id="packListTable"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>PocketBase Commerce Edge</h2>
+              <button class="sm" onclick="fetchCommerceCatalog()">Fetch Catalog JSON</button>
+            </div>
+            <div class="row">
+              <input id="pbOrderId" value="pb-ord-2026-01" placeholder="Idempotent Order ID" />
+              <select id="pbItem"></select>
+              <input id="pbMember" value="PocketBase Buyer" placeholder="Member" />
+              <input id="pbDepot" value="Farm Stand" placeholder="Depot" />
+              <input id="pbQty" type="number" value="1" style="max-width:75px" />
+              <button class="primary sm" onclick="submitCommerceReconcile()">Reconcile Order</button>
+            </div>
+            <pre id="pbCatalogOut" class="code-out">Click Fetch Catalog JSON or Reconcile Order to inspect PocketBase edge responses.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. FOUNDER AGENT OS -->
+      <section id="view-agent" class="view">
+        <div class="agent-layout">
+          <div class="chat-box">
+            <div class="chat-header">
+              <div id="threadBar" class="row" style="margin-bottom:8px"></div>
+              <div class="row">
+                <select id="prov" style="max-width:220px">
+                  <option value="offline">Offline Blood Server (/slash + RRF)</option>
+                  <option value="local">Local llama-server (127.0.0.1:8080)</option>
+                  <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
+                  <option value="groq">Groq (OpenAI-compat)</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <input id="llmKey" type="password" style="flex:1 1 200px" placeholder="Optional BYOK API Key (kept in browser localStorage)" />
+                <button class="sm" onclick="testHitlTool()">Test HTTP 202 HITL</button>
+              </div>
+              <div class="row mt8">
+                <button class="quick-chip" onclick="sendSlashChip('/status')">/status</button>
+                <button class="quick-chip" onclick="sendSlashChip('/skills')">/skills</button>
+                <button class="quick-chip" onclick="sendSlashChip('/skills crop-planner')">/skills crop-planner</button>
+                <button class="quick-chip" onclick="sendSlashChip('/memory spinosad')">/memory spinosad</button>
+                <button class="quick-chip" onclick="sendSlashChip('/plan 14m x 8m timber barn')">/plan 14m x 8m barn</button>
+              </div>
+            </div>
+
+            <div id="chatStream" class="chat-stream"></div>
+
+            <div class="chat-compose">
+              <div class="row">
+                <input id="agentIn" style="flex:1 1 280px" value="/status" placeholder="Ask Founder Agent OS or enter /status, /skills, /memory..." onkeydown="if(event.key==='Enter')runAgent()" />
+                <button class="primary" onclick="runAgent()">Send</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin:0">
+            <div class="tab-bar">
+              <button id="btnTabMem" class="tab-btn active" onclick="agentSideTab='memory';renderAgentView()">Farm Memory (RRF)</button>
+              <button id="btnTabSkills" class="tab-btn" onclick="agentSideTab='skills';loadSkills(false);renderAgentView()">Skills (SKILL.md)</button>
+            </div>
+
+            <div id="panelMemory">
+              <div class="row">
+                <input id="memSearch" style="flex:1" placeholder="BM25 + Trigram search..." oninput="loadMemory(this.value)" />
+                <button class="sm" onclick="loadMemory(document.getElementById('memSearch').value)">Search</button>
+              </div>
+              <div id="memoryList" class="mt8" style="max-height:260px;overflow-y:auto"></div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:12px 0" />
+              <div class="form-field"><label>Save Farm Memory</label><select id="memCat"><option value="farm_fact">farm_fact</option><option value="safety">safety</option><option value="livestock">livestock</option><option value="mycology">mycology</option><option value="agritourism">agritourism</option></select></div>
+              <div class="row">
+                <input id="memContent" style="flex:1" placeholder="Add durable farm fact..." />
+                <button class="primary sm" onclick="saveMemoryNote()">Save</button>
+              </div>
+            </div>
+
+            <div id="panelSkills" style="display:none">
+              <div class="row" style="justify-content:space-between;margin-bottom:8px">
+                <span class="muted">Embedded domain skills</span>
+                <button class="sm" onclick="loadSkills(false)">Refresh Skills</button>
+              </div>
+              <div id="skillsList" style="max-height:420px;overflow-y:auto"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. COMPLIANCE, SYNC & SETTINGS -->
+      <section id="view-compliance" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>FSMA 204 &lt;24h Mock Recall Generator</h2>
+              <span class="badge ok">FDA Traceability</span>
+            </div>
+            <div class="row">
+              <select id="recallLotSel" style="flex:1"></select>
+              <button class="primary sm" onclick="previewRecallCsv()">Preview Recall CSV</button>
+              <a id="recallDlLink" class="btn sm" href="/api/fsma/recall?lot_id=jar-1" target="_blank">Download CSV</a>
+            </div>
+            <pre id="recallCsvOut" class="code-out" style="display:none"></pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>System Metrics &amp; Telemetry</h2>
+              <div class="row">
+                <button class="sm" onclick="loadMetrics()">Refresh Metrics</button>
+                <a class="btn sm" href="/api/metrics" target="_blank">Metrics JSON</a>
+              </div>
+            </div>
+            <div id="metricsGrid" class="prop-grid"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Tamper-Evident SHA-256 Audit Chain</h2>
+            <div class="row">
+              <span id="auditChainStatus" class="badge ok">Checking...</span>
+              <button class="primary sm" onclick="checkAudit(false)">Verify Chain Integrity</button>
+            </div>
+          </div>
+          <div id="auditTableWrap"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>HLC Delta Sync &amp; Android Device Pairing</h2>
+              <a class="btn sm" href="/api/sync/export" target="_blank">Export Sync JSON</a>
+            </div>
+            <div id="syncStatusGrid" class="prop-grid"></div>
+            <div class="row mt8">
+              <select id="pairRoleSel" style="max-width:140px"><option value="Owner">Owner</option><option value="Operator" selected>Operator</option><option value="Lab">Lab</option><option value="GuestKiosk">GuestKiosk</option></select>
+              <button class="primary sm" onclick="generatePairCode(document.getElementById('pairRoleSel').value)">Generate Pairing Code</button>
+              <button class="sm" onclick="checkWhoAmI()">Check WhoAmI</button>
+            </div>
+            <div id="pairCodeBox" class="mt8"></div>
+            <div class="row mt12">
+              <input id="bearerTokIn" type="password" style="flex:1" placeholder="Optional Bearer token (stored in localStorage)" />
+              <button class="sm" onclick="saveBearerToken()">Save Token</button>
+            </div>
+            <h3 class="mt12" style="font-size:13px;margin-bottom:6px">Sync Conflicts</h3>
+            <div id="syncConflictsWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Danger Zone — Farm Reset</h2>
+              <span class="badge err">X-Confirm-Reset Guarded</span>
+            </div>
+            <p class="muted">Resetting replaces the active SQLite farm ledger. Requires confirmation header <code>X-Confirm-Reset: YES</code> (and Owner Bearer token if device pairing is enabled).</p>
+            <div class="row mt12">
+              <button class="danger" onclick="openResetModal('blank')">Start Blank Farm</button>
+              <button onclick="openResetModal('demo')">Reset Demo Farm</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+"""
+}
+
+test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, and valid JS backslash escaping" {
+    let html = web_dashboard_page()
+    assert html.contains("filthy fucking apple user")
+    assert html.contains("Offline-First Agricultural OS")
+    assert html.contains("view-dashboard")
+    assert html.contains("view-map")
+    assert html.contains("view-assets")
+    assert html.contains("view-logs")
+    assert html.contains("view-plans")
+    assert html.contains("view-commerce")
+    assert html.contains("view-agent")
+    assert html.contains("view-compliance")
+    assert html.contains("/api/gis/gpkg/download")
+    assert html.contains("/api/beds/delete")
+    assert html.contains("/api/animals/move")
+    assert html.contains("/api/animals/weight")
+    assert html.contains("/api/flowers/reconcile")
+    assert html.contains("/api/csa/items")
+    assert html.contains("/api/csa/restock")
+    assert html.contains("/api/dag/expand")
+    assert html.contains("/api/skills")
+    assert html.contains("/api/memory")
+    // Verify that emitted JS keeps backslash before escaped single-quote inside single-quoted JS strings!
+    let js = web_app_js()
+    assert js.contains("inspectItem(\\'lockout\\'")
+}
+

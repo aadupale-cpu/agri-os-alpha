@@ -1,42 +1,52 @@
 # Offline-First Agricultural OS (`agri-os-alpha`)
 
-Production-hardened dual-mode (**Production** ↔ **Agritourism**) offline-first agricultural operating system built in **[Blood `v0.0.26`](https://github.com/anomalyco/blood)** and **[Blood Native](https://github.com/erkamyaman/blood-native)** over a shared **`blood-core/`** engine (legacy Python/React prototype archived under [`legacy/`](./legacy)):
+FarmOS / LiteFarm / Tania-grade dual-mode (**Production** ↔ **Agritourism**) offline-first agricultural operating system built in **[Blood `v0.0.26`](https://github.com/anomalyco/blood)** and **[Blood Native](https://github.com/erkamyaman/blood-native)** over a shared **`blood-core/`** engine (legacy Python/React prototype archived under [`legacy/`](./legacy)):
 
-1. **Standalone Native Android APK (`blood-agri/` → `blood-agri/dist/agri-os-blood.apk`):**
-   - Compiled ARM64 native Plasma app (`libbloodapp.so`, `liblayout.so`, `libbloodnative.so`) + **bundled native ARM64 `llama.cpp` (`libagrios_llama.so`)** with **lazy-trigger GBNF tool-calling**, **persistent KV prefix caching**, **live token streaming**, **mid-generation cancel**, **RAM-adaptive `n_ctx`**, and **SHA-256 + HTTP `Range` resumable GGUF downloads**.
-   - Persistent WAL 28-table relational Android SQLite (`AgriDatabase.java`, `PRAGMA foreign_keys=ON`, `busy_timeout=5000`), scoped `network_security_config.xml`, hardware AndroidKeyStore AES-256-GCM BYOK vault, bundled `.farm-os/skills/*/SKILL.md` assets, adaptive portrait ↔ landscape (74dp left rail + split panes) UI, built-in `ExpoCamera` + ZXing WOLS 1.5 QR scanner, direct Zebra ZPL (`:9100` TCP & Bluetooth RFCOMM SPP), ISO 11784 RFID reader, and WAL-checkpointed `.sqlite`/`.glb`/`.step`/`.kml`/`.geojson`/`.csv`/`.html`/`.zpl` exports.
-2. **Self-Hostable Multi-Arch Docker Server (`blood-server/` + `docker-compose.yml`):**
-   - Non-root (`USER agrios`) Blood `http` + `bsqlite` (`transaction_immediate` WAL) server supporting `linux/amd64` and `linux/arm64` (Linux, Windows Docker Desktop, macOS Docker).
-   - Serves an XSS-safe interactive 3D orbit/click-to-place GIS canvas, full 7-domain + FSMA 204 + HLC delta sync + device-pairing RBAC + server-enforced HTTP `202` HITL REST API to Windows & Linux browsers, while detecting Apple clients (server-side & client-side) to render `"filthy fucking apple user"`.
+1. **Self-Hostable PC & Server Web Application (`blood-server/` + `docker-compose.yml`):**
+   - Desktop-class **8-view FarmOS workspace** served from a single non-root (`USER agrios`) Blood `http` + `bsqlite` (WAL `transaction_immediate`) binary with **zero external CDN calls** and full XSS escaping:
+     - **Dashboard** (8 KPI cards, 11 Quick-Form launchers, active REI/PHI/vet lockouts, interactive mini-map, activity feed)
+     - **Map & 3D Planner** (2D parcel/bed/trail/30m-REI/biosecurity SVG map ↔ 3D orbit canvas, right-hand Inspector Drawer, per-structure `.GLB` / `.STEP`, `.KML` / `.GeoJSON` import & export, **real binary OGC GeoPackage `.gpkg` download** for QGIS/ArcGIS Pro, DEM ADA slope check)
+     - **Assets Registry** (Beds CRUD, Plantings, Animals & Herds with paddock moves / weight→ADG / vet locks, Structures, Mushroom & Fiber Lots, FSMA GLN Locations)
+     - **Logs & Quick Forms** (Unified filterable event journal + task-specific Quick Form modals for Harvest, Spray, Vet, Paddock Move, Dairy Vat, FSMA 204 CTE, ADA Trail, Field Note)
+     - **Plans & Pipelines** (SVG Crop Succession Gantt Timeline, Nursery Bench occupancy + Cut-Flower reconciliation, Bast Fiber 5-Stage Kanban, Mushroom M:N Lineage DAG Lab + WOLS 1.5 ZPL)
+     - **Commerce & Tours** (Production CSA Shares ↔ Agritourism Tours/U-Pick, 15-min holds & sweep, cutoff swaps, inline Unified Pack List + CSV/HTML, optional PocketBase Commerce Edge reconcile)
+     - **Founder Agent OS** (Multi-thread chat, `/slash` tools, BYOK provider bar, server-enforced HTTP `202` HITL Approval Modal, Hybrid BM25+Trigram RRF Memory search, `.farm-os/skills/` browser)
+     - **Compliance, Sync & Settings** (FSMA 204 <24h Mock Recall CSV preview & download, tamper-evident Audit Chain viewer, HLC Delta Sync & Android Device Pairing code generator, System Metrics, confirmed Blank/Demo reset)
+   - Multi-arch `linux/amd64` + `linux/arm64` Docker image; detects Apple clients (server-side & client-side) to render `"filthy fucking apple user"`.
    - Optional compose profiles for **PocketBase Commerce Edge (`--profile commerce`)** and **OT Telemetry Store-and-Forward Gateway (`--profile ot`)**.
+2. **Standalone Native Android APK (`blood-agri/` → `blood-agri/dist/agri-os-blood.apk`):**
+   - Compiled ARM64 native Plasma app (`libbloodapp.so`, `liblayout.so`, `libbloodnative.so`) + **bundled native ARM64 `llama.cpp` (`libagrios_llama.so`)** with lazy-trigger GBNF tool-calling, persistent KV cache, live token streaming, mid-generation cancel, RAM-adaptive `n_ctx`, and SHA-256 + HTTP `Range` resumable GGUF downloads.
+   - Persistent WAL 28-table relational Android SQLite (`AgriDatabase.java`), scoped `network_security_config.xml`, hardware AndroidKeyStore AES-256-GCM BYOK & Hub Bearer token vault, **QR/Code Device Pairing & real HLC Delta Sync (`/api/sync/push` & `/api/sync/pull`)**, adaptive portrait ↔ landscape UI, built-in `ExpoCamera` WOLS 1.5 QR scanner, direct Zebra ZPL (`:9100` TCP & Bluetooth SPP), and ISO 11784 RFID reader.
 
-## Build, Test & Run
+## Quick Start
 
-### 1. Unified Blood Verification Gate
+### 1. Run Self-Hosted PC / Server App (1-Click Launchers)
+```powershell
+# Windows PC (Docker Desktop): starts http://localhost:8080 and opens browser
+powershell -ExecutionPolicy Bypass -File scripts\run_pc_server.ps1
+# Optional: add -Commerce and/or -Ot profiles
+powershell -ExecutionPolicy Bypass -File scripts\run_pc_server.ps1 -Commerce -Ot
+```
+```bash
+# Linux / macOS Docker
+./scripts/run_pc_server.sh              # core FarmOS app on :8080
+./scripts/run_pc_server.sh --commerce --ot
+```
+
+### 2. Verify Unified Blood Workspace
 ```powershell
 $env:BLOOD_TOOLCHAIN = 'local'
 blood check --all-errors
 blood test --engine vm blood-core       # 34/34 passing
-blood test --engine vm blood-agri/src   # 8/8 passing
-blood test --engine vm blood-server     # 5/5 VM passing (+ native loopback in Docker/CI)
+blood test --engine vm blood-agri/src   # 11/11 passing
+blood test --engine vm blood-server     # 7/7 VM passing (+ native loopback in Docker/CI)
 ```
 
-### 2. Build Signed Native ARM64 Android APK
+### 3. Build Signed Native ARM64 Android APK
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build_blood_apk.ps1
-# Supports optional release signing via ANDROID_KEYSTORE_PATH / PASS / ALIAS / KEY_PASS
 # Output: blood-agri\dist\agri-os-blood.apk (verified with apksigner v3)
 ```
 
-### 3. Self-Host via Docker Compose
-```bash
-# Core Blood server only (http://localhost:8080)
-docker compose up -d --build
-
-# With optional PocketBase commerce storefront (:8090) and/or OT telemetry gateway
-docker compose --profile commerce --profile ot up -d --build
-```
-
-## Architecture & CI
-- **CI Pipeline:** [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs `blood check` + `blood test`, non-root Docker smoke + Apple UA regression, and `edge/ot-gateway/gateway.py --self-test`.
-- **License:** Core application code is MIT-licensed. External copyleft tools (Sculta, Blender, Mycodo) remain isolated as external sidecars.
+## License
+Core application code is MIT-licensed. External copyleft tools (Sculta, Blender, Mycodo) remain isolated as external sidecars.

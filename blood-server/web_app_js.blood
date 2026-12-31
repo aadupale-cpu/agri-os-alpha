@@ -1,0 +1,1928 @@
+namespace agri_server
+
+pub fn web_app_js() -> str {
+    let out = "<script>\n"
+    out.push(js_core_and_state())
+    out.push(js_dashboard_and_map())
+    out.push(js_assets_and_logs())
+    out.push(js_plans_and_commerce())
+    out.push(js_agent_and_compliance())
+    out.push("\n</script>\n")
+    out
+}
+
+priv fn js_core_and_state() -> str {
+    """
+const DOLLAR = String.fromCharCode(36);
+let mode = 'production';
+let activeView = 'dashboard';
+let assetTab = 'beds';
+let logFilter = 'all';
+let mapMode = '2d';
+let mapLayers = { beds: true, structures: true, trails: true, rei: true, bio: true };
+let selectedInspect = null;
+let selectedLotId = 'blk-1';
+let activeThreadId = 't-main';
+let agentSideTab = 'memory';
+let commerceShowAll = false;
+let state = null;
+let auditData = { chain_valid: true, count: 0, events: [] };
+let metricsData = null;
+let skillsCache = null;
+let memoryResults = null;
+let commerceCatalog = null;
+let recallCsvText = '';
+let pinLat = 38.5447, pinLon = -121.7403;
+let yaw = 0.62, pitch = 0.54, camZoom = 1.0, dragging = false, dragMoved = false, lastX = 0, lastY = 0;
+let pendingHitl = null;
+let localThreads = {};
+
+const VIEW_META = {
+  dashboard: ['Farm Dashboard', 'Live KPIs, active safety lockouts, farm mini-map, and quick actions'],
+  map: ['Map & 3D Planner', '2D parcel/REI/trail GIS map, 3D orbit extrusion, BOM, CAD & GeoPackage exports'],
+  assets: ['Asset Registry', 'Land & beds, plantings, animals & herds, structures, lots, fiber & FSMA GLNs'],
+  logs: ['Logs & Quick Forms', 'Unified farmOS event journal: harvests, sprays, vet locks, dairy, FSMA CTEs & notes'],
+  plans: ['Plans & Pipelines', 'Crop succession Gantt, nursery benches, cut flowers, bast fiber & mushroom M:N DAG'],
+  commerce: ['Commerce & Tours', 'Atomic CSA & agritourism catalog, 15m holds, swaps, pack list & PocketBase edge'],
+  agent: ['Founder Agent OS', 'Multi-thread BYOK & offline agent, HTTP 202 HITL approvals, RRF memory & SKILL.md'],
+  compliance: ['Compliance, Sync & Settings', 'FSMA 204 24h mock recall, hash-chained audit, HLC sync, pairing & system metrics']
+};
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtMoney(cents) {
+  return DOLLAR + ((Number(cents) || 0) / 100).toFixed(2);
+}
+
+function modeLabel(m) {
+  return String(m || '').toLowerCase() === 'agritourism' ? 'Agritourism' : 'Production';
+}
+
+function getAuthHeaders(extra) {
+  const h = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
+  const tok = localStorage.getItem('agrios_bearer_token') || '';
+  if (tok) h['Authorization'] = 'Bearer ' + tok;
+  return h;
+}
+
+function banner(msg, isErr) {
+  const b = document.getElementById('banner');
+  const txt = document.getElementById('bannerText');
+  if (!b || !txt) return;
+  txt.textContent = String(msg || '');
+  b.className = 'banner show ' + (isErr ? 'err' : 'ok');
+}
+
+function closeBanner() {
+  const b = document.getElementById('banner');
+  if (b) b.className = 'banner';
+}
+
+function toggleAmoled() {
+  document.body.classList.toggle('amoled');
+  const on = document.body.classList.contains('amoled');
+  localStorage.setItem('agrios_theme', on ? 'amoled' : 'daylight');
+  const lbl = document.getElementById('themeBtnLabel');
+  if (lbl) lbl.textContent = on ? 'Daylight Theme' : 'AMOLED #000 Dark';
+  if (activeView === 'plans') renderPlansView();
+  if (activeView === 'map' && mapMode === '3d') draw3dCanvas();
+}
+
+function toggleSidebar(force) {
+  const sb = document.getElementById('sidebar');
+  const bd = document.getElementById('sidebarBackdrop');
+  if (!sb || !bd) return;
+  const open = typeof force === 'boolean' ? force : !sb.classList.contains('open');
+  sb.classList.toggle('open', open);
+  bd.classList.toggle('open', open);
+}
+
+function setMode(m) {
+  mode = m === 'agritourism' ? 'agritourism' : 'production';
+  document.body.classList.toggle('mode-agri', mode === 'agritourism');
+  const bp = document.getElementById('btnProd');
+  const ba = document.getElementById('btnAgri');
+  if (bp) bp.className = 'mode-btn ' + (mode === 'production' ? 'active-prod' : '');
+  if (ba) ba.className = 'mode-btn ' + (mode === 'agritourism' ? 'active-agri' : '');
+  const sp = document.getElementById('structPrompt');
+  if (sp) {
+    sp.value = mode === 'agritourism'
+      ? 'Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests'
+      : 'Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches';
+  }
+  pinLat = mode === 'agritourism' ? 38.5462 : 38.5447;
+  pinLon = mode === 'agritourism' ? -121.7378 : -121.7403;
+  renderAll();
+}
+
+function setView(v) {
+  if (!VIEW_META[v]) v = 'dashboard';
+  activeView = v;
+  document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + v));
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === v));
+  const titleEl = document.getElementById('viewTitle');
+  const subEl = document.getElementById('viewSub');
+  if (titleEl) titleEl.textContent = VIEW_META[v][0];
+  if (subEl) subEl.textContent = VIEW_META[v][1];
+  toggleSidebar(false);
+  renderActiveView();
+  if (v === 'agent') { loadSkills(true); loadMemory(''); }
+  if (v === 'compliance') { loadMetrics(); checkAudit(true); }
+}
+
+function openModal(title, bodyHtml) {
+  const m = document.getElementById('appModal');
+  const t = document.getElementById('appModalTitle');
+  const b = document.getElementById('appModalBody');
+  if (!m || !t || !b) return;
+  t.textContent = title;
+  b.innerHTML = bodyHtml;
+  m.classList.add('open');
+}
+
+function closeModal() {
+  const m = document.getElementById('appModal');
+  if (m) m.classList.remove('open');
+}
+
+async function postJson(url, body, extraHeaders) {
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: getAuthHeaders(extraHeaders),
+      body: JSON.stringify(body == null ? {} : body)
+    });
+    const data = await r.json().catch(() => ({ message: 'HTTP ' + r.status }));
+    if (!r.ok && r.status !== 202) {
+      banner(data.message || data.error || ('HTTP ' + r.status), true);
+      return null;
+    }
+    if (r.status === 202 && data && data.approval_id) {
+      pendingHitl = data;
+      const argsEl = document.getElementById('hitlArgs');
+      if (argsEl) {
+        argsEl.textContent = 'Ticket: ' + data.approval_id + '\\nTool: ' + (data.tool_name || '') + '\\n' + (data.preview || data.args_json || '');
+      }
+      const hm = document.getElementById('hitlModal');
+      if (hm) hm.style.display = 'flex';
+      banner('HITL approval required (' + data.approval_id + ')', false);
+      return data;
+    }
+    banner(data.message || 'Saved in Blood SQLite', false);
+    await refresh();
+    return data;
+  } catch (e) {
+    banner('Request error: ' + e.message, true);
+    return null;
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/state', { headers: getAuthHeaders() });
+    state = await r.json();
+    if (!selectedInspect && state.structures && state.structures.length) {
+      selectedInspect = { kind: 'structure', id: state.structures[0].id };
+    }
+    renderAll();
+    checkAudit(true);
+  } catch (e) {
+    banner('Failed to load /api/state: ' + e.message, true);
+  }
+}
+
+async function checkAudit(silent) {
+  try {
+    const r = await fetch('/api/audit', { headers: getAuthHeaders() });
+    const d = await r.json().catch(() => ({ chain_valid: false, count: 0, events: [] }));
+    auditData = d;
+    const ab = document.getElementById('auditBadge');
+    if (ab) {
+      ab.textContent = 'Audit: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + (d.count || 0) + ')';
+      ab.className = 'status-pill ' + (d.chain_valid ? 'ok' : 'err');
+    }
+    if (activeView === 'dashboard') renderDashboard();
+    if (activeView === 'compliance') renderComplianceView();
+    if (!silent) banner('Hash-chained audit log: ' + (d.chain_valid ? 'VALID' : 'TAMPERED') + ' (' + (d.count || 0) + ' events)', !d.chain_valid);
+  } catch (e) {
+    if (!silent) banner('Audit check failed: ' + e.message, true);
+  }
+}
+
+async function generatePairCode(roleOpt) {
+  const role = roleOpt || 'Operator';
+  const r = await fetch('/api/auth/pair/start', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ role })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { banner(d.message || ('Pair failed: HTTP ' + r.status), true); return; }
+  const pb = document.getElementById('pairBanner');
+  const pt = document.getElementById('pairBannerText');
+  if (pb && pt) {
+    pt.textContent = 'Pairing Code: ' + d.code + ' (role: ' + d.role + ', valid 10 min) — enter in Android AgriOS Sync/Cfg tab or POST /api/auth/pair/claim';
+    pb.className = 'banner show ok';
+  }
+  const pcOut = document.getElementById('pairCodeBox');
+  if (pcOut) {
+    pcOut.innerHTML = '<div class="list-item ok-border"><span><strong class="mono">' + esc(d.code) + '</strong> · Role: ' + esc(d.role) + ' · Expires min ' + esc(d.expires_epoch_min) + '</span><span class="badge ok">Active 10m</span></div>';
+  }
+  banner('Generated device pairing code: ' + d.code, false);
+}
+
+function updateBadges() {
+  if (!state) return;
+  const conflicts = (state.conflicts || []).length;
+  const badge = document.getElementById('conflictBadge');
+  if (badge) {
+    badge.textContent = conflicts + ' sync conflict' + (conflicts === 1 ? '' : 's');
+    badge.className = 'status-pill ' + (conflicts > 0 ? 'err' : '');
+  }
+  const lockCount = (state.lockouts || []).length + (state.vets || []).length;
+  const nbDash = document.getElementById('navBadgeLockouts');
+  if (nbDash) {
+    nbDash.textContent = lockCount > 0 ? String(lockCount) : '';
+    nbDash.className = 'nav-badge ' + (lockCount > 0 ? 'warn' : '');
+    nbDash.style.display = lockCount > 0 ? 'inline-block' : 'none';
+  }
+  const holdsCount = (state.holds || []).filter(h => !h.confirmed).length;
+  const nbCom = document.getElementById('navBadgeHolds');
+  if (nbCom) {
+    nbCom.textContent = holdsCount > 0 ? String(holdsCount) : '';
+    nbCom.style.display = holdsCount > 0 ? 'inline-block' : 'none';
+  }
+  const nbSync = document.getElementById('navBadgeConflicts');
+  if (nbSync) {
+    nbSync.textContent = conflicts > 0 ? String(conflicts) : '';
+    nbSync.className = 'nav-badge ' + (conflicts > 0 ? 'warn' : '');
+    nbSync.style.display = conflicts > 0 ? 'inline-block' : 'none';
+  }
+}
+
+function onGlobalSearch(q) {
+  const box = document.getElementById('globalSearchResults');
+  if (!box) return;
+  const term = String(q || '').trim().toLowerCase();
+  if (!term || !state) { box.classList.remove('open'); box.innerHTML = ''; return; }
+  const hits = [];
+  (state.beds || []).forEach(b => {
+    if ((b.name + ' ' + b.last_family).toLowerCase().includes(term))
+      hits.push({ label: b.name, sub: 'Bed · ' + b.area_m2 + 'm2', view: 'assets', tab: 'beds', inspect: { kind: 'bed', id: b.id } });
+  });
+  (state.crops || []).forEach(c => {
+    if ((c.variety + ' ' + c.family + ' ' + c.bed_name).toLowerCase().includes(term))
+      hits.push({ label: c.variety, sub: 'Crop · ' + c.bed_name, view: 'assets', tab: 'crops' });
+  });
+  (state.animals || []).forEach(a => {
+    if ((a.name + ' ' + a.species + ' ' + a.paddock).toLowerCase().includes(term))
+      hits.push({ label: a.name, sub: a.species + ' · ' + a.paddock, view: 'assets', tab: 'animals' });
+  });
+  (state.structures || []).forEach(s => {
+    if ((s.name + ' ' + s.structure_kind + ' ' + s.bom_summary).toLowerCase().includes(term))
+      hits.push({ label: s.name, sub: 'Structure · ' + s.length_m + 'x' + s.width_m + 'm', view: 'map', inspect: { kind: 'structure', id: s.id } });
+  });
+  (state.lots || []).forEach(l => {
+    if ((l.tlc + ' ' + l.taxon + ' ' + l.stage).toLowerCase().includes(term))
+      hits.push({ label: l.tlc, sub: 'Lot · ' + l.stage, view: 'plans', lotId: l.id });
+  });
+  (state.csa || []).forEach(i => {
+    if ((i.title + ' ' + i.item_type).toLowerCase().includes(term))
+      hits.push({ label: i.title, sub: 'SKU · ' + i.qty_available + '/' + i.qty_total, view: 'commerce' });
+  });
+  if (!hits.length) {
+    box.innerHTML = '<div class="search-hit"><span class="muted">No matching farm assets</span></div>';
+  } else {
+    box.innerHTML = hits.slice(0, 12).map((h, idx) =>
+      '<div class="search-hit" onclick="jumpSearchHit(' + idx + ')"><strong>' + esc(h.label) + '</strong><span class="badge">' + esc(h.sub) + '</span></div>'
+    ).join('');
+    window._lastSearchHits = hits.slice(0, 12);
+  }
+  box.classList.add('open');
+}
+
+function jumpSearchHit(idx) {
+  const h = (window._lastSearchHits || [])[idx];
+  const box = document.getElementById('globalSearchResults');
+  if (box) box.classList.remove('open');
+  if (!h) return;
+  if (h.tab) assetTab = h.tab;
+  if (h.inspect) selectedInspect = h.inspect;
+  if (h.lotId) selectedLotId = h.lotId;
+  setView(h.view);
+}
+
+function renderAll() {
+  updateBadges();
+  renderActiveView();
+}
+
+function renderActiveView() {
+  if (!state) return;
+  if (activeView === 'dashboard') renderDashboard();
+  else if (activeView === 'map') renderMapView();
+  else if (activeView === 'assets') renderAssetsView();
+  else if (activeView === 'logs') renderLogsView();
+  else if (activeView === 'plans') renderPlansView();
+  else if (activeView === 'commerce') renderCommerceView();
+  else if (activeView === 'agent') renderAgentView();
+  else if (activeView === 'compliance') renderComplianceView();
+}
+"""
+}
+
+priv fn js_dashboard_and_map() -> str {
+    """
+function computeAvgBe() {
+  if (!state) return 0;
+  const fLots = (state.lots || []).filter(l => l.domain === 'mushroom' && l.stage === 'FRUITING' && l.dry_substrate_kg > 0);
+  if (!fLots.length) return 0;
+  const sum = fLots.reduce((acc, l) => acc + ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100), 0);
+  return sum / fLots.length;
+}
+
+function renderDashboard() {
+  if (!state) return;
+  const lockCount = (state.lockouts || []).length;
+  const vetCount = (state.vets || []).length;
+  const avgBe = computeAvgBe();
+  const holdsCount = (state.holds || []).filter(h => !h.confirmed).length;
+  const conflictCount = (state.conflicts || []).length;
+  const auditOk = auditData ? !!auditData.chain_valid : true;
+
+  const kpiEl = document.getElementById('dashKpis');
+  if (kpiEl) {
+    kpiEl.innerHTML =
+      '<div class="kpi-card"><div class="kpi-label">Beds</div><div class="kpi-val">' + esc((state.beds || []).length) + '</div><div class="kpi-sub">' + esc((state.beds || []).reduce((s, b) => s + (b.area_m2 || 0), 0).toFixed(0)) + ' m2 total</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">Active Crops</div><div class="kpi-val">' + esc((state.crops || []).length) + '</div><div class="kpi-sub">' + esc((state.crops || []).filter(c => c.is_intercrop).length) + ' intercropped</div></div>' +
+      '<div class="kpi-card ' + (lockCount > 0 ? 'alert' : '') + '"><div class="kpi-label">REI / PHI Lockouts</div><div class="kpi-val">' + esc(lockCount) + '</div><div class="kpi-sub">30m safety buffers</div></div>' +
+      '<div class="kpi-card ' + (vetCount > 0 ? 'alert' : '') + '"><div class="kpi-label">Vet Locks</div><div class="kpi-val">' + esc(vetCount) + '</div><div class="kpi-sub">Withdrawal holds</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">Avg Mushroom BE%</div><div class="kpi-val">' + esc(avgBe.toFixed(1)) + '%</div><div class="kpi-sub">' + esc((state.lots || []).length) + ' DAG lots</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">Pending Holds</div><div class="kpi-val">' + esc(holdsCount) + '</div><div class="kpi-sub">15m cart reservations</div></div>' +
+      '<div class="kpi-card ' + (auditOk ? '' : 'alert') + '"><div class="kpi-label">Audit Chain</div><div class="kpi-val">' + (auditOk ? 'OK' : 'ERR') + '</div><div class="kpi-sub">' + esc((auditData && auditData.count) || 0) + ' chained events</div></div>' +
+      '<div class="kpi-card ' + (conflictCount > 0 ? 'alert' : '') + '"><div class="kpi-label">Sync Conflicts</div><div class="kpi-val">' + esc(conflictCount) + '</div><div class="kpi-sub">' + esc((state.outbox || []).length) + ' outbox queued</div></div>';
+  }
+
+  const lockEl = document.getElementById('dashLockouts');
+  if (lockEl) {
+    let html = '';
+    (state.lockouts || []).forEach(l => {
+      html += '<div class="list-item danger-border"><div><strong>REI/PHI · ' + esc(l.asset_name) + '</strong><div class="muted">' + esc(l.product) + ' · Sprayed ' + esc(l.occurred_at) + '</div></div><div><span class="badge err">REI ' + esc(l.rei_until) + '</span> <span class="badge warn">PHI ' + esc(l.phi_until) + '</span></div></div>';
+    });
+    (state.vets || []).forEach(v => {
+      html += '<div class="list-item danger-border"><div><strong>VET LOCK · ' + esc(v.asset_name) + '</strong><div class="muted">' + esc(v.medicine) + ' (' + esc(v.batch_id) + ')</div></div><span class="badge err">Until ' + esc(v.withdrawal_end_date) + '</span></div>';
+    });
+    (state.beds || []).filter(b => b.biosecurity_restricted).forEach(b => {
+      html += '<div class="list-item warn-border"><div><strong>BIOSECURITY ZONE · ' + esc(b.name) + '</strong><div class="muted">No visitor structures within buffer</div></div><span class="badge warn">Restricted</span></div>';
+    });
+    if (!html) html = '<div class="muted">No active safety lockouts.</div>';
+    lockEl.innerHTML = html;
+  }
+
+  const miniEl = document.getElementById('dashMiniMap');
+  if (miniEl) {
+    miniEl.innerHTML = buildParcel2dSvg(true);
+  }
+
+  const feedEl = document.getElementById('dashActivity');
+  if (feedEl) {
+    const items = [];
+    (state.field_logs || []).forEach(f => items.push({ date: f.created_at, kind: 'Note', text: f.note }));
+    (state.paddock_moves || []).forEach(p => items.push({ date: p.moved_at, kind: 'Paddock Move', text: p.animal_id + ': ' + p.from_paddock + ' -> ' + p.to_paddock }));
+    (state.dairy_batches || []).forEach(d => items.push({ date: d.date, kind: 'Dairy Vat', text: d.vat_code + ' · ' + d.milk_kg + 'kg milk -> ' + d.yield_kg.toFixed(1) + 'kg yield' }));
+    (state.ctes || []).forEach(c => items.push({ date: c.event_date, kind: 'FSMA CTE', text: c.cte_type + ' ' + c.tlc + ' (' + c.qty + ' ' + c.unit + ')' }));
+    (state.swaps || []).forEach(s => items.push({ date: s.requested_date, kind: 'CSA Swap', text: s.member + ': ' + s.from_item + ' -> ' + s.to_item }));
+    (state.audit_events || []).slice(-6).forEach(a => items.push({ date: a.ts, kind: 'Audit', text: a.actor + ' ' + a.action + ' (' + a.target_id + ')' }));
+    items.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    feedEl.innerHTML = items.length
+      ? items.slice(0, 10).map(it =>
+          '<div class="list-item"><div><span class="badge info">' + esc(it.kind) + '</span> <span>' + esc(it.text) + '</span></div><span class="muted mono">' + esc(it.date) + '</span></div>'
+        ).join('')
+      : '<div class="muted">No recent events logged yet.</div>';
+  }
+
+  const pulseEl = document.getElementById('dashPulse');
+  if (pulseEl) {
+    let html = '';
+    (state.benches || []).forEach(b => {
+      const pct = b.capacity_cm2 > 0 ? Math.min(100, (b.used_cm2 / b.capacity_cm2) * 100) : 0;
+      const cls = pct > 95 ? 'err' : (pct > 80 ? 'warn' : '');
+      html += '<div style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><strong>' + esc(b.bench_name) + '</strong><span class="muted">' + esc(pct.toFixed(0)) + '% (' + esc(b.crop_label) + ')</span></div><div class="bar-track"><div class="bar-fill ' + cls + '" style="width:' + pct.toFixed(1) + '%"></div></div></div>';
+    });
+    (state.fibers || []).forEach(f => {
+      const stages = ['HARVESTED_STALK', 'RETTING', 'BALED_STORAGE', 'DECORTICATED', 'GRADED_SALEABLE'];
+      html += '<div class="list-item"><span><strong>' + esc(f.tlc) + '</strong> · ' + esc(f.moisture_pct) + '% moisture</span><span class="badge ok">' + esc(stages[f.stage_idx] || 'GRADED_SALEABLE') + '</span></div>';
+    });
+    pulseEl.innerHTML = html || '<div class="muted">No active benches or fiber lots.</div>';
+  }
+}
+
+function latLonToSvg(lat, lon, w, h) {
+  const sx = w / 2 + (lon - state.parcel_lon) * 115000;
+  const sy = h / 2 - (lat - state.parcel_lat) * 115000;
+  return [sx, sy];
+}
+
+function buildParcel2dSvg(isMini) {
+  if (!state) return '';
+  const w = isMini ? 520 : 820;
+  const h = isMini ? 240 : 430;
+  let s = '<svg viewBox="0 0 ' + w + ' ' + h + '" onclick="onMap2dClick(event,' + w + ',' + h + ',' + (isMini ? 'true' : 'false') + ')">';
+  s += '<rect width="' + w + '" height="' + h + '" fill="#0b160f" />';
+  for (let gx = 40; gx < w; gx += 48) s += '<line x1="' + gx + '" y1="0" x2="' + gx + '" y2="' + h + '" stroke="#172c1e" stroke-width="1" />';
+  for (let gy = 40; gy < h; gy += 48) s += '<line x1="0" y1="' + gy + '" x2="' + w + '" y2="' + gy + '" stroke="#172c1e" stroke-width="1" />';
+  s += '<rect x="14" y="14" width="' + (w - 28) + '" height="' + (h - 28) + '" fill="none" stroke="#2c5338" stroke-dasharray="6,4" stroke-width="1.5" rx="8" />';
+
+  if (mapLayers.rei || isMini) {
+    (state.lockouts || []).forEach(lk => {
+      const pt = latLonToSvg(lk.lat, lk.lon, w, h);
+      const sel = selectedInspect && selectedInspect.kind === 'lockout' && selectedInspect.id === lk.id;
+      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'lockout\\',\\'' + esc(lk.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
+      s += '<circle cx="' + pt[0].toFixed(1) + '" cy="' + pt[1].toFixed(1) + '" r="34" fill="rgba(239,83,80,0.22)" stroke="#ef5350" stroke-width="' + (sel ? '3' : '1.8') + '" stroke-dasharray="4,3" />';
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] - 38).toFixed(1) + '" fill="#fca5a5" font-size="10" text-anchor="middle">30m REI: ' + esc(lk.asset_name) + '</text></g>';
+    });
+  }
+
+  if (mapLayers.beds || isMini) {
+    (state.beds || []).forEach((b, idx) => {
+      const lat = b.lat || (state.parcel_lat - 0.0003 + idx * 0.00025);
+      const lon = b.lon || (state.parcel_lon - 0.0012 + idx * 0.00035);
+      const pt = latLonToSvg(lat, lon, w, h);
+      const sel = selectedInspect && selectedInspect.kind === 'bed' && selectedInspect.id === b.id;
+      const isBio = !!b.biosecurity_restricted;
+      if (isBio && !mapLayers.bio && !isMini) return;
+      const fill = isBio ? 'rgba(168,85,247,0.34)' : 'rgba(46,160,67,0.32)';
+      const stroke = sel ? '#ffffff' : (isBio ? '#c084fc' : '#4ade80');
+      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'bed\\',\\'' + esc(b.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
+      s += '<rect x="' + (pt[0] - 24).toFixed(1) + '" y="' + (pt[1] - 11).toFixed(1) + '" width="48" height="22" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '2.5' : '1.4') + '" />';
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 4).toFixed(1) + '" fill="#ecfdf5" font-size="9.5" font-weight="700" text-anchor="middle">' + esc(b.name.slice(0, 12)) + '</text></g>';
+    });
+  }
+
+  if (mapLayers.trails || isMini) {
+    (state.trails || []).forEach(tr => {
+      const p1 = latLonToSvg(tr.lat, tr.lon, w, h);
+      const p2 = latLonToSvg(tr.lat + 0.00025, tr.lon + 0.0006, w, h);
+      const sel = selectedInspect && selectedInspect.kind === 'trail' && selectedInspect.id === tr.id;
+      const stroke = tr.ada_compliant ? '#38bdf8' : '#f87171';
+      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'trail\\',\\'' + esc(tr.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
+      s += '<line x1="' + p1[0].toFixed(1) + '" y1="' + p1[1].toFixed(1) + '" x2="' + p2[0].toFixed(1) + '" y2="' + p2[1].toFixed(1) + '" stroke="' + stroke + '" stroke-width="' + (sel ? '5' : '3.5') + '" stroke-linecap="round" />';
+      s += '<text x="' + ((p1[0] + p2[0]) / 2).toFixed(1) + '" y="' + (((p1[1] + p2[1]) / 2) - 7).toFixed(1) + '" fill="#bae6fd" font-size="10" text-anchor="middle">' + esc(tr.name) + ' (' + esc(tr.grade_pct) + '%)</text></g>';
+    });
+  }
+
+  if (mapLayers.structures || isMini) {
+    (state.structures || []).forEach(st => {
+      if (mode === 'agritourism' && st.mode !== 'Agritourism') return;
+      const pt = latLonToSvg(st.lat, st.lon, w, h);
+      const rw = Math.max(30, st.length_m * 3.6);
+      const rh = Math.max(20, st.width_m * 3.6);
+      const sel = selectedInspect && selectedInspect.kind === 'structure' && selectedInspect.id === st.id;
+      const isAgri = st.mode === 'Agritourism';
+      const fill = isAgri ? 'rgba(245,158,11,0.52)' : 'rgba(34,197,94,0.48)';
+      const stroke = sel ? '#ffffff' : (isAgri ? '#fcd34d' : '#86efac');
+      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'structure\\',\\'' + esc(st.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
+      s += '<rect x="' + (pt[0] - rw / 2).toFixed(1) + '" y="' + (pt[1] - rh / 2).toFixed(1) + '" width="' + rw.toFixed(1) + '" height="' + rh.toFixed(1) + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '3' : '1.8') + '" />';
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 3).toFixed(1) + '" fill="#ffffff" font-size="10" font-weight="800" text-anchor="middle">' + esc(st.name.slice(0, 18)) + '</text></g>';
+    });
+  }
+
+  const pp = latLonToSvg(pinLat, pinLon, w, h);
+  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="7" fill="none" stroke="#22c55e" stroke-width="2.2" />';
+  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="2.2" fill="#22c55e" />';
+  s += '</svg>';
+  return s;
+}
+
+function onMap2dClick(evt, w, h, isMini) {
+  if (!state) return;
+  const svg = evt.currentTarget;
+  const r = svg.getBoundingClientRect();
+  const x = ((evt.clientX - r.left) / r.width) * w;
+  const y = ((evt.clientY - r.top) / r.height) * h;
+  pinLon = state.parcel_lon + (x - w / 2) / 115000;
+  pinLat = state.parcel_lat - (y - h / 2) / 115000;
+  if (isMini) { setView('map'); return; }
+  renderMapView();
+}
+
+function inspectItem(kind, id, jumpToMap) {
+  selectedInspect = { kind, id };
+  if (jumpToMap) { setView('map'); return; }
+  renderMapView();
+}
+
+function setMapMode(m) {
+  mapMode = m === '3d' ? '3d' : '2d';
+  renderMapView();
+}
+
+function toggleMapLayer(k) {
+  mapLayers[k] = !mapLayers[k];
+  renderMapView();
+}
+
+function project3d(x, y, z, w, h) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rx = x * cy - z * sy;
+  const rz = x * sy + z * cy;
+  const ry = y * cp - rz * sp;
+  const dz = y * sp + rz * cp + (190 / camZoom);
+  const scale = 360 / Math.max(40, dz);
+  return [w / 2 + rx * scale, h * 0.66 - ry * scale];
+}
+
+function draw3dCanvas() {
+  const cv = document.getElementById('canvas3d');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  ctx.fillStyle = '#08120c';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#183020';
+  ctx.lineWidth = 1;
+  for (let g = -140; g <= 140; g += 24) {
+    const a = project3d(g, 0, -140, w, h), b = project3d(g, 0, 140, w, h);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    const c = project3d(-140, 0, g, w, h), d = project3d(140, 0, g, w, h);
+    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+  }
+  if (!state) return;
+
+  if (mapLayers.beds) {
+    (state.beds || []).forEach((b, idx) => {
+      const lat = b.lat || (state.parcel_lat - 0.0003 + idx * 0.00025);
+      const lon = b.lon || (state.parcel_lon - 0.0012 + idx * 0.00035);
+      const cx = (lon - state.parcel_lon) * 28000;
+      const cz = -(lat - state.parcel_lat) * 28000;
+      const pts = [[-9, 0.2, -5], [9, 0.2, -5], [9, 0.2, 5], [-9, 0.2, 5]].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
+      ctx.fillStyle = b.biosecurity_restricted ? 'rgba(168,85,247,0.38)' : 'rgba(46,160,67,0.34)';
+      ctx.strokeStyle = b.biosecurity_restricted ? '#c084fc' : '#4ade80';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    });
+  }
+
+  if (mapLayers.rei) {
+    (state.lockouts || []).forEach(l => {
+      const cx = (l.lon - state.parcel_lon) * 28000;
+      const cz = -(l.lat - state.parcel_lat) * 28000;
+      ctx.strokeStyle = '#ef5350'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let k = 0; k <= 28; k++) {
+        const ang = (k / 28) * Math.PI * 2;
+        const p = project3d(cx + Math.cos(ang) * 26, 0.6, cz + Math.sin(ang) * 26, w, h);
+        if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+      }
+      ctx.stroke();
+    });
+  }
+
+  if (mapLayers.trails) {
+    (state.trails || []).forEach(t => {
+      const x1 = (t.lon - state.parcel_lon) * 28000;
+      const z1 = -(t.lat - state.parcel_lat) * 28000;
+      const p1 = project3d(x1, 0.5, z1, w, h);
+      const p2 = project3d(x1 + 22, 0.5, z1 - 12, w, h);
+      ctx.strokeStyle = t.ada_compliant ? '#38bdf8' : '#f87171';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+    });
+  }
+
+  if (mapLayers.structures) {
+    (state.structures || []).forEach(st => {
+      if (mode === 'agritourism' && st.mode !== 'Agritourism') return;
+      const cx = (st.lon - state.parcel_lon) * 28000;
+      const cz = -(st.lat - state.parcel_lat) * 28000;
+      const hx = st.length_m * 1.4, hz = st.width_m * 1.4, eh = st.eave_m * 2.6, rh = eh + st.width_m * 0.95;
+      const pts = [
+        [-hx, 0, -hz], [hx, 0, -hz], [hx, 0, hz], [-hx, 0, hz],
+        [-hx, eh, -hz], [hx, eh, -hz], [hx, eh, hz], [-hx, eh, hz],
+        [-hx, rh, 0], [hx, rh, 0]
+      ].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
+      const faces = [[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5],[4,5,9,8],[7,6,9,8]];
+      const isSel = selectedInspect && selectedInspect.kind === 'structure' && selectedInspect.id === st.id;
+      ctx.fillStyle = st.mode === 'Agritourism' ? 'rgba(217,119,6,0.68)' : 'rgba(46,125,50,0.68)';
+      ctx.strokeStyle = isSel ? '#ffffff' : (st.mode === 'Agritourism' ? '#fbbf24' : '#86efac');
+      ctx.lineWidth = isSel ? 2.4 : 1.5;
+      faces.forEach(f => {
+        ctx.beginPath();
+        ctx.moveTo(pts[f[0]][0], pts[f[0]][1]);
+        for (let i = 1; i < f.length; i++) ctx.lineTo(pts[f[i]][0], pts[f[i]][1]);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      });
+      ctx.fillStyle = '#ffffff'; ctx.font = '11px system-ui';
+      ctx.fillText(st.name + ' (' + st.length_m + 'x' + st.width_m + 'm)', pts[8][0] - 28, pts[8][1] - 7);
+    });
+  }
+
+  const px = (pinLon - state.parcel_lon) * 28000;
+  const pz = -(pinLat - state.parcel_lat) * 28000;
+  const p = project3d(px, 2, pz, w, h);
+  ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.stroke();
+}
+
+function renderInspector() {
+  const box = document.getElementById('mapInspector');
+  if (!box || !state) return;
+  if (!selectedInspect) {
+    box.innerHTML = '<div class="muted">Click any bed, structure, trail, or REI zone on the map to inspect its properties, BOM, and CAD/GIS exports.</div>';
+    return;
+  }
+  if (selectedInspect.kind === 'structure') {
+    const st = (state.structures || []).find(s => s.id === selectedInspect.id);
+    if (!st) { selectedInspect = null; renderInspector(); return; }
+    box.innerHTML =
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(st.name) + '</strong><span class="badge ' + (st.mode === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(st.mode) + '</span></div>' +
+      '<div class="muted mt8">' + esc(st.prompt) + '</div>' +
+      '<div class="prop-grid">' +
+        '<div class="prop-cell"><label>Dimensions</label><strong>' + esc(st.length_m) + ' x ' + esc(st.width_m) + 'm (eave ' + esc(st.eave_m) + 'm)</strong></div>' +
+        '<div class="prop-cell"><label>Footprint / Vol</label><strong>' + esc(st.footprint_m2) + ' m2 · ' + esc(st.volume_m3) + ' m3</strong></div>' +
+        '<div class="prop-cell"><label>Rainwater Capture</label><strong>' + esc(Math.round(st.rainwater_l_yr).toLocaleString()) + ' L/yr</strong></div>' +
+        '<div class="prop-cell"><label>ADA / Clearance</label><strong>' + esc(st.ada_grade_pct) + '% · ' + esc(st.buffer_clearance_m.toFixed(0)) + 'm</strong></div>' +
+      '</div>' +
+      '<div class="prop-cell" style="margin-bottom:10px"><label>Bill of Materials (BOM)</label><div style="font-size:12px">' + esc(st.bom_summary) + '</div></div>' +
+      '<div class="row">' +
+        '<a class="btn primary sm" href="/api/structures/glb?id=' + encodeURIComponent(st.id) + '" target="_blank">Download .GLB</a>' +
+        '<a class="btn sm" href="/api/structures/step?id=' + encodeURIComponent(st.id) + '" target="_blank">Download .STEP</a>' +
+      '</div>';
+    return;
+  }
+  if (selectedInspect.kind === 'bed') {
+    const b = (state.beds || []).find(x => x.id === selectedInspect.id);
+    if (!b) return;
+    const bCrops = (state.crops || []).filter(c => c.bed_id === b.id);
+    box.innerHTML =
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(b.name) + '</strong><span class="badge ' + (b.biosecurity_restricted ? 'warn' : 'ok') + '">' + (b.biosecurity_restricted ? 'Biosecurity' : 'Production Bed') + '</span></div>' +
+      '<div class="prop-grid">' +
+        '<div class="prop-cell"><label>Area</label><strong>' + esc(b.area_m2) + ' m2</strong></div>' +
+        '<div class="prop-cell"><label>Last Family</label><strong>' + esc(b.last_family || 'None') + '</strong></div>' +
+      '</div>' +
+      '<div class="muted">Active Plantings (' + bCrops.length + '):</div>' +
+      (bCrops.map(c => '<div class="list-item"><span><strong>' + esc(c.variety) + '</strong> (' + esc(c.family) + ')</span><span class="muted">' + esc(c.start_date) + '</span></div>').join('') || '<div class="muted mt8">Empty bed</div>') +
+      '<div class="row mt12">' +
+        '<button class="primary sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop Plan</button>' +
+        '<button class="sm" data-id="' + esc(b.id) + '" onclick="openSprayModal(this.dataset.id)">+ Spray Lock</button>' +
+        '<button class="danger sm" data-id="' + esc(b.id) + '" onclick="deleteBed(this.dataset.id)">Delete Bed</button>' +
+      '</div>';
+    return;
+  }
+  if (selectedInspect.kind === 'trail') {
+    const t = (state.trails || []).find(x => x.id === selectedInspect.id);
+    if (!t) return;
+    box.innerHTML =
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(t.name) + '</strong><span class="badge ' + (t.ada_compliant ? 'ok' : 'err') + '">' + (t.ada_compliant ? 'ADA Compliant' : 'Grade >8%') + '</span></div>' +
+      '<div class="prop-grid">' +
+        '<div class="prop-cell"><label>Length</label><strong>' + esc(t.length_m) + ' m</strong></div>' +
+        '<div class="prop-cell"><label>Max Grade</label><strong>' + esc(t.grade_pct) + '%</strong></div>' +
+      '</div>';
+    return;
+  }
+  if (selectedInspect.kind === 'lockout') {
+    const lk = (state.lockouts || []).find(x => x.id === selectedInspect.id);
+    if (!lk) return;
+    box.innerHTML =
+      '<div class="row" style="justify-content:space-between"><strong>30m REI/PHI Zone</strong><span class="badge err">LOCKOUT</span></div>' +
+      '<div class="prop-grid">' +
+        '<div class="prop-cell"><label>Asset</label><strong>' + esc(lk.asset_name) + '</strong></div>' +
+        '<div class="prop-cell"><label>Product</label><strong>' + esc(lk.product) + '</strong></div>' +
+        '<div class="prop-cell"><label>REI Until</label><strong>' + esc(lk.rei_until) + '</strong></div>' +
+        '<div class="prop-cell"><label>PHI Until</label><strong>' + esc(lk.phi_until) + '</strong></div>' +
+      '</div>' +
+      '<div class="muted">' + esc(lk.notes) + '</div>';
+  }
+}
+
+function renderMapView() {
+  if (!state) return;
+  const b2 = document.getElementById('btnMap2d');
+  const b3 = document.getElementById('btnMap3d');
+  const w2 = document.getElementById('map2dWrap');
+  const c3 = document.getElementById('canvas3d');
+  if (b2) b2.className = mapMode === '2d' ? 'primary sm' : 'sm';
+  if (b3) b3.className = mapMode === '3d' ? 'primary sm' : 'sm';
+  if (w2) {
+    w2.style.display = mapMode === '2d' ? 'block' : 'none';
+    if (mapMode === '2d') w2.innerHTML = buildParcel2dSvg(false);
+  }
+  if (c3) {
+    c3.style.display = mapMode === '3d' ? 'block' : 'none';
+    if (mapMode === '3d') draw3dCanvas();
+  }
+  const hud = document.getElementById('pinCoords');
+  if (hud) {
+    hud.textContent = 'Pin: (' + pinLat.toFixed(4) + ', ' + pinLon.toFixed(4) + ') · Mode: ' + mode + (mapMode === '3d' ? ' · Yaw ' + Math.round(yaw * 57) + 'deg' : ' · Click map to place pin');
+  }
+  const kmlLink = document.getElementById('linkKml');
+  const gjLink = document.getElementById('linkGeojson');
+  if (kmlLink) kmlLink.href = '/api/kml?mode=' + encodeURIComponent(mode);
+  if (gjLink) gjLink.href = '/api/geojson?mode=' + encodeURIComponent(mode);
+  renderInspector();
+
+  const sl = document.getElementById('structList');
+  if (sl) {
+    sl.innerHTML = (state.structures || []).map(s =>
+      '<div class="list-item" style="cursor:pointer" data-id="' + esc(s.id) + '" onclick="inspectItem(\\'structure\\',this.dataset.id,false)">' +
+        '<div><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.length_m) + 'x' + esc(s.width_m) + 'm</span> <span class="muted">' + esc(Math.round(s.rainwater_l_yr).toLocaleString()) + ' L/yr</span></div>' +
+        '<div class="row">' +
+          '<a class="btn sm" onclick="event.stopPropagation()" href="/api/structures/glb?id=' + encodeURIComponent(s.id) + '" target="_blank">.GLB</a>' +
+          '<a class="btn sm" onclick="event.stopPropagation()" href="/api/structures/step?id=' + encodeURIComponent(s.id) + '" target="_blank">.STEP</a>' +
+        '</div>' +
+      '</div>'
+    ).join('') || '<div class="muted">No structures committed yet.</div>';
+  }
+}
+
+function planStructure(forceRei) {
+  const promptEl = document.getElementById('structPrompt');
+  const gradeEl = document.getElementById('adaGrade');
+  postJson('/api/structures/plan', {
+    prompt: promptEl ? promptEl.value : '12m x 6m greenhouse',
+    mode: forceRei ? 'agritourism' : mode,
+    lat: forceRei ? 38.5451 : pinLat,
+    lon: forceRei ? -121.7414 : pinLon,
+    ada_grade_pct: parseFloat((gradeEl && gradeEl.value) || '4.8')
+  });
+}
+
+async function checkDemSlope(steep) {
+  const samples = steep
+    ? [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5452, lon: -121.7400, elev_m: 15.0 }]
+    : [{ lat: 38.5450, lon: -121.7400, elev_m: 10.0 }, { lat: 38.5459, lon: -121.7400, elev_m: 14.0 }];
+  const res = await postJson('/api/gis/dem-slope', { samples });
+  if (res && res.ok) banner('DEM ADA Path PASS: max grade ' + res.max_grade_pct.toFixed(2) + '% <= 8.0%', false);
+}
+
+function openGisImportModal() {
+  const sampleGj = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      properties: { name: 'West Orchard Pad', kind: 'barn' },
+      geometry: { type: 'Point', coordinates: [Number(pinLon.toFixed(5)), Number(pinLat.toFixed(5))] }
+    }]
+  }, null, 2);
+  openModal('Import KML or GeoJSON Features',
+    '<div class="form-field"><label>Format</label><select id="mGisFmt"><option value="geojson">GeoJSON (/api/geojson/import)</option><option value="kml">KML Placemarks (/api/kml/import)</option></select></div>' +
+    '<div class="form-field"><label>Payload (editable sample prefilled at current pin)</label><textarea id="mGisText" style="min-height:160px;font-family:var(--mono);font-size:11.5px">' + esc(sampleGj) + '</textarea></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitGisImport()">Import to Parcel</button></div>'
+  );
+}
+
+async function submitGisImport() {
+  const fmt = document.getElementById('mGisFmt').value;
+  const txt = document.getElementById('mGisText').value;
+  closeModal();
+  if (fmt === 'kml') await postJson('/api/kml/import', { kml: txt, mode });
+  else await postJson('/api/geojson/import', { geojson: txt, mode });
+}
+"""
+}
+
+priv fn js_assets_and_logs() -> str {
+    """
+function setAssetTab(t) {
+  assetTab = t;
+  renderAssetsView();
+}
+
+function renderAssetsView() {
+  if (!state) return;
+  const q = ((document.getElementById('assetSearch') && document.getElementById('assetSearch').value) || '').trim().toLowerCase();
+  const tabs = [
+    ['beds', 'Land & Beds (' + (state.beds || []).length + ')'],
+    ['crops', 'Plantings (' + (state.crops || []).length + ')'],
+    ['animals', 'Animals & Herds (' + (state.animals || []).length + ')'],
+    ['structures', 'Structures (' + (state.structures || []).length + ')'],
+    ['lots', 'Lots & Fiber (' + ((state.lots || []).length + (state.fibers || []).length) + ')'],
+    ['locations', 'Locations / GLN (' + (state.locations || []).length + ')']
+  ];
+  const tb = document.getElementById('assetTabBar');
+  if (tb) {
+    tb.innerHTML = tabs.map(t =>
+      '<button class="tab-btn ' + (assetTab === t[0] ? 'active' : '') + '" onclick="setAssetTab(\\'' + t[0] + '\\')">' + esc(t[1]) + '</button>'
+    ).join('');
+  }
+  const out = document.getElementById('assetTabBody');
+  if (!out) return;
+
+  if (assetTab === 'beds') {
+    const rows = (state.beds || []).filter(b => !q || (b.name + ' ' + b.last_family).toLowerCase().includes(q));
+    out.innerHTML =
+      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openBedModal()">+ Add Bed</button><button class="sm" onclick="openCropModal()">+ Crop Plan</button></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Bed</th><th>Area</th><th>Last Family</th><th>Biosecurity</th><th>Actions</th></tr></thead><tbody>' +
+      rows.map(b =>
+        '<tr><td><strong>' + esc(b.name) + '</strong><div class="muted mono">' + esc(b.id) + '</div></td>' +
+        '<td>' + esc(b.area_m2) + ' m2</td>' +
+        '<td>' + esc(b.last_family || '-') + '</td>' +
+        '<td>' + (b.biosecurity_restricted ? '<span class="badge warn">Restricted</span>' : '<span class="badge ok">Standard</span>') + '</td>' +
+        '<td><div class="row"><button class="sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop</button><button class="sm" data-id="' + esc(b.id) + '" onclick="inspectItem(\\'bed\\',this.dataset.id,true)">Map</button><button class="danger sm" data-id="' + esc(b.id) + '" onclick="deleteBed(this.dataset.id)">Delete</button></div></td></tr>'
+      ).join('') + '</tbody></table></div>';
+    return;
+  }
+
+  if (assetTab === 'crops') {
+    const rows = (state.crops || []).filter(c => !q || (c.variety + ' ' + c.family + ' ' + c.bed_name).toLowerCase().includes(q));
+    out.innerHTML =
+      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openCropModal()">+ Crop Plan</button><button class="sm" onclick="openHarvestModal()">+ Log Harvest</button><button class="danger sm" onclick="testPhi()">Test PHI Block (Bed A2)</button></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Bed</th><th>Variety</th><th>Family</th><th>Window</th><th>Flags</th></tr></thead><tbody>' +
+      rows.map(c =>
+        '<tr><td><strong>' + esc(c.bed_name) + '</strong></td>' +
+        '<td>' + esc(c.variety) + '</td>' +
+        '<td>' + esc(c.family) + '</td>' +
+        '<td class="mono">' + esc(c.start_date) + ' .. ' + esc(c.end_date) + '</td>' +
+        '<td>' + (c.is_intercrop ? '<span class="badge info">Intercrop</span> ' : '') + (c.rotation_warning ? '<span class="badge warn">' + esc(c.rotation_warning) + '</span>' : '<span class="badge ok">OK</span>') + '</td></tr>'
+      ).join('') + '</tbody></table></div>';
+    return;
+  }
+
+  if (assetTab === 'animals') {
+    const rows = (state.animals || []).filter(a => !q || (a.name + ' ' + a.species + ' ' + a.paddock).toLowerCase().includes(q));
+    out.innerHTML =
+      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="openAnimalModal()">+ Add Animal</button><button class="sm" onclick="openVetModal()">+ Record Vet Lock</button><button class="danger sm" onclick="testVetCheck(\\'steer-104\\')">Test Sale Block</button></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Animal / Group</th><th>Species</th><th>Paddock</th><th>Weights &amp; ADG</th><th>Vet Status</th><th>Actions</th></tr></thead><tbody>' +
+      rows.map(a => {
+        const adg = a.days_between > 0 ? ((a.weight2_kg - a.weight1_kg) / a.days_between).toFixed(2) : '0.00';
+        const vLock = (state.vets || []).find(v => v.asset_id === a.id);
+        return '<tr><td><strong>' + esc(a.name) + '</strong><div class="muted mono">' + esc(a.id) + '</div></td>' +
+          '<td>' + esc(a.species) + '</td>' +
+          '<td><span class="badge">' + esc(a.paddock) + '</span></td>' +
+          '<td>' + esc(a.weight1_kg) + ' -> ' + esc(a.weight2_kg) + 'kg (<strong>' + esc(adg) + ' kg/d</strong>)</td>' +
+          '<td>' + (vLock ? '<span class="badge err">Locked ' + esc(vLock.withdrawal_end_date) + '</span>' : '<span class="badge ok">Cleared</span>') + '</td>' +
+          '<td><div class="row"><button class="sm" data-id="' + esc(a.id) + '" onclick="openMovePaddockModal(this.dataset.id)">Move</button><button class="sm" data-id="' + esc(a.id) + '" onclick="openWeightModal(this.dataset.id)">Weight</button><button class="sm" data-id="' + esc(a.id) + '" onclick="openVetModal(this.dataset.id)">Vet</button><button class="danger sm" data-id="' + esc(a.id) + '" onclick="testVetCheck(this.dataset.id)">Sale Check</button></div></td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return;
+  }
+
+  if (assetTab === 'structures') {
+    const rows = (state.structures || []).filter(s => !q || (s.name + ' ' + s.structure_kind + ' ' + s.bom_summary).toLowerCase().includes(q));
+    out.innerHTML =
+      '<div class="row" style="margin-bottom:10px"><button class="primary sm" onclick="setView(\\'map\\')">+ Plan 3D Structure</button></div>' +
+      '<div class="grid-2">' +
+      rows.map(s =>
+        '<div class="card" style="margin:0"><div class="card-head"><h3>' + esc(s.name) + '</h3><span class="badge ' + (s.mode === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(s.mode) + '</span></div>' +
+        '<div class="muted">' + esc(s.length_m) + 'm x ' + esc(s.width_m) + 'm x ' + esc(s.eave_m) + 'm · ' + esc(s.footprint_m2) + ' m2 · Rainwater: ' + esc(Math.round(s.rainwater_l_yr).toLocaleString()) + ' L/yr</div>' +
+        '<div class="mt8" style="font-size:12px">' + esc(s.bom_summary) + '</div>' +
+        '<div class="row mt12"><a class="btn primary sm" href="/api/structures/glb?id=' + encodeURIComponent(s.id) + '" target="_blank">Download .GLB</a><a class="btn sm" href="/api/structures/step?id=' + encodeURIComponent(s.id) + '" target="_blank">Download .STEP</a><button class="sm" data-id="' + esc(s.id) + '" onclick="inspectItem(\\'structure\\',this.dataset.id,true)">Inspect on Map</button></div></div>'
+      ).join('') + '</div>';
+    return;
+  }
+
+  if (assetTab === 'lots') {
+    const lRows = (state.lots || []).filter(l => !q || (l.tlc + ' ' + l.taxon + ' ' + l.stage).toLowerCase().includes(q));
+    const fRows = (state.fibers || []).filter(f => !q || f.tlc.toLowerCase().includes(q));
+    const stages = ['HARVESTED_STALK', 'RETTING', 'BALED_STORAGE', 'DECORTICATED', 'GRADED_SALEABLE'];
+    out.innerHTML =
+      '<div class="table-wrap"><table><thead><tr><th>TLC</th><th>Domain / Taxon</th><th>Stage</th><th>Health</th><th>BE% / Qty</th><th>Actions</th></tr></thead><tbody>' +
+      lRows.map(l => {
+        const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : (l.qty + ' ' + l.unit);
+        return '<tr><td class="mono"><strong>' + esc(l.tlc) + '</strong></td><td>' + esc(l.domain) + ' · ' + esc(l.taxon) + '</td><td><span class="badge">' + esc(l.stage) + '</span></td><td><span class="badge ' + (l.health === 'clean' ? 'ok' : 'err') + '">' + esc(l.health) + '</span></td><td>' + esc(be) + '</td><td><div class="row"><button class="sm" data-id="' + esc(l.id) + '" onclick="openZplModal(this.dataset.id)">WOLS ZPL</button><button class="sm" data-id="' + esc(l.id) + '" onclick="selectedLotId=this.dataset.id;setView(\\'plans\\')">DAG Lab</button></div></td></tr>';
+      }).join('') +
+      fRows.map(f =>
+        '<tr><td class="mono"><strong>' + esc(f.tlc) + '</strong></td><td>bast_fiber · Hemp/Flax</td><td><span class="badge info">' + esc(stages[f.stage_idx] || 'GRADED_SALEABLE') + '</span></td><td><span class="badge ok">' + esc(f.moisture_pct) + '% H2O</span></td><td>' + esc(f.bast_kg) + 'kg bast</td><td><button class="sm" onclick="setView(\\'plans\\')">Pipeline</button></td></tr>'
+      ).join('') + '</tbody></table></div>';
+    return;
+  }
+
+  if (assetTab === 'locations') {
+    const locs = state.locations || [];
+    out.innerHTML = '<div class="grid-2">' + locs.map(loc =>
+      '<div class="card" style="margin:0"><div class="card-head"><h3>' + esc(loc.name) + '</h3><span class="badge ok">FSMA 204</span></div>' +
+      '<div class="prop-grid"><div class="prop-cell"><label>GS1 GLN</label><strong class="mono">' + esc(loc.gln) + '</strong></div><div class="prop-cell"><label>FDA Facility ID</label><strong class="mono">' + esc(loc.fda_facility_id) + '</strong></div></div>' +
+      '<div class="muted">' + esc(loc.address) + ' · ' + esc(loc.contact_phone) + '</div></div>'
+    ).join('') + '</div>';
+  }
+}
+
+function setLogFilter(f) {
+  logFilter = f;
+  renderLogsView();
+}
+
+function renderLogsView() {
+  if (!state) return;
+  const q = ((document.getElementById('logSearch') && document.getElementById('logSearch').value) || '').trim().toLowerCase();
+  const entries = [];
+  (state.lockouts || []).forEach(s => entries.push({ cat: 'spray', badge: 'err', date: s.occurred_at, title: 'Spray: ' + s.product + ' on ' + s.asset_name, detail: 'REI until ' + s.rei_until + ' · PHI until ' + s.phi_until + ' · ' + s.notes }));
+  (state.vets || []).forEach(v => entries.push({ cat: 'vet', badge: 'err', date: v.treated_at, title: 'Vet Treatment: ' + v.asset_name + ' (' + v.medicine + ')', detail: 'Batch ' + v.batch_id + ' · Withdrawal ' + v.withdrawal_days + 'd until ' + v.withdrawal_end_date }));
+  (state.paddock_moves || []).forEach(p => entries.push({ cat: 'move', badge: 'info', date: p.moved_at, title: 'Paddock Move: ' + p.animal_id, detail: p.from_paddock + ' -> ' + p.to_paddock }));
+  (state.dairy_batches || []).forEach(d => entries.push({ cat: 'dairy', badge: 'ok', date: d.date, title: 'Dairy Vat ' + d.vat_code, detail: d.milk_kg + 'kg milk · Fat ' + d.milk_fat_pct + '% · SNF ' + d.snf_pct + '% · Protein ' + d.protein_pct + '% -> Yield ' + d.yield_kg.toFixed(1) + 'kg' }));
+  (state.ctes || []).forEach(c => entries.push({ cat: 'cte', badge: 'info', date: c.event_date, title: 'FSMA CTE ' + c.cte_type + ' · ' + c.tlc, detail: c.qty + ' ' + c.unit + ' @ ' + c.location_id + (c.ref_doc_num ? ' · Ref ' + c.ref_doc_type + ' #' + c.ref_doc_num : '') + (c.notes ? ' · ' + c.notes : '') }));
+  (state.trails || []).forEach(t => entries.push({ cat: 'trail', badge: t.ada_compliant ? 'ok' : 'err', date: state.today, title: 'ADA Trail: ' + t.name, detail: t.length_m + 'm · Grade ' + t.grade_pct + '% (' + (t.ada_compliant ? 'ADA OK' : 'Blocked >8%') + ')' }));
+  (state.field_logs || []).forEach(f => entries.push({ cat: 'note', badge: '', date: f.created_at, title: 'Field Note (' + modeLabel(f.mode) + ')', detail: f.note }));
+
+  entries.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const filtered = entries.filter(e => (logFilter === 'all' || e.cat === logFilter) && (!q || (e.title + ' ' + e.detail).toLowerCase().includes(q)));
+
+  const pills = [['all','All'],['spray','Sprays'],['vet','Vet'],['move','Paddock Moves'],['dairy','Dairy Vats'],['cte','FSMA CTEs'],['trail','ADA Trails'],['note','Field Notes']];
+  const pf = document.getElementById('logFilterBar');
+  if (pf) {
+    pf.innerHTML = pills.map(p => '<button class="tab-btn ' + (logFilter === p[0] ? 'active' : '') + '" onclick="setLogFilter(\\'' + p[0] + '\\')">' + esc(p[1]) + '</button>').join('');
+  }
+  const listEl = document.getElementById('logJournalList');
+  if (listEl) {
+    listEl.innerHTML = filtered.length
+      ? filtered.map(e =>
+          '<div class="list-item"><div><span class="badge ' + e.badge + '">' + esc(e.cat.toUpperCase()) + '</span> <strong>' + esc(e.title) + '</strong><div class="muted mt8">' + esc(e.detail) + '</div></div><span class="muted mono">' + esc(e.date) + '</span></div>'
+        ).join('')
+      : '<div class="muted">No logs match current filter.</div>';
+  }
+}
+
+// ---------- QUICK FORM MODALS ----------
+function bedOptions(selectedId) {
+  return (state && state.beds ? state.beds : []).map(b => '<option value="' + esc(b.id) + '"' + (b.id === selectedId ? ' selected' : '') + '>' + esc(b.name) + ' (' + esc(b.area_m2) + 'm2)</option>').join('');
+}
+function animalOptions(selectedId) {
+  return (state && state.animals ? state.animals : []).map(a => '<option value="' + esc(a.id) + '"' + (a.id === selectedId ? ' selected' : '') + '>' + esc(a.name) + ' (' + esc(a.paddock) + ')</option>').join('');
+}
+function lotOptions(selectedId) {
+  return (state && state.lots ? state.lots : []).map(l => '<option value="' + esc(l.id) + '"' + (l.id === selectedId ? ' selected' : '') + '>' + esc(l.tlc) + ' [' + esc(l.stage) + ']</option>').join('');
+}
+
+function openQuickLogMenu() {
+  openModal('Quick Log & Asset Actions',
+    '<div class="grid-2">' +
+      '<button class="primary" onclick="openCropModal()">+ Planting / Crop Plan</button>' +
+      '<button onclick="openHarvestModal()">+ Harvest Log (PHI-checked)</button>' +
+      '<button onclick="openSprayModal()">+ Spray REI/PHI Lockout</button>' +
+      '<button onclick="openVetModal()">+ Vet Treatment Lock</button>' +
+      '<button onclick="openAnimalModal()">+ Add Animal / Herd</button>' +
+      '<button onclick="openMovePaddockModal()">+ Paddock Move</button>' +
+      '<button onclick="openDairyModal()">+ Dairy Vat Batch</button>' +
+      '<button onclick="openCteModal()">+ FSMA 204 CTE</button>' +
+      '<button onclick="openFlushModal()">+ Mushroom Flush</button>' +
+      '<button onclick="openTrailModal()">+ ADA Trail Segment</button>' +
+      '<button onclick="openNoteModal()">+ Field Note</button>' +
+      '<button onclick="openBedModal()">+ Add Land Bed</button>' +
+    '</div>'
+  );
+}
+
+function openBedModal() {
+  openModal('Add Land Bed',
+    '<div class="form-field"><label>Bed Name</label><input id="fBedName" value="Bed B1" /></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Area (m2)</label><input id="fBedArea" type="number" value="30" /></div><div class="form-field"><label>Biosecurity Restricted</label><select id="fBedBio"><option value="false">No (Standard)</option><option value="true">Yes (Sterile / Restricted)</option></select></div></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitBed()">Create Bed</button></div>'
+  );
+}
+function submitBed() {
+  const name = document.getElementById('fBedName').value;
+  const area_m2 = parseFloat(document.getElementById('fBedArea').value || '30');
+  const biosecurity = document.getElementById('fBedBio').value === 'true';
+  closeModal();
+  postJson('/api/beds', { name, area_m2, biosecurity });
+}
+function deleteBed(bedId) {
+  postJson('/api/beds/delete', { bed_id: bedId });
+}
+
+function openCropModal(bedId) {
+  openModal('Add Crop Plan (Overlap & Rotation Checked)',
+    '<div class="form-row-2"><div class="form-field"><label>Bed</label><select id="fCropBed">' + bedOptions(bedId) + '</select></div><div class="form-field"><label>Plant Family</label><input id="fCropFam" value="Solanaceae" /></div></div>' +
+    '<div class="form-field"><label>Variety</label><input id="fCropVar" value="Heirloom Pepper" /></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Start Date</label><input id="fCropStart" value="2026-06-05" /></div><div class="form-field"><label>End Date</label><input id="fCropEnd" value="2026-08-25" /></div></div>' +
+    '<div class="form-field"><label><input id="fCropIc" type="checkbox" style="min-height:auto" /> Intercrop / Relay (allows bed date overlap)</label></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitCrop()">Save Crop Plan</button></div>'
+  );
+}
+function submitCrop() {
+  const payload = {
+    bed_id: document.getElementById('fCropBed').value,
+    family: document.getElementById('fCropFam').value,
+    variety: document.getElementById('fCropVar').value,
+    start_date: document.getElementById('fCropStart').value,
+    end_date: document.getElementById('fCropEnd').value,
+    is_intercrop: document.getElementById('fCropIc').checked
+  };
+  closeModal();
+  postJson('/api/crops', payload);
+}
+
+function openHarvestModal() {
+  openModal('Log Harvest (PHI Lockout Checked)',
+    '<div class="form-row-2"><div class="form-field"><label>Bed / Asset</label><select id="fHarvBed">' + bedOptions('bed-1') + '</select></div><div class="form-field"><label>Harvest Date</label><input id="fHarvDate" value="' + esc((state && state.today) || '2026-06-05') + '" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Crop Label</label><input id="fHarvCrop" value="Sungold Tomato" /></div><div class="form-field"><label>Quantity (kg)</label><input id="fHarvQty" type="number" step="0.5" value="18" /></div></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitHarvest()">Log Harvest</button></div>'
+  );
+}
+function submitHarvest() {
+  const payload = {
+    asset_id: document.getElementById('fHarvBed').value,
+    harvest_date: document.getElementById('fHarvDate').value,
+    crop_label: document.getElementById('fHarvCrop').value,
+    qty_kg: parseFloat(document.getElementById('fHarvQty').value || '10')
+  };
+  closeModal();
+  postJson('/api/harvest', payload);
+}
+function testPhi() {
+  postJson('/api/harvest', { asset_id: 'bed-2', harvest_date: '2026-06-05', crop_label: 'Lacinato Kale', qty_kg: 10 });
+}
+
+function openSprayModal(bedId) {
+  openModal('Log Spray REI / PHI Lockout',
+    '<div class="form-row-2"><div class="form-field"><label>Asset / Bed</label><select id="fSpAsset">' + bedOptions(bedId) + '</select></div><div class="form-field"><label>Product</label><input id="fSpProd" value="Organic Neem Oil" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>REI Until (ISO)</label><input id="fSpRei" value="2026-06-03" /></div><div class="form-field"><label>PHI Until (ISO)</label><input id="fSpPhi" value="2026-06-09" /></div></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger" onclick="submitSpray()">Record Spray Lockout</button></div>'
+  );
+}
+function submitSpray() {
+  const payload = {
+    asset_id: document.getElementById('fSpAsset').value,
+    product: document.getElementById('fSpProd').value,
+    rei_until: document.getElementById('fSpRei').value,
+    phi_until: document.getElementById('fSpPhi').value,
+    lat: pinLat, lon: pinLon
+  };
+  closeModal();
+  postJson('/api/sprays', payload);
+}
+
+function openVetModal(animalId) {
+  openModal('Record Veterinary Withdrawal Lock',
+    '<div class="form-row-2"><div class="form-field"><label>Animal / Flock</label><select id="fVetAnim">' + animalOptions(animalId) + '</select></div><div class="form-field"><label>Medicine</label><input id="fVetMed" value="Meloxicam" /></div></div>' +
+    '<div class="form-field"><label>Withdrawal End Date (ISO)</label><input id="fVetEnd" value="2026-06-22" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger" onclick="submitVet()">Record Vet Lock</button></div>'
+  );
+}
+function submitVet() {
+  const payload = {
+    asset_id: document.getElementById('fVetAnim').value,
+    medicine: document.getElementById('fVetMed').value,
+    withdrawal_end_date: document.getElementById('fVetEnd').value
+  };
+  closeModal();
+  postJson('/api/vet', payload);
+}
+function testVetCheck(animalId) {
+  postJson('/api/vet/check', { asset_id: animalId || 'steer-104', sale_date: (state && state.today) || '2026-06-01' });
+}
+
+function openAnimalModal() {
+  openModal('Add Animal or Herd Group',
+    '<div class="form-row-2"><div class="form-field"><label>Name</label><input id="fAnName" value="Heifer #208" /></div><div class="form-field"><label>Species</label><input id="fAnSp" value="Beef Cattle" /></div></div>' +
+    '<div class="form-field"><label>Paddock</label><input id="fAnPad" value="South Meadow 1" /></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Initial Weight (kg)</label><input id="fAnW1" type="number" value="210" /></div><div class="form-field"><label>Current Weight (kg)</label><input id="fAnW2" type="number" value="242" /></div></div>' +
+    '<div class="form-field"><label>Days Between Weighings</label><input id="fAnDays" type="number" value="30" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitAnimal()">Save Animal</button></div>'
+  );
+}
+function submitAnimal() {
+  const payload = {
+    name: document.getElementById('fAnName').value,
+    species: document.getElementById('fAnSp').value,
+    paddock: document.getElementById('fAnPad').value,
+    weight1_kg: parseFloat(document.getElementById('fAnW1').value || '0'),
+    weight2_kg: parseFloat(document.getElementById('fAnW2').value || '0'),
+    days_between: parseFloat(document.getElementById('fAnDays').value || '30')
+  };
+  closeModal();
+  postJson('/api/animals', payload);
+}
+
+function openMovePaddockModal(animalId) {
+  openModal('Log Paddock Rotation Move',
+    '<div class="form-field"><label>Animal / Flock</label><select id="fMoveAnim">' + animalOptions(animalId) + '</select></div>' +
+    '<div class="form-field"><label>Destination Paddock</label><input id="fMovePad" value="East Clover Strip 3" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitMovePaddock()">Log Move</button></div>'
+  );
+}
+function submitMovePaddock() {
+  const payload = { animal_id: document.getElementById('fMoveAnim').value, to_paddock: document.getElementById('fMovePad').value };
+  closeModal();
+  postJson('/api/animals/move', payload);
+}
+
+function openWeightModal(animalId) {
+  openModal('Log Animal Weight -> ADG',
+    '<div class="form-field"><label>Animal</label><select id="fWtAnim">' + animalOptions(animalId) + '</select></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>New Weight (kg)</label><input id="fWtKg" type="number" step="0.5" value="315" /></div><div class="form-field"><label>Days Elapsed</label><input id="fWtDays" type="number" value="14" /></div></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitWeight()">Save Weight</button></div>'
+  );
+}
+function submitWeight() {
+  const payload = {
+    animal_id: document.getElementById('fWtAnim').value,
+    new_weight_kg: parseFloat(document.getElementById('fWtKg').value || '0'),
+    days_elapsed: parseFloat(document.getElementById('fWtDays').value || '14')
+  };
+  closeModal();
+  postJson('/api/animals/weight', payload);
+}
+
+function openDairyModal() {
+  openModal('Log Dairy Vat Batch',
+    '<div class="form-row-2"><div class="form-field"><label>Vat Code</label><input id="fDaVat" value="VAT-2026-06B" /></div><div class="form-field"><label>Milk Input (kg)</label><input id="fDaMilk" type="number" value="420" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Fat %</label><input id="fDaFat" type="number" step="0.1" value="4.2" /></div><div class="form-field"><label>SNF %</label><input id="fDaSnf" type="number" step="0.1" value="8.9" /></div></div>' +
+    '<div class="form-field"><label>Protein %</label><input id="fDaProt" type="number" step="0.1" value="3.5" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitDairy()">Record Dairy Vat</button></div>'
+  );
+}
+function submitDairy() {
+  const payload = {
+    vat_code: document.getElementById('fDaVat').value,
+    milk_kg: parseFloat(document.getElementById('fDaMilk').value || '100'),
+    fat_pct: parseFloat(document.getElementById('fDaFat').value || '4.0'),
+    snf_pct: parseFloat(document.getElementById('fDaSnf').value || '8.8'),
+    protein_pct: parseFloat(document.getElementById('fDaProt').value || '3.4')
+  };
+  closeModal();
+  postJson('/api/dairy', payload);
+}
+
+function openCteModal() {
+  openModal('Record FSMA 204 Critical Tracking Event (CTE)',
+    '<div class="form-row-2"><div class="form-field"><label>CTE Type</label><select id="fCteType"><option>HARVEST</option><option>COOLING</option><option>INITIAL_PACKING</option><option>TRANSFORMATION</option><option>SHIPPING</option><option>RECEIVING</option></select></div><div class="form-field"><label>Lot</label><select id="fCteLot">' + lotOptions(selectedLotId) + '</select></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Event Date</label><input id="fCteDate" value="' + esc((state && state.today) || '2026-06-01') + '" /></div><div class="form-field"><label>Location ID</label><input id="fCteLoc" value="loc-farm-1" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Quantity</label><input id="fCteQty" type="number" step="0.1" value="12.5" /></div><div class="form-field"><label>Unit</label><input id="fCteUnit" value="kg" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Ref Doc Type</label><input id="fCteDocT" value="BOL" /></div><div class="form-field"><label>Ref Doc #</label><input id="fCteDocN" value="BOL-2026-061" /></div></div>' +
+    '<div class="form-field"><label>Notes</label><input id="fCteNotes" value="Cold-chain verified 4C" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitCte()">Record CTE</button></div>'
+  );
+}
+function submitCte() {
+  const payload = {
+    cte_type: document.getElementById('fCteType').value,
+    lot_id: document.getElementById('fCteLot').value,
+    location_id: document.getElementById('fCteLoc').value,
+    event_date: document.getElementById('fCteDate').value,
+    qty: parseFloat(document.getElementById('fCteQty').value || '1'),
+    unit: document.getElementById('fCteUnit').value,
+    ref_doc_type: document.getElementById('fCteDocT').value,
+    ref_doc_num: document.getElementById('fCteDocN').value,
+    notes: document.getElementById('fCteNotes').value
+  };
+  closeModal();
+  postJson('/api/fsma/cte', payload);
+}
+
+function openFlushModal() {
+  openModal('Log Mushroom Flush Harvest',
+    '<div class="form-field"><label>Fruiting Lot</label><select id="fFlLot">' + lotOptions(selectedLotId) + '</select></div>' +
+    '<div class="form-field"><label>Fresh Weight (kg)</label><input id="fFlKg" type="number" step="0.05" value="0.35" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitFlush()">Log Flush</button></div>'
+  );
+}
+function submitFlush() {
+  const payload = { lot_id: document.getElementById('fFlLot').value, fresh_kg: parseFloat(document.getElementById('fFlKg').value || '0.35') };
+  closeModal();
+  postJson('/api/dag/flush', payload);
+}
+
+function openTrailModal() {
+  openModal('Add ADA Visitor Trail Segment',
+    '<div class="form-field"><label>Trail Name</label><input id="fTrName" value="South Orchard ADA Loop" /></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Length (m)</label><input id="fTrLen" type="number" value="140" /></div><div class="form-field"><label>Max Grade % (<=8% ADA)</label><input id="fTrGrade" type="number" step="0.1" value="5.2" /></div></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger sm" onclick="closeModal();postJson(\\'/api/trails\\',{name:\\'Steep Ridge\\',length_m:90,grade_pct:10.5,lat:pinLat,lon:pinLon})">Test >8% Block</button><button class="primary" onclick="submitTrail()">Save Trail</button></div>'
+  );
+}
+function submitTrail() {
+  const payload = {
+    name: document.getElementById('fTrName').value,
+    length_m: parseFloat(document.getElementById('fTrLen').value || '100'),
+    grade_pct: parseFloat(document.getElementById('fTrGrade').value || '5.0'),
+    lat: pinLat, lon: pinLon
+  };
+  closeModal();
+  postJson('/api/trails', payload);
+}
+
+function openNoteModal() {
+  openModal('Add Field Note',
+    '<div class="form-field"><label>Observation / Field Note (' + esc(mode) + ' mode)</label><textarea id="fNoteBody" placeholder="Drip pressure checked, canopy looks vigorous..."></textarea></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitNote()">Save Field Note</button></div>'
+  );
+}
+function submitNote() {
+  const note = document.getElementById('fNoteBody').value.trim();
+  if (!note) return;
+  closeModal();
+  postJson('/api/notes', { mode, note });
+}
+"""
+}
+
+priv fn js_plans_and_commerce() -> str {
+    """
+function parseIsoDayNum(s) {
+  const d = Date.parse(String(s || '') + 'T00:00:00Z');
+  return isNaN(d) ? Date.parse('2026-06-01T00:00:00Z') / 86400000 : d / 86400000;
+}
+
+function buildCropGanttSvg() {
+  if (!state) return '';
+  const beds = state.beds || [];
+  const crops = state.crops || [];
+  const lockouts = state.lockouts || [];
+  const minD = parseIsoDayNum('2026-04-01');
+  const maxD = parseIsoDayNum('2026-10-01');
+  const span = Math.max(30, maxD - minD);
+  const leftW = 138, chartW = 720, totalW = leftW + chartW + 24;
+  const rowH = 44, topH = 30, totalH = topH + Math.max(1, beds.length) * rowH + 14;
+  const dark = document.body.classList.contains('amoled');
+  const ink = dark ? '#e5f2e8' : '#1b2c20';
+  const grid = dark ? '#243529' : '#d2dfd5';
+  const famColors = { Solanaceae: '#dc2626', Lamiaceae: '#16a34a', Brassicaceae: '#2563eb', Asteraceae: '#9333ea', Fabaceae: '#ca8a04' };
+
+  const xOf = ds => leftW + Math.max(0, Math.min(1, (parseIsoDayNum(ds) - minD) / span)) * chartW;
+  let svg = '<svg viewBox="0 0 ' + totalW + ' ' + totalH + '" style="min-width:740px;width:100%;height:auto;display:block">';
+
+  ['2026-04-01','2026-05-01','2026-06-01','2026-07-01','2026-08-01','2026-09-01','2026-10-01'].forEach((ms, i) => {
+    const lbls = ['Apr','May','Jun','Jul','Aug','Sep','Oct'];
+    const mx = xOf(ms);
+    svg += '<line x1="' + mx.toFixed(1) + '" y1="' + topH + '" x2="' + mx.toFixed(1) + '" y2="' + (totalH - 8) + '" stroke="' + grid + '" stroke-dasharray="3,3" />';
+    svg += '<text x="' + (mx + 4).toFixed(1) + '" y="19" fill="' + ink + '" font-size="11" font-weight="700">' + lbls[i] + '</text>';
+  });
+
+  const todayX = xOf(state.today || '2026-06-01');
+  svg += '<line x1="' + todayX.toFixed(1) + '" y1="' + topH + '" x2="' + todayX.toFixed(1) + '" y2="' + (totalH - 8) + '" stroke="#f59e0b" stroke-width="2" />';
+
+  beds.forEach((b, idx) => {
+    const y = topH + idx * rowH;
+    svg += '<line x1="0" y1="' + (y + rowH) + '" x2="' + totalW + '" y2="' + (y + rowH) + '" stroke="' + grid + '" />';
+    svg += '<text x="10" y="' + (y + 25) + '" fill="' + ink + '" font-size="11.5" font-weight="700">' + esc(b.name.slice(0, 16)) + '</text>';
+
+    crops.filter(c => c.bed_id === b.id).forEach(c => {
+      const x1 = xOf(c.start_date), x2 = Math.max(x1 + 26, xOf(c.end_date));
+      const col = famColors[c.family] || '#1b6b32';
+      const by = c.is_intercrop ? (y + 22) : (y + 6);
+      const bh = c.is_intercrop ? 16 : 20;
+      svg += '<rect x="' + x1.toFixed(1) + '" y="' + by + '" width="' + (x2 - x1).toFixed(1) + '" height="' + bh + '" rx="5" fill="' + col + '" opacity="' + (c.is_intercrop ? '0.82' : '0.94') + '"' + (c.is_intercrop ? ' stroke="#fff" stroke-dasharray="3,2"' : '') + ' />';
+      svg += '<text x="' + (x1 + 6).toFixed(1) + '" y="' + (by + bh - 5) + '" fill="#ffffff" font-size="10" font-weight="700">' + esc(c.variety) + (c.rotation_warning ? ' [!]' : '') + '</text>';
+    });
+
+    lockouts.filter(lk => lk.asset_id === b.id).forEach(lk => {
+      const lx1 = xOf(lk.occurred_at), lx2 = Math.max(lx1 + 16, xOf(lk.phi_until));
+      svg += '<rect x="' + lx1.toFixed(1) + '" y="' + (y + 2) + '" width="' + (lx2 - lx1).toFixed(1) + '" height="' + (rowH - 4) + '" fill="rgba(220,38,38,0.34)" stroke="#ef4444" stroke-width="1.5" />';
+      svg += '<text x="' + (lx1 + 3).toFixed(1) + '" y="' + (y + 13) + '" fill="#fecaca" font-size="9" font-weight="800">REI/PHI</text>';
+    });
+  });
+
+  svg += '</svg>';
+  return svg;
+}
+
+function buildDagSvg() {
+  if (!state) return '';
+  const lots = state.lots || [];
+  const edges = state.edges || [];
+  const stageCol = { LIQUID_CULTURE: 0, GRAIN_SPAWN: 1, FRUITING: 2, COLLECTED: 1, PACKED: 2 };
+  const cols = [[], [], []];
+  lots.forEach(l => {
+    const c = stageCol[l.stage] != null ? stageCol[l.stage] : 2;
+    cols[c].push(l);
+  });
+  const pos = {};
+  const maxRows = Math.max(1, cols[0].length, cols[1].length, cols[2].length);
+  const w = 680, h = Math.max(250, maxRows * 74 + 44);
+  const colX = [24, 240, 466];
+  cols.forEach((arr, ci) => {
+    arr.forEach((l, ri) => {
+      pos[l.id] = { x: colX[ci], y: 26 + ri * 70, lot: l };
+    });
+  });
+  const dark = document.body.classList.contains('amoled');
+  const cardBg = dark ? '#111a14' : '#ffffff';
+  const ink = dark ? '#eef7f0' : '#111c14';
+
+  let svg = '<svg viewBox="0 0 ' + w + ' ' + h + '" style="min-width:620px;width:100%;height:auto;display:block">';
+  edges.forEach(e => {
+    const a = pos[e.parent_id], b = pos[e.child_id];
+    if (!a || !b) return;
+    const x1 = a.x + 178, y1 = a.y + 26, x2 = b.x, y2 = b.y + 26;
+    const mx = (x1 + x2) / 2;
+    svg += '<path d="M ' + x1 + ' ' + y1 + ' C ' + mx + ' ' + y1 + ', ' + mx + ' ' + y2 + ', ' + x2 + ' ' + y2 + '" fill="none" stroke="#4ade80" stroke-width="2" opacity="0.75" />';
+    svg += '<circle cx="' + x2 + '" cy="' + y2 + '" r="3.5" fill="#4ade80" />';
+  });
+
+  lots.forEach(l => {
+    const p = pos[l.id];
+    const isSel = selectedLotId === l.id;
+    const bad = l.health !== 'clean';
+    const stroke = isSel ? '#f59e0b' : (bad ? '#ef4444' : '#2ea043');
+    const be = l.dry_substrate_kg > 0 ? 'BE ' + ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(0) + '%' : (l.qty + ' ' + l.unit);
+    svg += '<g class="dag-node" onclick="selectDagLot(\\'' + esc(l.id) + '\\')">';
+    svg += '<rect x="' + p.x + '" y="' + p.y + '" width="178" height="52" rx="8" fill="' + cardBg + '" stroke="' + stroke + '" stroke-width="' + (isSel ? '3' : '1.6') + '" />';
+    svg += '<text x="' + (p.x + 9) + '" y="' + (p.y + 19) + '" fill="' + ink + '" font-size="11" font-weight="800">' + esc(l.tlc.slice(0, 20)) + '</text>';
+    svg += '<text x="' + (p.x + 9) + '" y="' + (p.y + 35) + '" fill="' + (bad ? '#ef4444' : '#6b8572') + '" font-size="9.5">' + esc(l.stage) + ' · ' + esc(l.health) + '</text>';
+    svg += '<text x="' + (p.x + 170) + '" y="' + (p.y + 44) + '" fill="#2ea043" font-size="10" font-weight="800" text-anchor="end">' + esc(be) + '</text>';
+    svg += '</g>';
+  });
+  svg += '</svg>';
+  return svg;
+}
+
+function selectDagLot(id) {
+  selectedLotId = id;
+  renderPlansView();
+}
+
+function renderPlansView() {
+  if (!state) return;
+  const ganttEl = document.getElementById('ganttSvgWrap');
+  if (ganttEl) ganttEl.innerHTML = buildCropGanttSvg();
+
+  const benchEl = document.getElementById('benchList');
+  if (benchEl) {
+    benchEl.innerHTML = (state.benches || []).map(b => {
+      const pct = b.capacity_cm2 > 0 ? Math.min(100, (b.used_cm2 / b.capacity_cm2) * 100) : 0;
+      const cls = pct > 95 ? 'err' : (pct > 80 ? 'warn' : '');
+      return '<div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><strong>' + esc(b.bench_name) + ' · ' + esc(b.week) + '</strong><span><strong>' + esc(Math.round(b.used_cm2)) + ' / ' + esc(Math.round(b.capacity_cm2)) + ' cm2</strong> (' + esc(pct.toFixed(1)) + '%)</span></div><div class="muted">' + esc(b.crop_label) + '</div><div class="bar-track"><div class="bar-fill ' + cls + '" style="width:' + pct.toFixed(1) + '%"></div></div></div>';
+    }).join('') || '<div class="muted">No bench allocations.</div>';
+  }
+
+  const flEl = document.getElementById('flowerList');
+  if (flEl) {
+    flEl.innerHTML = (state.cut_flowers || []).map(cf => {
+      const pct = cf.planned_stems > 0 ? ((cf.harvested_stems / cf.planned_stems) * 100).toFixed(0) : '0';
+      return '<div class="list-item"><div><strong>' + esc(cf.variety) + '</strong> <span class="muted">(' + esc(cf.date) + ')</span></div><div><span class="badge ' + (Number(pct) >= 85 ? 'ok' : 'warn') + '">' + esc(cf.harvested_stems) + ' / ' + esc(cf.planned_stems) + ' stems (' + esc(pct) + '%)</span></div></div>';
+    }).join('') || '<div class="muted">No cut-flower logs yet.</div>';
+  }
+
+  const fibEl = document.getElementById('fiberPipeline');
+  if (fibEl) {
+    const stages = ['HARVESTED_STALK', 'RETTING', 'BALED_STORAGE', 'DECORTICATED', 'GRADED_SALEABLE'];
+    fibEl.innerHTML = (state.fibers || []).map(f => {
+      const pills = stages.map((st, idx) =>
+        '<div class="step-pill ' + (idx < f.stage_idx ? 'done' : (idx === f.stage_idx ? 'curr' : '')) + '">' + esc(st) + '</div>'
+      ).join('');
+      return '<div style="padding:10px;border:1px solid var(--border);border-radius:9px;margin-bottom:8px">' +
+        '<div class="row" style="justify-content:space-between"><strong class="mono">' + esc(f.tlc) + '</strong><span class="badge info">Input ' + esc(f.input_kg) + 'kg · Bast ' + esc(f.bast_kg) + 'kg · Tow ' + esc(f.tow_kg) + 'kg · Hurd ' + esc(f.hurd_kg) + 'kg</span></div>' +
+        '<div class="stepper">' + pills + '</div>' +
+        (f.warning ? '<div class="badge warn">' + esc(f.warning) + '</div>' : '') +
+        '<div class="row mt8"><input id="fibMoist_' + esc(f.id) + '" type="number" step="0.1" value="14.8" style="max-width:110px" title="Moisture %" /><button class="primary sm" data-id="' + esc(f.id) + '" onclick="advanceFiberLot(this.dataset.id)">Advance / Decorticate</button></div>' +
+      '</div>';
+    }).join('') || '<div class="muted">No bast fiber lots.</div>';
+  }
+
+  const dagWrap = document.getElementById('dagSvgWrap');
+  if (dagWrap) dagWrap.innerHTML = buildDagSvg();
+
+  const lotDetail = document.getElementById('dagLotDetail');
+  if (lotDetail) {
+    const lot = (state.lots || []).find(l => l.id === selectedLotId) || (state.lots || [])[0];
+    if (lot) {
+      selectedLotId = lot.id;
+      const be = lot.dry_substrate_kg > 0 ? ((lot.fresh_harvest_kg / lot.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
+      lotDetail.innerHTML =
+        '<div class="row" style="justify-content:space-between"><strong class="mono">' + esc(lot.tlc) + '</strong><span class="badge ' + (lot.health === 'clean' ? 'ok' : 'err') + '">' + esc(lot.health) + '</span></div>' +
+        '<div class="muted mt8">' + esc(lot.taxon) + ' · ' + esc(lot.stage) + ' · Gen ' + esc(lot.clonal_gen) + '</div>' +
+        '<div class="prop-grid">' +
+          '<div class="prop-cell"><label>Biological Eff.</label><strong>' + esc(be) + '</strong></div>' +
+          '<div class="prop-cell"><label>Flushes / Harvest</label><strong>' + esc(lot.flushes) + ' · ' + esc(lot.fresh_harvest_kg.toFixed(2)) + ' kg</strong></div>' +
+          '<div class="prop-cell"><label>Substrate</label><strong>' + esc(lot.substrate_recipe) + '</strong></div>' +
+          '<div class="prop-cell"><label>Qty</label><strong>' + esc(lot.qty) + ' ' + esc(lot.unit) + '</strong></div>' +
+        '</div>' +
+        '<div class="row">' +
+          '<button class="primary sm" onclick="expandSelectedLot()">Split / Expand</button>' +
+          '<button class="sm" onclick="postJson(\\'/api/dag/flush\\',{lot_id:selectedLotId,fresh_kg:0.35})">+0.35kg Flush</button>' +
+          '<button class="danger sm" onclick="postJson(\\'/api/dag/contaminate\\',{lot_id:selectedLotId})">Flag Contam</button>' +
+        '</div>' +
+        '<div class="row mt8">' +
+          '<button class="sm" onclick="openZplModal(selectedLotId)">WOLS 1.5 ZPL</button>' +
+          '<a class="btn sm" href="/api/fsma/recall?lot_id=' + encodeURIComponent(lot.id) + '" target="_blank">FSMA 24h Recall CSV</a>' +
+          '<button class="sm" onclick="mergeEggLots()">M:1 Egg Merge</button>' +
+        '</div>';
+    }
+  }
+}
+
+function addBenchAlloc(cm2) {
+  postJson('/api/benches', { bench_name: 'Prop Bench 1', capacity_cm2: 28800, add_cm2: cm2, crop_label: 'Plugs', week: '2026-W22' });
+}
+
+function reconcileFlowers() {
+  const variety = (document.getElementById('flVar') && document.getElementById('flVar').value) || 'Cafe Dahlia';
+  const planned_stems = parseInt((document.getElementById('flPlan') && document.getElementById('flPlan').value) || '200', 10);
+  const harvested_stems = parseInt((document.getElementById('flHarv') && document.getElementById('flHarv').value) || '185', 10);
+  postJson('/api/flowers/reconcile', { variety, planned_stems, harvested_stems });
+}
+
+function advanceFiberLot(fid) {
+  const inp = document.getElementById('fibMoist_' + fid);
+  const moisture_pct = parseFloat((inp && inp.value) || '14.8');
+  postJson('/api/fiber/advance', { fiber_id: fid, moisture_pct });
+}
+
+function expandSelectedLot() {
+  const newTlc = 'WOLS-BLK-EXP-' + String(Date.now()).slice(-4);
+  postJson('/api/dag/expand', { parent_id: selectedLotId, tlc: newTlc });
+}
+
+function mergeEggLots() {
+  postJson('/api/dag/merge', {
+    parent_ids: ['egg-a', 'egg-b'],
+    new_tlc: 'FSMA-EGG-PACK-' + String(Date.now()).slice(-5),
+    domain: 'livestock', taxon: 'Gallus gallus', stage: 'PACKED', unit: 'eggs'
+  });
+}
+
+async function openZplModal(lotId) {
+  try {
+    const r = await fetch('/api/zpl?id=' + encodeURIComponent(lotId || selectedLotId));
+    const txt = await r.text();
+    openModal('WOLS 1.5 Thermal ZPL Label (' + (lotId || selectedLotId) + ')',
+      '<pre class="code-out" id="zplModalText">' + esc(txt) + '</pre>' +
+      '<div class="row mt12" style="justify-content:flex-end"><button onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById(\\'zplModalText\\').textContent);banner(\\'Copied ZPL to clipboard\\',false)">Copy ZPL</button><button class="primary" onclick="closeModal()">Close</button></div>'
+    );
+  } catch (e) {
+    banner('Failed to fetch ZPL: ' + e.message, true);
+  }
+}
+
+function renderCommerceView() {
+  if (!state) return;
+  const items = (state.csa || []).filter(i => commerceShowAll || modeLabel(i.mode).toLowerCase() === mode);
+  const skuEl = document.getElementById('csaCatalogGrid');
+  if (skuEl) {
+    skuEl.innerHTML = items.map(i => {
+      const pct = i.qty_total > 0 ? Math.min(100, (i.qty_available / i.qty_total) * 100) : 0;
+      const cls = pct < 20 ? 'err' : (pct < 45 ? 'warn' : '');
+      return '<div class="card" style="margin:0"><div class="card-head"><h3>' + esc(i.title) + '</h3><span class="badge ' + (modeLabel(i.mode) === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(modeLabel(i.mode)) + '</span></div>' +
+        '<div class="row" style="justify-content:space-between"><span class="muted">' + esc(i.item_type) + ' · Cutoff ' + esc(i.cutoff_date) + '</span><strong>' + esc(fmtMoney(i.price_cents)) + '</strong></div>' +
+        '<div class="muted mt8">Available: <strong>' + esc(i.qty_available) + ' / ' + esc(i.qty_total) + '</strong></div>' +
+        '<div class="bar-track"><div class="bar-fill ' + cls + '" style="width:' + pct.toFixed(0) + '%"></div></div>' +
+        '<div class="row mt12"><button class="primary sm" data-id="' + esc(i.id) + '" onclick="postJson(\\'/api/csa/reserve\\',{item_id:this.dataset.id,member:\\'Web Operator\\',qty:1})">Reserve -1</button><button class="sm" data-id="' + esc(i.id) + '" onclick="postJson(\\'/api/csa/restock\\',{item_id:this.dataset.id,qty:5})">+5 Restock</button></div></div>';
+    }).join('') || '<div class="muted">No SKUs in ' + esc(mode) + ' mode. Click "Show All Modes" or "+ Add SKU".</div>';
+  }
+
+  const holdsEl = document.getElementById('holdsTableWrap');
+  if (holdsEl) {
+    const holds = state.holds || [];
+    holdsEl.innerHTML = holds.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Member</th><th>SKU</th><th>Qty</th><th>Expires Min</th><th>Status</th></tr></thead><tbody>' +
+        holds.map(h => '<tr><td>' + esc(h.member) + '</td><td class="mono">' + esc(h.item_id) + '</td><td>' + esc(h.qty) + '</td><td class="mono">' + esc(h.expires_epoch_min) + '</td><td><span class="badge ' + (h.confirmed ? 'ok' : 'warn') + '">' + (h.confirmed ? 'Confirmed' : '15m Hold') + '</span></td></tr>').join('') +
+        '</tbody></table></div>'
+      : '<div class="muted">No active 15-minute cart holds. Reserve a SKU to create one.</div>';
+  }
+
+  const swapsEl = document.getElementById('swapsList');
+  if (swapsEl) {
+    swapsEl.innerHTML = (state.swaps || []).map(s =>
+      '<div class="list-item"><span><strong>' + esc(s.member) + '</strong>: ' + esc(s.from_item) + ' -> ' + esc(s.to_item) + '</span><span class="muted mono">' + esc(s.requested_date) + '</span></div>'
+    ).join('') || '<div class="muted">No member swaps logged yet.</div>';
+  }
+
+  const packEl = document.getElementById('packListTable');
+  if (packEl) {
+    packEl.innerHTML = '<div class="table-wrap"><table><thead><tr><th>Member</th><th>Depot</th><th>Base Share</th><th>Add-ons</th><th>Swaps</th></tr></thead><tbody>' +
+      (state.pack_rows || []).map(r =>
+        '<tr><td><strong>' + esc(r.member) + '</strong></td><td>' + esc(r.depot) + '</td><td>' + esc(r.base_share) + '</td><td>' + esc(r.addons) + '</td><td>' + esc(r.swaps) + '</td></tr>'
+      ).join('') + '</tbody></table></div>';
+  }
+
+  const recSel = document.getElementById('pbItem');
+  if (recSel && !recSel.options.length) {
+    recSel.innerHTML = (state.csa || []).map(i => '<option value="' + esc(i.id) + '">' + esc(i.title) + ' (' + esc(i.id) + ')</option>').join('');
+  }
+}
+
+function openAddSkuModal() {
+  openModal('Add CSA / Agritourism SKU',
+    '<div class="form-field"><label>Title</label><input id="fSkuTitle" value="' + (mode === 'agritourism' ? 'Sunset Herb Workshop' : 'Mushroom Chef Box') + '" /></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Item Type</label><select id="fSkuType"><option value="csa_share">csa_share</option><option value="addon">addon</option><option value="tour_slot">tour_slot</option><option value="upick_slot">upick_slot</option></select></div><div class="form-field"><label>Mode</label><select id="fSkuMode"><option value="production"' + (mode === 'production' ? ' selected' : '') + '>production</option><option value="agritourism"' + (mode === 'agritourism' ? ' selected' : '') + '>agritourism</option></select></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Total Qty</label><input id="fSkuQty" type="number" value="20" /></div><div class="form-field"><label>Price (cents)</label><input id="fSkuPrice" type="number" value="2800" /></div></div>' +
+    '<div class="form-field"><label>Cutoff Date</label><input id="fSkuCut" value="2026-06-08" /></div>' +
+    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitAddSku()">Create SKU</button></div>'
+  );
+}
+function submitAddSku() {
+  const payload = {
+    title: document.getElementById('fSkuTitle').value,
+    item_type: document.getElementById('fSkuType').value,
+    mode: document.getElementById('fSkuMode').value,
+    qty_total: parseInt(document.getElementById('fSkuQty').value || '10', 10),
+    price_cents: parseInt(document.getElementById('fSkuPrice').value || '1500', 10),
+    cutoff_date: document.getElementById('fSkuCut').value
+  };
+  closeModal();
+  postJson('/api/csa/items', payload);
+}
+
+function submitSwap() {
+  postJson('/api/csa/swap', {
+    member: document.getElementById('swMember').value,
+    from_item: document.getElementById('swFrom').value,
+    to_item: document.getElementById('swTo').value,
+    cutoff_date: document.getElementById('swCut').value
+  });
+}
+
+async function fetchCommerceCatalog() {
+  const r = await fetch('/api/commerce/catalog', { headers: getAuthHeaders() });
+  const d = await r.json().catch(() => []);
+  commerceCatalog = d;
+  const out = document.getElementById('pbCatalogOut');
+  if (out) out.textContent = JSON.stringify(d, null, 2);
+  banner('Loaded ' + (Array.isArray(d) ? d.length : 0) + ' PocketBase edge catalog SKU(s)', false);
+}
+
+async function submitCommerceReconcile() {
+  const payload = {
+    order_id: document.getElementById('pbOrderId').value.trim(),
+    item_id: document.getElementById('pbItem').value,
+    member: document.getElementById('pbMember').value.trim(),
+    depot: document.getElementById('pbDepot').value.trim() || 'Farm Stand',
+    qty: parseInt(document.getElementById('pbQty').value || '1', 10)
+  };
+  const res = await postJson('/api/commerce/reconcile', payload);
+  const out = document.getElementById('pbCatalogOut');
+  if (out && res) out.textContent = JSON.stringify(res, null, 2);
+}
+"""
+}
+
+priv fn js_agent_and_compliance() -> str {
+    """
+function getActiveThreadMessages() {
+  if (!localThreads[activeThreadId]) {
+    const serverTh = state && (state.threads || []).find(t => t.id === activeThreadId);
+    localThreads[activeThreadId] = serverTh
+      ? (serverTh.messages || []).map(m => ({ role: m.role, text: m.text, meta: m.meta || '' }))
+      : [{ role: 'assistant', text: 'New Founder Agent thread started. Try /status, /skills, /memory spinosad, or select a BYOK provider.', meta: 'offline-engine' }];
+  }
+  return localThreads[activeThreadId];
+}
+
+function createNewThread() {
+  const id = 't-' + String(Date.now()).slice(-5);
+  localThreads[id] = [{ role: 'assistant', text: 'Thread ' + id + ' ready (' + mode + ' mode).', meta: 'session' }];
+  activeThreadId = id;
+  renderAgentView();
+}
+
+function renderAgentView() {
+  if (!state) return;
+  const threadIds = (state.threads || []).map(t => ({ id: t.id, title: t.title }));
+  Object.keys(localThreads).forEach(tid => {
+    if (!threadIds.find(x => x.id === tid)) threadIds.push({ id: tid, title: 'Session ' + tid });
+  });
+  const thBar = document.getElementById('threadBar');
+  if (thBar) {
+    thBar.innerHTML = threadIds.map(t =>
+      '<button class="tab-btn ' + (activeThreadId === t.id ? 'active' : '') + '" data-id="' + esc(t.id) + '" onclick="activeThreadId=this.dataset.id;renderAgentView()">' + esc(t.title) + '</button>'
+    ).join('') + '<button class="sm" onclick="createNewThread()">+ Thread</button>';
+  }
+
+  const stream = document.getElementById('chatStream');
+  if (stream) {
+    const msgs = getActiveThreadMessages();
+    stream.innerHTML = msgs.map(m =>
+      '<div class="msg-bubble ' + (m.role === 'user' ? 'user' : 'assistant') + '">' + esc(m.text) +
+      (m.meta ? '<div class="msg-meta">' + esc(m.meta) + '</div>' : '') + '</div>'
+    ).join('');
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  const bm = document.getElementById('btnTabMem');
+  const bs = document.getElementById('btnTabSkills');
+  const pm = document.getElementById('panelMemory');
+  const ps = document.getElementById('panelSkills');
+  if (bm) bm.className = 'tab-btn ' + (agentSideTab === 'memory' ? 'active' : '');
+  if (bs) bs.className = 'tab-btn ' + (agentSideTab === 'skills' ? 'active' : '');
+  if (pm) pm.style.display = agentSideTab === 'memory' ? 'block' : 'none';
+  if (ps) ps.style.display = agentSideTab === 'skills' ? 'block' : 'none';
+
+  renderMemoryList();
+  renderSkillsList();
+}
+
+function renderMemoryList() {
+  const box = document.getElementById('memoryList');
+  if (!box) return;
+  const rows = memoryResults != null ? memoryResults : ((state && state.memories) || []);
+  box.innerHTML = rows.length
+    ? rows.map(m => '<div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><span class="badge info">' + esc(m.category) + '</span><span class="muted mono">' + esc(m.created_at) + '</span></div><div class="mt8" style="font-size:12.2px">' + esc(m.content) + '</div></div>').join('')
+    : '<div class="muted">No matching farm memories found.</div>';
+}
+
+async function loadMemory(q) {
+  try {
+    const r = await fetch('/api/memory?q=' + encodeURIComponent(q || ''), { headers: getAuthHeaders() });
+    if (r.ok) {
+      memoryResults = await r.json();
+    } else {
+      memoryResults = (state && state.memories) || [];
+    }
+  } catch (e) {
+    memoryResults = (state && state.memories) || [];
+  }
+  renderMemoryList();
+}
+
+async function saveMemoryNote() {
+  const cat = document.getElementById('memCat').value || 'farm_fact';
+  const content = document.getElementById('memContent').value.trim();
+  if (!content) return;
+  const res = await postJson('/api/memory', { category: cat, content });
+  if (res) {
+    document.getElementById('memContent').value = '';
+    loadMemory('');
+  }
+}
+
+async function loadSkills(silent) {
+  try {
+    const r = await fetch('/api/skills', { headers: getAuthHeaders() });
+    if (r.ok) skillsCache = await r.json();
+  } catch (e) {
+    if (!silent) banner('Failed to load /api/skills: ' + e.message, true);
+  }
+  renderSkillsList();
+}
+
+function renderSkillsList() {
+  const box = document.getElementById('skillsList');
+  if (!box) return;
+  if (!skillsCache || !skillsCache.length) {
+    box.innerHTML = '<div class="muted">Click Refresh to load embedded SKILL.md library from /api/skills.</div>';
+    return;
+  }
+  box.innerHTML = skillsCache.map((sk, idx) =>
+    '<div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><strong>' + esc(sk.name) + '</strong><button class="sm" onclick="useSkillPrompt(' + idx + ')">Run /skills</button></div>' +
+    '<div class="muted mt8">' + esc(sk.description || '') + '</div>' +
+    '<details class="mt8"><summary class="muted" style="cursor:pointer">View SKILL.md</summary><pre class="code-out">' + esc(sk.body || '') + '</pre></details></div>'
+  ).join('');
+}
+
+function useSkillPrompt(idx) {
+  const sk = (skillsCache || [])[idx];
+  if (!sk) return;
+  const inp = document.getElementById('agentIn');
+  if (inp) { inp.value = '/skills ' + sk.name; runAgent(); }
+}
+
+function sendSlashChip(cmd) {
+  const inp = document.getElementById('agentIn');
+  if (inp) { inp.value = cmd; runAgent(); }
+}
+
+function testHitlTool() {
+  postJson('/api/agent/tool', {
+    name: 'memory_save',
+    args_json: JSON.stringify({ category: 'ops', content: 'Verified drip manifold and greenhouse vents via HITL' }),
+    mode
+  });
+}
+
+async function approveHitl() {
+  if (!pendingHitl || !pendingHitl.approval_id) return;
+  const ticket = pendingHitl;
+  pendingHitl = null;
+  document.getElementById('hitlModal').style.display = 'none';
+  const res = await postJson('/api/agent/approve', { approval_id: ticket.approval_id });
+  getActiveThreadMessages().push({ role: 'assistant', text: '[HITL APPROVED ' + ticket.approval_id + '] ' + (res ? res.message : 'Blocked'), meta: 'hitl-approved' });
+  renderAgentView();
+}
+
+async function denyHitl() {
+  const ticket = pendingHitl;
+  pendingHitl = null;
+  document.getElementById('hitlModal').style.display = 'none';
+  if (ticket && ticket.approval_id) {
+    await postJson('/api/agent/deny', { approval_id: ticket.approval_id });
+  }
+  getActiveThreadMessages().push({ role: 'assistant', text: '[HITL DENIED BY OPERATOR]', meta: 'hitl-denied' });
+  renderAgentView();
+}
+
+async function runAgent() {
+  const inp = document.getElementById('agentIn');
+  const prompt = (inp && inp.value || '').trim();
+  if (!prompt) return;
+  const prov = (document.getElementById('prov') && document.getElementById('prov').value) || 'offline';
+  const msgs = getActiveThreadMessages();
+  msgs.push({ role: 'user', text: prompt, meta: prov + ' · ' + mode });
+  if (inp) inp.value = '';
+  renderAgentView();
+
+  if (prov === 'offline' || prompt.startsWith('/')) {
+    const r = await fetch('/api/agent', {
+      method: 'POST', headers: getAuthHeaders(),
+      body: JSON.stringify({ prompt, mode })
+    });
+    const d = await r.json().catch(() => ({ reply: 'HTTP ' + r.status }));
+    msgs.push({ role: 'assistant', text: d.reply || JSON.stringify(d), meta: 'blood-offline-agent' });
+    renderAgentView();
+    return;
+  }
+
+  const endpoints = {
+    local: 'http://127.0.0.1:8080/v1/chat/completions',
+    ollama: 'http://127.0.0.1:11434/v1/chat/completions',
+    groq: 'https://api.groq.com/openai/v1/chat/completions',
+    openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+    openai: 'https://api.openai.com/openai/v1/chat/completions'
+  };
+  const models = {
+    local: 'qwen3-8b-q4km', ollama: 'qwen2.5:7b',
+    groq: 'llama-3.3-70b-versatile', openrouter: 'meta-llama/llama-3.3-70b-instruct:free', openai: 'gpt-4o-mini'
+  };
+  const key = (document.getElementById('llmKey') && document.getElementById('llmKey').value.trim()) || '';
+  localStorage.setItem('agrios_byok_key', key);
+  const headers = { 'Content-Type': 'application/json' };
+  if (key) headers['Authorization'] = 'Bearer ' + key;
+  try {
+    const res = await fetch(endpoints[prov], {
+      method: 'POST', headers,
+      body: JSON.stringify({
+        model: models[prov], n: 1, temperature: 0.25,
+        messages: [
+          { role: 'system', content: 'You are AgriOS Founder Brain (' + mode + ' mode). Respond concisely or emit <tool_call>{"name":"...","arguments":{...}}</tool_call>.' },
+          { role: 'user', content: prompt }
+        ]
+      })
+    });
+    const j = await res.json();
+    const txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || JSON.stringify(j);
+    msgs.push({ role: 'assistant', text: txt, meta: prov });
+    renderAgentView();
+    const m = txt.match(/<tool_call>([\\s\\S]*?)<\\/tool_call>/);
+    if (m) {
+      const parsed = JSON.parse(m[1]);
+      await postJson('/api/agent/tool', { name: parsed.name, args_json: JSON.stringify(parsed.arguments || {}), mode });
+    }
+  } catch (e) {
+    msgs.push({ role: 'assistant', text: 'BYOK error: ' + e.message, meta: 'error' });
+    renderAgentView();
+  }
+}
+
+// ---------- COMPLIANCE, SYNC & SETTINGS ----------
+async function loadMetrics() {
+  try {
+    const r = await fetch('/api/metrics', { headers: getAuthHeaders() });
+    if (r.ok) metricsData = await r.json();
+  } catch (e) {}
+  renderComplianceView();
+}
+
+async function previewRecallCsv() {
+  const sel = document.getElementById('recallLotSel');
+  const lotId = (sel && sel.value) || 'jar-1';
+  const r = await fetch('/api/fsma/recall?lot_id=' + encodeURIComponent(lotId), { headers: getAuthHeaders() });
+  recallCsvText = await r.text();
+  const pre = document.getElementById('recallCsvOut');
+  if (pre) { pre.style.display = 'block'; pre.textContent = recallCsvText; }
+  const dl = document.getElementById('recallDlLink');
+  if (dl) dl.href = '/api/fsma/recall?lot_id=' + encodeURIComponent(lotId);
+  banner('Generated FSMA 204 <24h trace recall for ' + lotId, false);
+}
+
+async function checkWhoAmI() {
+  const r = await fetch('/api/auth/whoami', { headers: getAuthHeaders() });
+  const d = await r.json().catch(() => ({}));
+  banner('WhoAmI: ' + (d.authenticated ? (d.device_id + ' (' + d.role + ')') : ('Anonymous · auth_required=' + d.auth_required)), !r.ok);
+}
+
+function saveBearerToken() {
+  const val = (document.getElementById('bearerTokIn') && document.getElementById('bearerTokIn').value.trim()) || '';
+  localStorage.setItem('agrios_bearer_token', val);
+  banner(val ? 'Saved Bearer token in browser localStorage' : 'Cleared Bearer token', false);
+}
+
+function openResetModal(kind) {
+  const label = kind === 'blank' ? 'Start Blank Farm (wipes all seeded/current records)' : 'Reset Demo Farm (restores seeded showcase dataset)';
+  openModal('Confirm Destructive Farm Reset',
+    '<p>' + esc(label) + '</p><p class="muted">Protected by server header <code>X-Confirm-Reset: YES</code> (or Owner Bearer token when paired).</p>' +
+    '<div class="row mt12" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger" onclick="executeReset(\\'' + esc(kind) + '\\')">Confirm Reset (' + esc(kind) + ')</button></div>'
+  );
+}
+
+function executeReset(kind) {
+  closeModal();
+  postJson('/api/reset/' + kind, {}, { 'X-Confirm-Reset': 'YES' });
+}
+
+function renderComplianceView() {
+  if (!state) return;
+  const sel = document.getElementById('recallLotSel');
+  if (sel) {
+    const cur = sel.value;
+    sel.innerHTML = (state.lots || []).map(l => '<option value="' + esc(l.id) + '">' + esc(l.tlc) + ' (' + esc(l.id) + ' · ' + esc(l.stage) + ')</option>').join('');
+    if (cur) sel.value = cur;
+    const dl = document.getElementById('recallDlLink');
+    if (dl && sel.value) dl.href = '/api/fsma/recall?lot_id=' + encodeURIComponent(sel.value);
+  }
+
+  const auStatus = document.getElementById('auditChainStatus');
+  if (auStatus) {
+    const ok = auditData ? !!auditData.chain_valid : true;
+    auStatus.className = 'badge ' + (ok ? 'ok' : 'err');
+    auStatus.textContent = (ok ? 'SHA-256 CHAIN VALID' : 'CHAIN TAMPERED') + ' (' + ((auditData && auditData.count) || 0) + ' events)';
+  }
+  const auTable = document.getElementById('auditTableWrap');
+  if (auTable) {
+    const evs = (auditData && auditData.events) || state.audit_events || [];
+    auTable.innerHTML = evs.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th><th>Hash</th></tr></thead><tbody>' +
+        evs.slice().reverse().slice(0, 25).map(e =>
+          '<tr><td class="mono">' + esc(e.ts) + '</td><td>' + esc(e.actor) + '</td><td><span class="badge">' + esc(e.action) + '</span></td><td class="mono">' + esc(e.target_id) + '</td><td>' + esc(e.detail) + '</td><td class="mono muted">' + esc(String(e.entry_hash || '').slice(0, 12)) + '</td></tr>'
+        ).join('') + '</tbody></table></div>'
+      : '<div class="muted">No audit events recorded yet. Perform any spray, vet, structure, or commerce action to append to the hash chain.</div>';
+  }
+
+  const syncMeta = document.getElementById('syncStatusGrid');
+  if (syncMeta) {
+    syncMeta.innerHTML =
+      '<div class="prop-cell"><label>Device ID</label><strong class="mono">' + esc(state.device_id) + '</strong></div>' +
+      '<div class="prop-cell"><label>Last HLC</label><strong class="mono">' + esc(state.last_hlc || 'initial') + '</strong></div>' +
+      '<div class="prop-cell"><label>Outbox Depth</label><strong>' + esc((state.outbox || []).length) + '</strong></div>' +
+      '<div class="prop-cell"><label>Open Conflicts</label><strong>' + esc((state.conflicts || []).length) + '</strong></div>';
+  }
+
+  const confEl = document.getElementById('syncConflictsWrap');
+  if (confEl) {
+    const cfs = state.conflicts || [];
+    confEl.innerHTML = cfs.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Entity</th><th>ID</th><th>Status</th><th>Created</th></tr></thead><tbody>' +
+        cfs.map(c => '<tr><td>' + esc(c.entity_type) + '</td><td class="mono">' + esc(c.entity_id) + '</td><td><span class="badge err">' + esc(c.status) + '</span></td><td class="mono">' + esc(c.created_at) + '</td></tr>').join('') +
+        '</tbody></table></div>'
+      : '<div class="muted">Zero HLC sync conflicts.</div>';
+  }
+
+  const metEl = document.getElementById('metricsGrid');
+  if (metEl && metricsData) {
+    metEl.innerHTML =
+      '<div class="prop-cell"><label>Schema</label><strong>v' + esc(metricsData.schema_version) + '</strong></div>' +
+      '<div class="prop-cell"><label>Beds / Crops</label><strong>' + esc(metricsData.beds) + ' / ' + esc(metricsData.crops) + '</strong></div>' +
+      '<div class="prop-cell"><label>DAG Lots / Edges</label><strong>' + esc(metricsData.lots) + ' / ' + esc(metricsData.edges) + '</strong></div>' +
+      '<div class="prop-cell"><label>Structures</label><strong>' + esc(metricsData.structures) + '</strong></div>' +
+      '<div class="prop-cell"><label>Active Lockouts</label><strong>' + esc(metricsData.active_lockouts) + '</strong></div>' +
+      '<div class="prop-cell"><label>Audit Valid</label><strong>' + (metricsData.audit_chain_valid ? 'TRUE' : 'FALSE') + '</strong></div>';
+  }
+}
+
+// ---------- INIT & EVENT LISTENERS ----------
+(function bootAgriOs() {
+  if (localStorage.getItem('agrios_theme') === 'amoled') {
+    document.body.classList.add('amoled');
+    const lbl = document.getElementById('themeBtnLabel');
+    if (lbl) lbl.textContent = 'Daylight Theme';
+  }
+  const keyEl = document.getElementById('llmKey');
+  const provEl = document.getElementById('prov');
+  if (keyEl) {
+    keyEl.value = localStorage.getItem('agrios_byok_key') || '';
+    keyEl.addEventListener('input', () => localStorage.setItem('agrios_byok_key', keyEl.value.trim()));
+  }
+  if (provEl) {
+    const savedProv = localStorage.getItem('agrios_byok_prov');
+    if (savedProv) provEl.value = savedProv;
+    provEl.addEventListener('change', () => localStorage.setItem('agrios_byok_prov', provEl.value));
+  }
+  const btEl = document.getElementById('bearerTokIn');
+  if (btEl) btEl.value = localStorage.getItem('agrios_bearer_token') || '';
+
+  const cv = document.getElementById('canvas3d');
+  if (cv) {
+    cv.addEventListener('mousedown', e => { dragging = true; dragMoved = false; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener('mouseup', () => dragging = false);
+    window.addEventListener('mousemove', e => {
+      if (!dragging) return;
+      if (Math.abs(e.clientX - lastX) > 2 || Math.abs(e.clientY - lastY) > 2) dragMoved = true;
+      yaw += (e.clientX - lastX) * 0.01;
+      pitch = Math.max(0.18, Math.min(1.42, pitch + (e.clientY - lastY) * 0.01));
+      lastX = e.clientX; lastY = e.clientY;
+      draw3dCanvas();
+    });
+    cv.addEventListener('wheel', e => {
+      e.preventDefault();
+      camZoom = Math.max(0.55, Math.min(2.2, camZoom - e.deltaY * 0.001));
+      draw3dCanvas();
+    }, { passive: false });
+    cv.addEventListener('click', e => {
+      if (!state || dragMoved) return;
+      const r = cv.getBoundingClientRect();
+      const nx = (e.clientX - r.left) / r.width - 0.5;
+      const ny = (e.clientY - r.top) / r.height - 0.5;
+      pinLon = state.parcel_lon + nx * 0.005;
+      pinLat = state.parcel_lat - ny * 0.004;
+      renderMapView();
+    });
+  }
+
+  document.addEventListener('click', e => {
+    const sw = document.querySelector('.global-search-wrap');
+    const sr = document.getElementById('globalSearchResults');
+    if (sw && sr && !sw.contains(e.target)) sr.classList.remove('open');
+  });
+
+  refresh();
+})();
+"""
+}

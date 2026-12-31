@@ -6,7 +6,7 @@ ARG TARGETARCH
 ARG BLOOD_VER=0.0.26
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl clang lld tar xz-utils \
+    ca-certificates curl git clang lld tar xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
@@ -29,11 +29,13 @@ RUN set -eu; \
 
 ENV PATH="/opt/blood/bin:/opt/blood:${PATH}"
 ENV BLOOD_CC="/usr/bin/clang"
+ENV BLOOD_GIT="/usr/bin/git"
 ENV BLOOD_CPU="generic"
 
 WORKDIR /src
 COPY blood-core/ /src/blood-core/
 COPY blood-server/ /src/blood-server/
+COPY package.lock /src/package.lock
 RUN printf 'Workspace {\n    members: ["blood-core", "blood-server"]\n    toolchain: "0.0.26"\n    grants: [\n        Grant { via: ["http", "schedule"], caps: [.Clock] }\n        Grant { via: ["http", "tls"], caps: [.Fs] }\n        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }\n    ]\n}\n' > /src/workspace.blood
 
 RUN blood pkg lock && blood check && blood test && blood build agri_server.main --release -o /usr/local/bin/agri-os-server
