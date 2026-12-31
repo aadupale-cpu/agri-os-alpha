@@ -806,3 +806,296 @@ test "WS1 full Plasma Runtime reconciliation and Mirror commit in Sunlight Portr
     assert_runtime_renders(move s2, land)
 }
 
+test "WS2 Map3D layer filtering, SelectMapAsset centering, and OpenSprayForBed contextual action" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Layer filtering
+    assert s.map_layer == .All
+    on(mut s, .SetMapLayer(.Beds), mut cmds)
+    assert s.map_layer == .Beds
+    on(mut s, .SetMapLayer(.Lockouts), mut cmds)
+    assert s.map_layer == .Lockouts
+    on(mut s, .SetMapLayer(.Structures), mut cmds)
+    assert s.map_layer == .Structures
+    on(mut s, .SetMapLayer(.Trails), mut cmds)
+    assert s.map_layer == .Trails
+    on(mut s, .SetMapLayer(.All), mut cmds)
+    assert s.map_layer == .All
+
+    // Select Bed -> centers cursor on bed-3 (38.5453, -121.7411)
+    on(mut s, .SelectMapAsset(.Bed, "bed-3"), mut cmds)
+    assert s.map_sel_kind == .Bed && s.map_sel_id == "bed-3"
+    assert s.cursor_lat == 38.5453 && s.cursor_lon == -121.7411
+
+    // Select Lockout -> centers cursor on spray-1 (38.5451, -121.7414)
+    on(mut s, .SelectMapAsset(.Lockout, "spray-1"), mut cmds)
+    assert s.map_sel_kind == .Lockout && s.map_sel_id == "spray-1"
+    assert s.cursor_lat == 38.5451 && s.cursor_lon == -121.7414
+
+    // Select Structure -> centers cursor on st-2 (38.5460, -121.7380) AND syncs selected_structure_id
+    on(mut s, .SelectMapAsset(.Structure, "st-2"), mut cmds)
+    assert s.map_sel_kind == .Structure && s.map_sel_id == "st-2"
+    assert s.selected_structure_id == "st-2"
+    assert s.cursor_lat == 38.5460 && s.cursor_lon == -121.7380
+
+    // Select Trail -> centers cursor on tr-1 (38.5459, -121.7383)
+    on(mut s, .SelectMapAsset(.Trail, "tr-1"), mut cmds)
+    assert s.map_sel_kind == .Trail && s.map_sel_id == "tr-1"
+    assert s.cursor_lat == 38.5459 && s.cursor_lon == -121.7383
+
+    // Contextual OpenSprayForBed -> submits spray -> increments outbox
+    assert s.ledger.outbox.is_empty()
+    on(mut s, .OpenSprayForBed("bed-1"), mut cmds)
+    assert s.active_qf == .Spray && s.qf_spray_bed == "bed-1"
+    on(mut s, .QfSetSprayProduct("Copper Soap"), mut cmds)
+    on(mut s, .SubmitQfSpray, mut cmds)
+    assert s.active_qf == .None
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "spray_lockouts"
+    assert s.ledger.last_hlc.len() > 0
+}
+
+test "WS2 Structure Synthesizer steppers, >8% ADA and REI/biosecurity guards, and inline HITL approve/reject" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, mode: .Agritourism, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    let st_before = s.ledger.structures.len()
+
+    // Coordinate preset + fine +/-0.0001 steppers
+    on(mut s, .SetCursorPreset(38.5462, -121.7378, "East Pond Safe"), mut cmds)
+    assert s.cursor_lat == 38.5462 && s.cursor_lon == -121.7378
+    on(mut s, .StepCursor(0.0001, -0.0001), mut cmds)
+    assert s.cursor_lat == 38.5463 && s.cursor_lon == -121.7379
+    on(mut s, .StepCursor(-0.0001, 0.0001), mut cmds)
+    assert s.cursor_lat == 38.5462 && s.cursor_lon == -121.7378
+
+    // StepAdaGrade clamps [0.0, 15.0] and blocks >8.0% in Agritourism
+    on(mut s, .QfSetStructPreset("Place an 8m x 6m open timber tasting pavilion with shade deck"), mut cmds)
+    on(mut s, .EditAdaGrade("8.0"), mut cmds)
+    on(mut s, .StepAdaGrade(0.5), mut cmds)
+    assert s.struct_ada_grade == "8.5"
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.error_banner.contains("ADA GRADE BLOCKED")
+    assert s.pending_structure is .None
+    assert s.ledger.outbox.is_empty()
+
+    // Biosecurity / REI exclusion blocks near Bed A2 REI and Sterile Lab
+    on(mut s, .StepAdaGrade(-1.0), mut cmds)
+    assert s.struct_ada_grade == "7.5"
+    on(mut s, .SetCursorPreset(38.5451, -121.7414, "Bed A2 REI"), mut cmds)
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.error_banner.contains("EXCLUSION")
+    assert s.pending_structure is .None
+
+    on(mut s, .SetCursorPreset(38.5455, -121.7408, "Sterile Lab"), mut cmds)
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.error_banner.contains("BIOSECURITY EXCLUSION")
+    assert s.pending_structure is .None
+
+    // Safe East Pond coords + <=8% ADA -> populates pending_structure -> Reject clears without commit
+    on(mut s, .SetCursorPreset(38.5462, -121.7378, "East Pond Safe"), mut cmds)
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.error_banner == ""
+    assert s.pending_structure is .Some(_)
+    on(mut s, .RejectCommitStructure, mut cmds)
+    assert s.pending_structure is .None
+    assert s.ledger.structures.len() == st_before
+    assert s.ledger.outbox.is_empty()
+
+    // Re-synthesize and Approve -> commits structure, selects in Inspector, appends structures outbox + HLC
+    on(mut s, .SynthesizeStructure, mut cmds)
+    assert s.pending_structure is .Some(_)
+    on(mut s, .ConfirmCommitStructure, mut cmds)
+    assert s.pending_structure is .None
+    assert s.ledger.structures.len() == st_before + 1
+    assert s.map_sel_kind == .Structure && s.map_sel_id == s.selected_structure_id
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "structures"
+    assert s.ledger.last_hlc == s.ledger.outbox[0].hlc
+}
+
+test "WS2 Trail Logger in Map3D enforces >8% ADA block and records trails HLC outbox on pass" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    let tr_before = s.ledger.trails.len()
+
+    // >8.0% trail blocked -> no ledger mutation, no outbox entry
+    on(mut s, .EditTrailName("Steep Ridge Path"), mut cmds)
+    on(mut s, .EditTrailLen("185.5"), mut cmds)
+    on(mut s, .EditTrailGrade("9.2"), mut cmds)
+    on(mut s, .AddAdaTrail, mut cmds)
+    assert s.error_banner.contains("ADA TRAIL BLOCKED")
+    assert s.ledger.trails.len() == tr_before
+    assert s.ledger.outbox.is_empty()
+
+    // <=8.0% trail passes -> persists custom length, selects in Inspector, appends trails outbox + advances HLC
+    on(mut s, .EditTrailGrade("6.4"), mut cmds)
+    on(mut s, .AddAdaTrail, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.trails.len() == tr_before + 1
+    let added = s.ledger.trails[s.ledger.trails.len() - 1]
+    assert added.name == "Steep Ridge Path"
+    assert added.length_m == 185.5
+    assert added.grade_pct == 6.4
+    assert s.map_sel_kind == .Trail && s.map_sel_id == added.id
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "trails"
+    assert s.ledger.last_hlc == s.ledger.outbox[0].hlc
+}
+
+test "WS2 GIS Import dry-run Preview and Commit for both KML and GeoJSON with outbox sync" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    let st0 = s.ledger.structures.len()
+    let tr0 = s.ledger.trails.len()
+
+    // 1. KML Preview (does NOT mutate ledger or outbox) -> Commit (mutates ledger + appends structures & trails outbox)
+    on(mut s, .ToggleGisImport, mut cmds)
+    assert s.gis_import_open
+    on(mut s, .SetGisImportFmt("kml"), mut cmds)
+    on(mut s, .LoadGisSample, mut cmds)
+    on(mut s, .PreviewGisImport, mut cmds)
+    assert s.gis_preview_ok
+    assert s.gis_preview_msg.contains("+1 structure(s), +1 trail(s)")
+    assert s.ledger.structures.len() == st0
+    assert s.ledger.trails.len() == tr0
+    assert s.ledger.outbox.is_empty()
+
+    on(mut s, .CommitGisImport, mut cmds)
+    assert !s.gis_import_open
+    assert s.ledger.structures.len() == st0 + 1
+    assert s.ledger.trails.len() == tr0 + 1
+    assert s.ledger.outbox.len() == 2
+    assert s.ledger.outbox[0].entity_type == "structures"
+    assert s.ledger.outbox[1].entity_type == "trails"
+    let hlc_after_kml = s.ledger.last_hlc.clone()
+    assert hlc_after_kml.len() > 0
+
+    // 2. Invalid GeoJSON preview fails cleanly without mutating ledger
+    on(mut s, .ToggleGisImport, mut cmds)
+    on(mut s, .SetGisImportFmt("geojson"), mut cmds)
+    on(mut s, .EditGisImportText("{invalid"), mut cmds)
+    on(mut s, .PreviewGisImport, mut cmds)
+    assert !s.gis_preview_ok
+    assert s.gis_preview_msg.contains("PREVIEW FAILED")
+    assert s.ledger.structures.len() == st0 + 1
+    assert s.ledger.trails.len() == tr0 + 1
+
+    // 3. Valid GeoJSON Preview (dry-run only) -> Commit (mutates ledger + appends structures & trails outbox)
+    on(mut s, .LoadGisSample, mut cmds)
+    on(mut s, .PreviewGisImport, mut cmds)
+    assert s.gis_preview_ok
+    assert s.gis_preview_msg.contains("+1 structure(s), +1 trail(s)")
+    assert s.ledger.structures.len() == st0 + 1
+    assert s.ledger.trails.len() == tr0 + 1
+    assert s.ledger.outbox.len() == 2
+
+    on(mut s, .CommitGisImport, mut cmds)
+    assert !s.gis_import_open
+    assert s.ledger.structures.len() == st0 + 2
+    assert s.ledger.trails.len() == tr0 + 2
+    assert s.ledger.outbox.len() == 4
+    assert s.ledger.outbox[2].entity_type == "structures"
+    assert s.ledger.outbox[3].entity_type == "trails"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, hlc_after_kml)
+}
+
+test "WS2 all 5 native Map3D exports bump export_seq and ExportDone updates last_export_msg" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    on(mut s, .ExportLatestGlb, mut cmds)
+    assert s.export_seq == 1 && s.export_method == "export_file" && s.export_args.contains(".glb")
+    on(mut s, .ExportDone(true, "Saved st-1.glb (4212 bytes)"), mut cmds)
+    assert s.last_export_msg == "Saved st-1.glb (4212 bytes)"
+
+    on(mut s, .ExportLatestStep, mut cmds)
+    assert s.export_seq == 2 && s.export_method == "export_file" && s.export_args.contains(".step")
+    on(mut s, .ExportDone(true, "Saved st-1.step (2810 bytes)"), mut cmds)
+    assert s.last_export_msg == "Saved st-1.step (2810 bytes)"
+
+    on(mut s, .ExportModeGeojson, mut cmds)
+    assert s.export_seq == 3 && s.export_method == "export_file" && s.export_args.contains("agri_os_mode.geojson")
+
+    on(mut s, .ExportModeKml, mut cmds)
+    assert s.export_seq == 4 && s.export_method == "export_file" && s.export_args.contains("agri_os_mode.kml")
+
+    on(mut s, .BackupSqliteFile, mut cmds)
+    assert s.export_seq == 5 && s.export_method == "backup_sqlite" && s.export_args == "[]"
+    on(mut s, .ExportDone(true, "SQLite backup written: agri-os-backup.sqlite"), mut cmds)
+    assert s.last_export_msg.contains("agri-os-backup.sqlite")
+
+    on(mut s, .ExportDone(false, "Disk full"), mut cmds)
+    assert s.last_export_msg.contains("Export failed")
+    assert s.error_banner == "Disk full"
+}
+
+test "WS2 Map3D draw and Plasma Runtime/Mirror across 3 themes, orientations, pending HITL, GIS import, and keyboard open" {
+    let port = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 0.0 }
+    let port_kb = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 320.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0, keyboard: 0.0 }
+
+    let cmds = native.Cmds<Msg> {}
+    let base = State { ready: true, hydrated: true, sql_ready: true, tab: .Map3D, mode: .Agritourism, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    on(mut base, .SetCursorPreset(38.5462, -121.7378, "East Pond Safe"), mut cmds)
+    on(mut base, .QfSetStructPreset("Place an 8m x 6m open timber tasting pavilion with shade deck"), mut cmds)
+    on(mut base, .SynthesizeStructure, mut cmds)
+    assert base.pending_structure is .Some(_)
+    on(mut base, .ToggleGisImport, mut cmds)
+    on(mut base, .SetGisImportFmt("geojson"), mut cmds)
+    on(mut base, .LoadGisSample, mut cmds)
+    on(mut base, .PreviewGisImport, mut cmds)
+    on(mut base, .ExportDone(true, "Saved agri_os_mode.geojson (1920 bytes)"), mut cmds)
+
+    let v = native.View.new<Msg>()
+    let themes: Vec<ThemeMode> = [.Daylight, .Sunlight, .AmoledDark]
+    let layers: Vec<MapLayer> = [.All, .Beds, .Lockouts, .Structures, .Trails]
+
+    for tm in themes {
+        let s = base.clone()
+        on(mut s, .SetTheme(tm), mut cmds)
+        for ly in layers {
+            on(mut s, .SetMapLayer(ly), mut cmds)
+            v.start(port)
+            draw(s, mut v)
+            v.finish()
+        }
+        // Toggle 2D GIS & inspect all 4 asset kinds in Landscape & Keyboard-open Portrait
+        on(mut s, .ToggleIsometric(false), mut cmds)
+        on(mut s, .SelectMapAsset(.Bed, "bed-2"), mut cmds)
+        v.start(land)
+        draw(s, mut v)
+        v.finish()
+
+        on(mut s, .SelectMapAsset(.Lockout, "spray-1"), mut cmds)
+        v.start(port_kb)
+        draw(s, mut v)
+        v.finish()
+
+        on(mut s, .SelectMapAsset(.Trail, "tr-1"), mut cmds)
+        v.start(land)
+        draw(s, mut v)
+        v.finish()
+
+        on(mut s, .SelectMapAsset(.Structure, "st-2"), mut cmds)
+        v.start(port_kb)
+        draw(s, mut v)
+        v.finish()
+    }
+
+    // Full Plasma Runtime + Mirror commit checks across Daylight Portrait-KB, Sunlight Landscape, and AMOLED Portrait
+    let rt_day = base.clone()
+    assert_runtime_renders(move rt_day, port_kb)
+
+    let rt_sun = base.clone()
+    on(mut rt_sun, .SetTheme(.Sunlight), mut cmds)
+    on(mut rt_sun, .SelectMapAsset(.Bed, "lab-1"), mut cmds)
+    assert_runtime_renders(move rt_sun, land)
+
+    let rt_amoled = base.clone()
+    on(mut rt_amoled, .SetTheme(.AmoledDark), mut cmds)
+    on(mut rt_amoled, .ToggleIsometric(false), mut cmds)
+    on(mut rt_amoled, .EditTrailGrade("9.2"), mut cmds)
+    assert_runtime_renders(move rt_amoled, port)
+}
+

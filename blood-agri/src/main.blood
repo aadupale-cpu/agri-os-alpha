@@ -25,6 +25,12 @@ pub enum QuickAction {
 @derive(Copy, Eq, std.Json)
 pub enum QaCategory { All, Field, Livestock, Myco, Commerce }
 
+@derive(Copy, Eq, std.Json)
+pub enum MapLayer { All, Beds, Lockouts, Structures, Trails }
+
+@derive(Copy, Eq, std.Json)
+pub enum MapAssetKind { Bed, Lockout, Structure, Trail }
+
 @derive(std.Json)
 pub struct State {
     pub ready: bool = false
@@ -75,6 +81,16 @@ pub struct State {
     pub struct_prompt: str = "Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"
     pub struct_ada_grade: str = "4.8"
     pub pending_structure: Option<agri_core.StructureItem> = .None
+    pub map_layer: MapLayer = .All
+    pub map_sel_kind: MapAssetKind = .Structure
+    pub map_sel_id: str = "st-1"
+    pub new_trail_len: str = "120.0"
+    pub gis_import_open: bool = false
+    pub gis_import_fmt: str = "kml"
+    pub gis_import_text: str = ""
+    pub gis_preview_ok: bool = false
+    pub gis_preview_msg: str = ""
+    pub last_export_msg: str = ""
 
     // CSA swap & new SKU inputs
     pub new_sku_title: str = "Sun Herb Workshop"
@@ -262,6 +278,7 @@ pub enum Msg {
     EditDairyVat(str)
     LogDairyVat
     EditTrailName(str)
+    EditTrailLen(str)
     EditTrailGrade(str)
     AddAdaTrail
 
@@ -281,11 +298,16 @@ pub enum Msg {
 
     // 3D & GIS interactive actions
     SelectStructure(str)
+    SetMapLayer(MapLayer)
+    SelectMapAsset(MapAssetKind, str)
     ToggleIsometric(bool)
     MapPan(f64, f64)
     MapZoom(f64)
+    SetCursorPreset(f64, f64, str)
+    StepCursor(f64, f64)
     EditStructPrompt(str)
     EditAdaGrade(str)
+    StepAdaGrade(f64)
     LoadModePreset
     SynthesizeStructure
     TestReiExclusionBlock
@@ -296,6 +318,12 @@ pub enum Msg {
     ExportModeKml
     ExportModeGeojson
     ImportSampleKml
+    ToggleGisImport
+    SetGisImportFmt(str)
+    LoadGisSample
+    EditGisImportText(str)
+    PreviewGisImport
+    CommitGisImport
 
     // CSA actions
     EditSkuTitle(str)
@@ -352,6 +380,7 @@ pub enum Msg {
     SetQaCategory(QaCategory)
     ToggleAdvancedOps
     OpenQuickForm(QuickAction)
+    OpenSprayForBed(str)
     OpenHarvestForBed(str)
     OpenVetForAnimal(str)
     OpenFlushForLot(str)
@@ -482,6 +511,21 @@ priv fn fmt_dec2(v: f64) -> str {
     let whole = abs_s / 100
     let frac = abs_s % 100
     let f_str = if frac < 10 { "0$frac" } else { "$frac" }
+    if neg { "-$whole.$f_str" } else { "$whole.$f_str" }
+}
+
+priv fn round_coord4(v: f64) -> f64 {
+    let scaled = (v * 10000.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    scaled.to_f64() / 10000.0
+}
+
+priv fn fmt_coord4(v: f64) -> str {
+    let scaled = (v * 10000.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    let neg = scaled < 0
+    let abs_s = if neg { -scaled } else { scaled }
+    let whole = abs_s / 10000
+    let frac = abs_s % 10000
+    let f_str = if frac < 10 { "000$frac" } else if frac < 100 { "00$frac" } else if frac < 1000 { "0$frac" } else { "$frac" }
     if neg { "-$whole.$f_str" } else { "$whole.$f_str" }
 }
 
@@ -1003,8 +1047,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             }
         }
         .ExportDone(ok, body) => {
-            if ok { s.status_banner = move body; s.error_banner = ""; cmds.haptic(.Success) }
-            else { s.error_banner = move body; cmds.haptic(.Error) }
+            if ok {
+                s.last_export_msg = body.clone()
+                s.status_banner = move body
+                s.error_banner = ""
+                cmds.haptic(.Success)
+            } else {
+                s.last_export_msg = "Export failed: $body"
+                s.error_banner = move body
+                cmds.haptic(.Error)
+            }
         }
         .PrintDone(ok, body) => {
             if ok { s.status_banner = move body; s.error_banner = ""; cmds.haptic(.Success) }
@@ -1332,11 +1384,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             }
         }
         .EditTrailName(t) => { s.new_trail_name = move t }
+        .EditTrailLen(t) => { s.new_trail_len = move t }
         .EditTrailGrade(t) => { s.new_trail_grade = move t }
         .AddAdaTrail => {
+            let parsed_len = std.num.parse_f64(s.new_trail_len) catch { _ => 120.0 }
+            let len_m = if parsed_len > 0.0 { parsed_len } else { 120.0 }
             let g = std.num.parse_f64(s.new_trail_grade) catch { _ => 5.0 }
-            match agri_core.add_trail_segment_checked(mut s.ledger, s.new_trail_name, 120.0, g, s.cursor_lat, s.cursor_lon) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+            match agri_core.add_trail_segment_checked(mut s.ledger, s.new_trail_name, len_m, g, s.cursor_lat, s.cursor_lon) {
+                .Ok(m) => {
+                    if !s.ledger.trails.is_empty() {
+                        let tr = s.ledger.trails[s.ledger.trails.len() - 1].clone()
+                        record_outbox_mutation(mut s, "trails", tr.id.clone(), "upsert", std.json.encode(tr))
+                        s.map_sel_kind = .Trail
+                        s.map_sel_id = tr.id.clone()
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -1494,13 +1560,64 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
 
         // --- 3D / GIS ---
         .SelectStructure(id) => {
-            s.selected_structure_id = move id
+            s.selected_structure_id = id.clone()
+            s.map_sel_kind = .Structure
+            s.map_sel_id = move id
+            cmds.haptic(.Select)
+        }
+        .SetMapLayer(layer) => {
+            s.map_layer = layer
+            cmds.haptic(.Select)
+        }
+        .SelectMapAsset(kind, id) => {
+            s.map_sel_kind = kind
+            s.map_sel_id = id.clone()
+            match kind {
+                .Bed => {
+                    for b in s.ledger.beds {
+                        if b.id == id {
+                            s.cursor_lat = b.lat
+                            s.cursor_lon = b.lon
+                            break
+                        }
+                    }
+                }
+                .Lockout => {
+                    for lk in s.ledger.lockouts {
+                        if lk.id == id {
+                            s.cursor_lat = lk.lat
+                            s.cursor_lon = lk.lon
+                            break
+                        }
+                    }
+                }
+                .Structure => {
+                    s.selected_structure_id = id.clone()
+                    for st in s.ledger.structures {
+                        if st.id == id {
+                            s.cursor_lat = st.lat
+                            s.cursor_lon = st.lon
+                            break
+                        }
+                    }
+                }
+                .Trail => {
+                    for tr in s.ledger.trails {
+                        if tr.id == id {
+                            s.cursor_lat = tr.lat
+                            s.cursor_lon = tr.lon
+                            break
+                        }
+                    }
+                }
+            }
+            s.error_banner = ""
             cmds.haptic(.Select)
         }
         .ToggleIsometric(v) => { s.map_isometric = v; cmds.haptic(.Select) }
         .MapPan(dlat, dlon) => {
-            s.cursor_lat += dlat
-            s.cursor_lon += dlon
+            s.cursor_lat = round_coord4(s.cursor_lat + dlat)
+            s.cursor_lon = round_coord4(s.cursor_lon + dlon)
             cmds.haptic(.Select)
         }
         .MapZoom(delta) => {
@@ -1508,8 +1625,29 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.map_zoom = if nz < 0.6 { 0.6 } else if nz > 2.4 { 2.4 } else { nz }
             cmds.haptic(.Select)
         }
+        .SetCursorPreset(lat, lon, label) => {
+            s.cursor_lat = lat
+            s.cursor_lon = lon
+            s.status_banner = "Map pin centered on $label (${fmt_coord4(lat)}, ${fmt_coord4(lon)})"
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .StepCursor(dlat, dlon) => {
+            s.cursor_lat = round_coord4(s.cursor_lat + dlat)
+            s.cursor_lon = round_coord4(s.cursor_lon + dlon)
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
         .EditStructPrompt(t) => { s.struct_prompt = move t }
         .EditAdaGrade(t) => { s.struct_ada_grade = move t }
+        .StepAdaGrade(delta) => {
+            let cur = std.num.parse_f64(s.struct_ada_grade) catch { _ => 4.8 }
+            let next = cur + delta
+            let clamped = if next < 0.0 { 0.0 } else if next > 15.0 { 15.0 } else { next }
+            s.struct_ada_grade = fmt_dec1(clamped)
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
         .LoadModePreset => {
             s.struct_prompt = if s.mode is .Agritourism {
                 "Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests"
@@ -1553,6 +1691,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 let st_json = std.json.encode(st)
                 s.ledger.structures.push(move st)
                 s.selected_structure_id = sid.clone()
+                s.map_sel_kind = .Structure
+                s.map_sel_id = sid.clone()
                 record_outbox_mutation(mut s, "structures", sid, "upsert", st_json)
                 s.status_banner = "HITL Approved: Committed $nm to relational SQLite & GIS"
                 s.error_banner = ""
@@ -1604,9 +1744,119 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .ImportSampleKml => {
             let kml = "<kml><Document><Placemark><name>West Cistern Pad</name><Point><coordinates>-121.7410,38.5456,0</coordinates></Point></Placemark></Document></kml>"
+            let st_before = s.ledger.structures.len()
+            let tr_before = s.ledger.trails.len()
             match agri_core.import_kml_placemarks(mut s.ledger, kml, s.mode) {
-                .Ok(m) => { s.status_banner = move m; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
-                .Err(e) => { s.error_banner = move e }
+                .Ok(m) => {
+                    for i in st_before..s.ledger.structures.len() {
+                        let st = s.ledger.structures[i].clone()
+                        record_outbox_mutation(mut s, "structures", st.id.clone(), "upsert", std.json.encode(st))
+                    }
+                    for i in tr_before..s.ledger.trails.len() {
+                        let tr = s.ledger.trails[i].clone()
+                        record_outbox_mutation(mut s, "trails", tr.id.clone(), "upsert", std.json.encode(tr))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+        .ToggleGisImport => {
+            s.gis_import_open = !s.gis_import_open
+            s.gis_preview_ok = false
+            s.gis_preview_msg = ""
+            cmds.haptic(.Select)
+        }
+        .SetGisImportFmt(fmt) => {
+            s.gis_import_fmt = if fmt == "geojson" { "geojson" } else { "kml" }
+            s.gis_preview_ok = false
+            s.gis_preview_msg = ""
+            cmds.haptic(.Select)
+        }
+        .LoadGisSample => {
+            if s.gis_import_fmt == "geojson" {
+                s.gis_import_text = "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"properties\":{\"name\":\"North Cistern Pad\",\"kind\":\"greenhouse\",\"length_m\":10.0,\"width_m\":6.0},\"geometry\":{\"type\":\"Point\",\"coordinates\":[-121.7392,38.5458]}},{\"type\":\"Feature\",\"properties\":{\"name\":\"Meadow Spur Trail\",\"grade_pct\":4.6},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[[-121.7392,38.5458],[-121.7385,38.5461]]}}]}"
+            } else {
+                s.gis_import_text = "<kml><Document><Placemark><name>West Cistern Pad</name><Point><coordinates>-121.7410,38.5456,0</coordinates></Point></Placemark><Placemark><name>Orchard Ridge Path</name><LineString><coordinates>-121.7410,38.5456,0 -121.7402,38.5460,0</coordinates></LineString></Placemark></Document></kml>"
+            }
+            s.gis_preview_ok = false
+            s.gis_preview_msg = ""
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .EditGisImportText(t) => {
+            s.gis_import_text = move t
+            s.gis_preview_ok = false
+            s.gis_preview_msg = ""
+        }
+        .PreviewGisImport => {
+            let dry = s.ledger.clone()
+            let st_before = dry.structures.len()
+            let tr_before = dry.trails.len()
+            let res = if s.gis_import_fmt == "geojson" {
+                agri_core.import_geojson_features(mut dry, s.gis_import_text, s.mode)
+            } else {
+                agri_core.import_kml_placemarks(mut dry, s.gis_import_text, s.mode)
+            }
+            match res {
+                .Ok(m) => {
+                    let add_st = dry.structures.len() - st_before
+                    let add_tr = dry.trails.len() - tr_before
+                    s.gis_preview_ok = true
+                    s.gis_preview_msg = "PREVIEW OK: +$add_st structure(s), +$add_tr trail(s) ($m)"
+                    s.error_banner = ""
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => {
+                    s.gis_preview_ok = false
+                    s.gis_preview_msg = "PREVIEW FAILED: $e"
+                    s.error_banner = move e
+                    cmds.haptic(.Error)
+                }
+            }
+        }
+        .CommitGisImport => {
+            let st_before = s.ledger.structures.len()
+            let tr_before = s.ledger.trails.len()
+            let res = if s.gis_import_fmt == "geojson" {
+                agri_core.import_geojson_features(mut s.ledger, s.gis_import_text, s.mode)
+            } else {
+                agri_core.import_kml_placemarks(mut s.ledger, s.gis_import_text, s.mode)
+            }
+            match res {
+                .Ok(m) => {
+                    for i in st_before..s.ledger.structures.len() {
+                        let st = s.ledger.structures[i].clone()
+                        record_outbox_mutation(mut s, "structures", st.id.clone(), "upsert", std.json.encode(st))
+                        s.selected_structure_id = st.id.clone()
+                        s.map_sel_kind = .Structure
+                        s.map_sel_id = st.id.clone()
+                    }
+                    for i in tr_before..s.ledger.trails.len() {
+                        let tr = s.ledger.trails[i].clone()
+                        record_outbox_mutation(mut s, "trails", tr.id.clone(), "upsert", std.json.encode(tr))
+                        if s.ledger.structures.len() == st_before {
+                            s.map_sel_kind = .Trail
+                            s.map_sel_id = tr.id.clone()
+                        }
+                    }
+                    let add_st = s.ledger.structures.len() - st_before
+                    let add_tr = s.ledger.trails.len() - tr_before
+                    s.status_banner = "Committed GIS import (+$add_st struct, +$add_tr trail): $m"
+                    s.error_banner = ""
+                    s.gis_import_open = false
+                    s.gis_preview_ok = false
+                    s.gis_preview_msg = ""
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => {
+                    s.error_banner = move e
+                    cmds.haptic(.Error)
+                }
             }
         }
 
@@ -1940,6 +2190,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .OpenQuickForm(qa) => {
             prepare_quick_form(mut s, qa)
+            cmds.haptic(.Select)
+        }
+        .OpenSprayForBed(bed_id) => {
+            s.qf_spray_bed = move bed_id
+            prepare_quick_form(mut s, .Spray)
             cmds.haptic(.Select)
         }
         .OpenHarvestForBed(bed_id) => {
@@ -2512,61 +2767,181 @@ priv fn draw_dag_svg(mut v: native.View<Msg>, s: State, pal: Palette) {
 }
 
 priv fn draw_interactive_map_svg(mut v: native.View<Msg>, s: State, pal: Palette) {
-    v.svg("map_svg", native.Svg { width: 340.0, height: 180.0, vb_width: 340.0, vb_height: 180.0 }, native.Style { height: 180.0, width_pct: 100.0, radius: 10.0 }) { mut g =>
-        g.rect("bg", 0.0, 0.0, 340.0, 180.0, 10.0, 10.0, native.Shape { fill: .Solid(if s.dark { native.rgb(0x09100b) } else { native.rgb(0xe6efe8) }) })
-        let grid_sh = native.Shape { stroke: .Solid(pal.border), stroke_width: 1.0 }
+    v.svg("map_svg", native.Svg { width: 340.0, height: 196.0, vb_width: 340.0, vb_height: 196.0 }, native.Style { height: 196.0, width_pct: 100.0, radius: 10.0 }) { mut g =>
+        let map_bg = if s.dark {
+            native.rgb(0x000000)
+        } else if s.sunlight {
+            native.rgb(0xffffff)
+        } else {
+            native.rgb(0xe6efe8)
+        }
+        let grid_col = if s.sunlight { native.rgb(0x000000) } else { pal.border }
+        let grid_w: f32 = if s.sunlight { 1.4 } else { 1.0 }
+        g.rect("bg", 0.0, 0.0, 340.0, 196.0, 10.0, 10.0, native.Shape { fill: .Solid(map_bg), stroke: .Solid(grid_col), stroke_width: grid_w })
+        let grid_sh = native.Shape { stroke: .Solid(grid_col), stroke_width: grid_w }
         for gx in 0..6 {
             let x = (20 + gx * 60).to_f32()
-            g.line("gx_$gx", x, 10.0, x, 170.0, grid_sh)
+            g.line("gx_$gx", x, 10.0, x, 186.0, grid_sh)
         }
         for gy in 0..4 {
-            let y = (20 + gy * 44).to_f32()
+            let y = (22 + gy * 48).to_f32()
             g.line("gy_$gy", 10.0, y, 330.0, y, grid_sh)
         }
-        // REI 30m buffer circles
-        for i in 0..s.ledger.lockouts.len() {
-            let l = s.ledger.lockouts[i]
-            let px = (170.0 + ((l.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
-            let py = (90.0 - ((l.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
-            let rad = (22.0 * s.map_zoom).to_f32()
-            g.circle("rei_$i", px, py, rad, native.Shape { fill: .Solid(pal.danger), fill_opacity: 0.25, stroke: .Solid(pal.danger), stroke_width: 2.0 })
-        }
-        // Biosecurity-restricted 30m buffer circles (e.g. lab-1)
-        for i in 0..s.ledger.beds.len() {
-            let b = s.ledger.beds[i]
-            if !b.biosecurity_restricted { continue }
-            let px = (170.0 + ((b.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
-            let py = (90.0 - ((b.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
-            let rad = (22.0 * s.map_zoom).to_f32()
-            g.circle("bio_$i", px, py, rad, native.Shape { fill: .Solid(pal.warn), fill_opacity: 0.22, stroke: .Solid(pal.warn), stroke_width: 2.0 })
-        }
-        // Structures (2D Plan OR 3D Isometric Gable Prism!)
-        for i in 0..s.ledger.structures.len() {
-            let st = s.ledger.structures[i]
-            if s.mode is .Agritourism && !(st.mode is .Agritourism) { continue }
-            let px = (170.0 + ((st.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
-            let py = (90.0 - ((st.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
-            let wall_col = if st.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
-            let roof_col = if st.mode is .Agritourism { native.rgb(0xf59e0b) } else { native.rgb(0x2e7d32) }
-            if s.map_isometric {
-                let x1 = (px - 18.0).to_i64()
-                let x2 = px.to_i64()
-                let x3 = (px + 18.0).to_i64()
-                let y_bot = (py + 14.0).to_i64()
-                let y_mid = (py + 6.0).to_i64()
-                let y_eave = (py - 6.0).to_i64()
-                let y_top = (py - 18.0).to_i64()
-                g.path("w_$i", "M $x1 $y_mid L $x2 $y_bot L $x3 $y_mid L $x3 $y_eave L $x2 $py L $x1 $y_eave Z", native.Shape { fill: .Solid(wall_col) })
-                g.path("r_$i", "M $x1 $y_eave L $x2 $y_top L $x3 $y_eave L $x2 $py Z", native.Shape { fill: .Solid(roof_col) })
-            } else {
-                g.rect("b_$i", px - 18.0, py - 10.0, 36.0, 20.0, 3.0, 3.0, native.Shape { fill: .Solid(wall_col) })
+
+        let show_beds = s.map_layer == .All || s.map_layer == .Beds
+        let show_lockouts = s.map_layer == .All || s.map_layer == .Lockouts
+        let show_structures = s.map_layer == .All || s.map_layer == .Structures
+        let show_trails = s.map_layer == .All || s.map_layer == .Trails
+
+        // 1. Beds (normal production beds + biosecurity-restricted zones like lab-1)
+        if show_beds {
+            for i in 0..s.ledger.beds.len() {
+                let b = s.ledger.beds[i]
+                let px = (170.0 + ((b.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+                let py = (98.0 - ((b.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+                if b.biosecurity_restricted {
+                    let rad = (22.0 * s.map_zoom).to_f32()
+                    g.circle("bio_$i", px, py, rad, native.Shape { fill: .Solid(pal.warn), fill_opacity: 0.22, stroke: .Solid(pal.warn), stroke_width: 2.0 })
+                    g.rect("bed_$i", px - 12.0, py - 7.0, 24.0, 14.0, 3.0, 3.0, native.Shape { fill: .Solid(pal.warn), fill_opacity: 0.85, stroke: .Solid(if s.sunlight { native.rgb(0x000000) } else { pal.ink }), stroke_width: 1.5 })
+                } else {
+                    let b_col = if s.sunlight { native.rgb(0x004d00) } else { native.rgb(0x2e7d32) }
+                    g.rect("bed_$i", px - 13.0, py - 7.0, 26.0, 14.0, 3.0, 3.0, native.Shape { fill: .Solid(b_col), fill_opacity: 0.72, stroke: .Solid(if s.sunlight { native.rgb(0x000000) } else { native.rgb(0x1b5e20) }), stroke_width: 1.5 })
+                }
             }
         }
-        // Center tap-to-place crosshair
-        let pin_sh = native.Shape { fill: .None, stroke: .Solid(native.rgb(0x22c55e)), stroke_width: 2.0 }
-        g.circle("pin_c", 170.0, 90.0, 7.0, pin_sh)
-        g.line("pin_h", 158.0, 90.0, 182.0, 90.0, pin_sh)
-        g.line("pin_v", 170.0, 78.0, 170.0, 102.0, pin_sh)
+
+        // 2. Active 30m REI + Biosecurity buffer circles
+        if show_lockouts {
+            for i in 0..s.ledger.lockouts.len() {
+                let l = s.ledger.lockouts[i]
+                let px = (170.0 + ((l.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+                let py = (98.0 - ((l.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+                let rad = (22.0 * s.map_zoom).to_f32()
+                g.circle("rei_$i", px, py, rad, native.Shape { fill: .Solid(pal.danger), fill_opacity: 0.25, stroke: .Solid(pal.danger), stroke_width: 2.0 })
+                g.circle("reic_$i", px, py, 3.5, native.Shape { fill: .Solid(pal.danger) })
+            }
+            if !show_beds {
+                for i in 0..s.ledger.beds.len() {
+                    let b = s.ledger.beds[i]
+                    if !b.biosecurity_restricted { continue }
+                    let px = (170.0 + ((b.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+                    let py = (98.0 - ((b.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+                    let rad = (22.0 * s.map_zoom).to_f32()
+                    g.circle("biol_$i", px, py, rad, native.Shape { fill: .Solid(pal.warn), fill_opacity: 0.24, stroke: .Solid(pal.warn), stroke_width: 2.0 })
+                }
+            }
+        }
+
+        // 3. Trail LineStrings
+        if show_trails {
+            let trail_ok_col = if s.dark { native.rgb(0x38bdf8) } else if s.sunlight { native.rgb(0x0044aa) } else { native.rgb(0x0284c7) }
+            for i in 0..s.ledger.trails.len() {
+                let tr = s.ledger.trails[i]
+                let pts = agri_core.trail_linestring_coords(tr)
+                if pts.len() >= 3 {
+                    let x0 = (170.0 + ((pts[0].0 - s.cursor_lon) * 36000.0 * s.map_zoom)).to_i64()
+                    let y0 = (98.0 - ((pts[0].1 - s.cursor_lat) * 36000.0 * s.map_zoom)).to_i64()
+                    let x1 = (170.0 + ((pts[1].0 - s.cursor_lon) * 36000.0 * s.map_zoom)).to_i64()
+                    let y1 = (98.0 - ((pts[1].1 - s.cursor_lat) * 36000.0 * s.map_zoom)).to_i64()
+                    let x2 = (170.0 + ((pts[2].0 - s.cursor_lon) * 36000.0 * s.map_zoom)).to_i64()
+                    let y2 = (98.0 - ((pts[2].1 - s.cursor_lat) * 36000.0 * s.map_zoom)).to_i64()
+                    let tc = if tr.ada_compliant { trail_ok_col } else { pal.danger }
+                    g.path("tr_$i", "M $x0 $y0 L $x1 $y1 L $x2 $y2", native.Shape { fill: .None, stroke: .Solid(tc), stroke_width: 3.0 })
+                    g.circle("trp_$i", x0.to_f32(), y0.to_f32(), 4.5, native.Shape { fill: .Solid(tc) })
+                }
+            }
+        }
+
+        // 4. Structures (2D Plan OR 3D Isometric Gable Prism)
+        if show_structures {
+            for i in 0..s.ledger.structures.len() {
+                let st = s.ledger.structures[i]
+                if s.mode is .Agritourism && !(st.mode is .Agritourism) { continue }
+                let px = (170.0 + ((st.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+                let py = (98.0 - ((st.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+                let wall_col = if st.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
+                let roof_col = if st.mode is .Agritourism { native.rgb(0xf59e0b) } else { native.rgb(0x2e7d32) }
+                if s.map_isometric {
+                    let x1 = (px - 18.0).to_i64()
+                    let x2 = px.to_i64()
+                    let x3 = (px + 18.0).to_i64()
+                    let y_bot = (py + 14.0).to_i64()
+                    let y_mid = (py + 6.0).to_i64()
+                    let y_eave = (py - 6.0).to_i64()
+                    let y_top = (py - 18.0).to_i64()
+                    g.path("w_$i", "M $x1 $y_mid L $x2 $y_bot L $x3 $y_mid L $x3 $y_eave L $x2 $py L $x1 $y_eave Z", native.Shape { fill: .Solid(wall_col) })
+                    g.path("r_$i", "M $x1 $y_eave L $x2 $y_top L $x3 $y_eave L $x2 $py Z", native.Shape { fill: .Solid(roof_col) })
+                } else {
+                    g.rect("b_$i", px - 18.0, py - 10.0, 36.0, 20.0, 3.0, 3.0, native.Shape { fill: .Solid(wall_col), stroke: .Solid(if s.sunlight { native.rgb(0x000000) } else { pal.ink }), stroke_width: 1.5 })
+                }
+            }
+        }
+
+        // 5. Pending HITL Structure Ghost at Cursor (amber translucent + dashed-feel outline)
+        if s.pending_structure is .Some(pst) {
+            let px = (170.0 + ((pst.lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+            let py = (98.0 - ((pst.lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+            let ghost_sh = native.Shape { fill: .Solid(pal.warn), fill_opacity: 0.32, stroke: .Solid(pal.warn), stroke_width: 2.5 }
+            if s.map_isometric {
+                let x1 = (px - 20.0).to_i64()
+                let x2 = px.to_i64()
+                let x3 = (px + 20.0).to_i64()
+                let y_bot = (py + 16.0).to_i64()
+                let y_mid = (py + 7.0).to_i64()
+                let y_eave = (py - 7.0).to_i64()
+                let y_top = (py - 20.0).to_i64()
+                g.path("pg_w", "M $x1 $y_mid L $x2 $y_bot L $x3 $y_mid L $x3 $y_eave L $x2 $py L $x1 $y_eave Z", ghost_sh)
+                g.path("pg_r", "M $x1 $y_eave L $x2 $y_top L $x3 $y_eave L $x2 $py Z", ghost_sh)
+            } else {
+                g.rect("pg_b", px - 20.0, py - 12.0, 40.0, 24.0, 4.0, 4.0, ghost_sh)
+            }
+            let tick_sh = native.Shape { stroke: .Solid(pal.warn), stroke_width: 2.0 }
+            g.line("pg_t1", px - 24.0, py - 16.0, px - 14.0, py - 16.0, tick_sh)
+            g.line("pg_t2", px + 14.0, py - 16.0, px + 24.0, py - 16.0, tick_sh)
+            g.line("pg_t3", px - 24.0, py + 18.0, px - 14.0, py + 18.0, tick_sh)
+            g.line("pg_t4", px + 14.0, py + 18.0, px + 24.0, py + 18.0, tick_sh)
+        }
+
+        // 6. Selected-Asset Bright Highlight Halo Ring
+        let has_sel = false
+        let sel_lat = s.cursor_lat
+        let sel_lon = s.cursor_lon
+        match s.map_sel_kind {
+            .Bed => {
+                for b in s.ledger.beds {
+                    if b.id == s.map_sel_id { sel_lat = b.lat; sel_lon = b.lon; has_sel = true; break }
+                }
+            }
+            .Lockout => {
+                for lk in s.ledger.lockouts {
+                    if lk.id == s.map_sel_id { sel_lat = lk.lat; sel_lon = lk.lon; has_sel = true; break }
+                }
+            }
+            .Structure => {
+                for st in s.ledger.structures {
+                    if st.id == s.map_sel_id { sel_lat = st.lat; sel_lon = st.lon; has_sel = true; break }
+                }
+            }
+            .Trail => {
+                for tr in s.ledger.trails {
+                    if tr.id == s.map_sel_id { sel_lat = tr.lat; sel_lon = tr.lon; has_sel = true; break }
+                }
+            }
+        }
+        if has_sel {
+            let sx = (170.0 + ((sel_lon - s.cursor_lon) * 36000.0 * s.map_zoom)).to_f32()
+            let sy = (98.0 - ((sel_lat - s.cursor_lat) * 36000.0 * s.map_zoom)).to_f32()
+            let halo_col = if s.dark { native.rgb(0x38bdf8) } else if s.sunlight { native.rgb(0x000000) } else { native.rgb(0x0284c7) }
+            g.circle("sel_h1", sx, sy, 18.0, native.Shape { fill: .None, stroke: .Solid(halo_col), stroke_width: 3.0 })
+            g.circle("sel_h2", sx, sy, 12.0, native.Shape { fill: .None, stroke: .Solid(pal.warn), stroke_width: 1.5 })
+        }
+
+        // 7. Center tap-to-place crosshair
+        let pin_col = if s.sunlight { native.rgb(0x004d00) } else { native.rgb(0x22c55e) }
+        let pin_sh = native.Shape { fill: .None, stroke: .Solid(pin_col), stroke_width: 2.0 }
+        g.circle("pin_c", 170.0, 98.0, 7.0, pin_sh)
+        g.line("pin_h", 158.0, 98.0, 182.0, 98.0, pin_sh)
+        g.line("pin_v", 170.0, 86.0, 170.0, 110.0, pin_sh)
     }
 }
 
@@ -2738,46 +3113,367 @@ priv fn draw_dag_list_card(mut sc: native.View<Msg>, s: State, pal: Palette) {
 priv fn draw_map_viewport_card(mut sc: native.View<Msg>, s: State, pal: Palette) {
     draw_card(mut sc, "mp_v", pal) { mut c =>
         let proj = if s.map_isometric { "3D Iso" } else { "2D GIS" }
-        c.text("h", "Interactive GIS / 3D Isometric ($proj · Pin ${s.cursor_lat}, ${s.cursor_lon})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+        c.text("h", "Interactive GIS / 3D Map ($proj · Pin ${fmt_coord4(s.cursor_lat)}, ${fmt_coord4(s.cursor_lon)})", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+
+        // Layer Filter Pill Strip (48dp+ chips)
+        c.strip("map_layers", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "ml_all", "All", s.map_layer == .All, pal, .SetMapLayer(.All))
+            draw_chip(mut st, "ml_bed", "Beds (${s.ledger.beds.len()})", s.map_layer == .Beds, pal, .SetMapLayer(.Beds))
+            draw_chip(mut st, "ml_lk", "Lockouts (${s.ledger.lockouts.len()})", s.map_layer == .Lockouts, pal, .SetMapLayer(.Lockouts))
+            draw_chip(mut st, "ml_st", "Structures (${s.ledger.structures.len()})", s.map_layer == .Structures, pal, .SetMapLayer(.Structures))
+            draw_chip(mut st, "ml_tr", "Trails (${s.ledger.trails.len()})", s.map_layer == .Trails, pal, .SetMapLayer(.Trails))
+        }
+
         draw_interactive_map_svg(mut c, s, pal)
+
+        // Pan / Zoom / 3D-2D Controls
         c.row("nav1", native.Style { gap: 4.0, wrap: true }) { mut rw =>
             draw_button(mut rw, "iso", proj, pal.accent, native.WHITE, .ToggleIsometric(!s.map_isometric))
             draw_button(mut rw, "pn", "N", pal.card_alt, pal.ink, .MapPan(0.0002, 0.0))
             draw_button(mut rw, "ps", "S", pal.card_alt, pal.ink, .MapPan(-0.0002, 0.0))
             draw_button(mut rw, "pw", "W", pal.card_alt, pal.ink, .MapPan(0.0, -0.0002))
             draw_button(mut rw, "pe", "E", pal.card_alt, pal.ink, .MapPan(0.0, 0.0002))
-            draw_button(mut rw, "zi", "+", pal.card_alt, pal.ink, .MapZoom(0.25))
-            draw_button(mut rw, "zo", "-", pal.card_alt, pal.ink, .MapZoom(-0.25))
+            draw_button(mut rw, "zi", "Zoom +", pal.card_alt, pal.ink, .MapZoom(0.25))
+            draw_button(mut rw, "zo", "Zoom -", pal.card_alt, pal.ink, .MapZoom(-0.25))
         }
-        c.row("ex", native.Style { gap: 4.0, wrap: true }) { mut rw =>
-            draw_button(mut rw, "glb", "Export .GLB", pal.accent, native.WHITE, .ExportLatestGlb)
-            draw_button(mut rw, "stp", ".STEP", pal.card_alt, pal.ink, .ExportLatestStep)
-            draw_button(mut rw, "kml", ".KML", pal.card_alt, pal.ink, .ExportModeKml)
-            draw_button(mut rw, "gj", ".GeoJSON", pal.card_alt, pal.ink, .ExportModeGeojson)
-            draw_button(mut rw, "ik", "+KML", pal.card_alt, pal.ink, .ImportSampleKml)
+
+        // Tappable 48dp+ Spatial Asset List filtered by s.map_layer
+        c.text("al_h", "Tap Spatial Asset to Center & Inspect", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        let show_beds = s.map_layer == .All || s.map_layer == .Beds
+        let show_lockouts = s.map_layer == .All || s.map_layer == .Lockouts
+        let show_structures = s.map_layer == .All || s.map_layer == .Structures
+        let show_trails = s.map_layer == .All || s.map_layer == .Trails
+
+        c.col("asset_list", native.Style { gap: 6.0 }) { mut al =>
+            if show_beds {
+                for b in s.ledger.beds {
+                    let is_sel = s.map_sel_kind == .Bed && s.map_sel_id == b.id
+                    let phi_locked = agri_core.check_phi_harvest(s.ledger.lockouts, b.id, s.ledger.today).len() > 0
+                    let tag = if b.biosecurity_restricted { "BIO 30m" } else if phi_locked { "PHI LOCK" } else { "CLEAR" }
+                    let bg = if is_sel { pal.accent } else { pal.card_alt }
+                    let fg = if is_sel { native.WHITE } else { pal.ink }
+                    draw_button(mut al, "ma_bed_${b.id}", "[BED] ${b.name} (${fmt_dec1(b.area_m2)}m2) · $tag", bg, fg, .SelectMapAsset(.Bed, b.id.clone()))
+                }
+            }
+            if show_lockouts {
+                for lk in s.ledger.lockouts {
+                    let is_sel = s.map_sel_kind == .Lockout && s.map_sel_id == lk.id
+                    let bg = if is_sel { pal.danger } else { pal.card_alt }
+                    let fg = if is_sel { native.WHITE } else { pal.danger }
+                    draw_button(mut al, "ma_lk_${lk.id}", "[REI/PHI] ${lk.asset_name} (${lk.product}) · PHI->${lk.phi_until}", bg, fg, .SelectMapAsset(.Lockout, lk.id.clone()))
+                }
+            }
+            if show_structures {
+                for st in s.ledger.structures {
+                    let is_sel = s.map_sel_kind == .Structure && s.map_sel_id == st.id
+                    let m_tag = if st.mode is .Agritourism { "Agri" } else { "Prod" }
+                    let bg = if is_sel { pal.accent } else { pal.card_alt }
+                    let fg = if is_sel { native.WHITE } else { pal.ink }
+                    draw_button(mut al, "ma_st_${st.id}", "[3D $m_tag] ${st.name} (${fmt_dec1(st.length_m)}x${fmt_dec1(st.width_m)}m · ${st.rainwater_l_yr.to_u64()} L/yr)", bg, fg, .SelectMapAsset(.Structure, st.id.clone()))
+                }
+            }
+            if show_trails {
+                for tr in s.ledger.trails {
+                    let is_sel = s.map_sel_kind == .Trail && s.map_sel_id == tr.id
+                    let ada_tag = if tr.ada_compliant { "ADA PASS" } else { "ADA >8%" }
+                    let bg = if is_sel { pal.accent } else { pal.card_alt }
+                    let fg = if is_sel { native.WHITE } else { pal.ink }
+                    draw_button(mut al, "ma_tr_${tr.id}", "[TRAIL] ${tr.name} (${fmt_dec1(tr.length_m)}m @ ${fmt_dec1(tr.grade_pct)}%) · $ada_tag", bg, fg, .SelectMapAsset(.Trail, tr.id.clone()))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_inspector_clearance_banner(mut c: native.View<Msg>, s: State, pal: Palette, lat: f64, lon: f64) {
+    match agri_core.check_biosecurity_buffers(s.ledger, s.mode, lat, lon) {
+        .Ok(dist_m) => {
+            let dist_txt = if dist_m >= 999000.0 {
+                "No active REI/biosecurity zones"
+            } else {
+                "${dist_m.to_u64()}m to nearest active REI/biosecurity zone"
+            }
+            let warn_close = dist_m < 30.0
+            let b_col = if warn_close { pal.warn } else { pal.ok }
+            c.col("insp_buf_ok", native.Style { background: pal.card_alt, border_left: 5.0, border_color: b_col, radius: 10.0, padding: 9.0, gap: 2.0 }) { mut bx =>
+                bx.text("t", if warn_close { "BUFFER PROXIMITY (<30m): $dist_txt" } else { "30m REI / BIOSECURITY CLEAR · $dist_txt" }, native.Style { color: b_col, font_size: 12.0, weight: .Bold })
+            }
+        }
+        .Err(e) => {
+            c.col("insp_buf_err", native.Style { background: pal.danger, radius: 10.0, padding: 9.0, gap: 2.0 }) { mut bx =>
+                bx.text("t", e, native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+            }
+        }
+    }
+}
+
+priv fn draw_map_inspector_card(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    draw_card(mut sc, "mp_insp", pal) { mut c =>
+        c.text("h", "Selected-Asset Spatial Inspector", native.Style { color: pal.ink, font_size: 14.0, weight: .Bold })
+        let rendered = false
+
+        match s.map_sel_kind {
+            .Bed => {
+                for b in s.ledger.beds {
+                    if b.id == s.map_sel_id {
+                        rendered = true
+                        let crop_lbl = crop_for_bed(s.ledger, b.id)
+                        let phi_err = agri_core.check_phi_harvest(s.ledger.lockouts, b.id, s.ledger.today)
+                        let status_lbl = if b.biosecurity_restricted { "BIOSECURITY 30m" } else if phi_err.len() > 0 { "PHI/REI ACTIVE" } else { "CLEAR" }
+                        let status_col = if b.biosecurity_restricted { pal.warn } else if phi_err.len() > 0 { pal.danger } else { pal.ok }
+                        c.row("insp_hd", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                            rw.text("n", "[BED] ${b.name} (${b.id})", native.Style { flex: 1.0, color: pal.ink, font_size: 14.0, weight: .Bold })
+                            rw.text("st", status_lbl, native.Style { color: status_col, font_size: 12.0, weight: .Bold })
+                        }
+                        c.text("gps", "GPS: (${fmt_coord4(b.lat)}, ${fmt_coord4(b.lon)}) · Area: ${fmt_dec1(b.area_m2)} m²", native.Style { color: pal.muted, font_size: 12.0, tabular: true })
+                        c.text("sp", "Active Crop: $crop_lbl · Last Family: ${if b.last_family.len() > 0 { b.last_family.clone() } else { "None" }}", native.Style { color: pal.ink, font_size: 12.5 })
+                        if phi_err.len() > 0 {
+                            c.text("phi", phi_err, native.Style { color: pal.danger, font_size: 12.0, weight: .Bold })
+                        }
+                        draw_inspector_clearance_banner(mut c, s, pal, b.lat, b.lon)
+                        let bid = b.id.clone()
+                        c.row("insp_act", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_button(mut rw, "ia_sp", "Log Spray", pal.warn, native.WHITE, .OpenSprayForBed(bid.clone()))
+                            draw_button(mut rw, "ia_hv", "Log Harvest", pal.accent, native.WHITE, .OpenHarvestForBed(bid.clone()))
+                        }
+                        break
+                    }
+                }
+            }
+            .Lockout => {
+                for lk in s.ledger.lockouts {
+                    if lk.id == s.map_sel_id {
+                        rendered = true
+                        c.row("insp_hd", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                            rw.text("n", "[LOCKOUT] ${lk.asset_name} (${lk.id})", native.Style { flex: 1.0, color: pal.danger, font_size: 14.0, weight: .Bold })
+                            rw.text("st", "PHI/REI ACTIVE", native.Style { color: pal.danger, font_size: 12.0, weight: .Bold })
+                        }
+                        c.text("gps", "GPS: (${fmt_coord4(lk.lat)}, ${fmt_coord4(lk.lon)}) · Product: ${lk.product}", native.Style { color: pal.muted, font_size: 12.0, tabular: true })
+                        c.text("sp", "Applied: ${lk.occurred_at} · REI until ${lk.rei_until} · PHI until ${lk.phi_until}", native.Style { color: pal.ink, font_size: 12.5 })
+                        if lk.notes.len() > 0 {
+                            c.text("nt", "Notes: ${lk.notes}", native.Style { color: pal.muted, font_size: 11.5 })
+                        }
+                        draw_inspector_clearance_banner(mut c, s, pal, lk.lat, lk.lon)
+                        let aid = lk.asset_id.clone()
+                        c.row("insp_act", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_button(mut rw, "ia_sp", "Log Spray", pal.warn, native.WHITE, .OpenSprayForBed(aid.clone()))
+                            draw_button(mut rw, "ia_hv", "Check Harvest PHI", pal.danger, native.WHITE, .OpenHarvestForBed(aid.clone()))
+                        }
+                        break
+                    }
+                }
+            }
+            .Structure => {
+                for st in s.ledger.structures {
+                    if st.id == s.map_sel_id {
+                        rendered = true
+                        let m_lbl = if st.mode is .Agritourism { "Agritourism" } else { "Production" }
+                        let wt_lbl = if st.watertight_ok { "WATERTIGHT PASS" } else { "CHECK MESH" }
+                        c.row("insp_hd", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                            rw.text("n", "[3D STRUCTURE] ${st.name} (${st.id})", native.Style { flex: 1.0, color: pal.ink, font_size: 14.0, weight: .Bold })
+                            rw.text("st", wt_lbl, native.Style { color: pal.ok, font_size: 11.5, weight: .Bold })
+                        }
+                        c.text("gps", "GPS: (${fmt_coord4(st.lat)}, ${fmt_coord4(st.lon)}) · Mode: $m_lbl · Kind: ${st.structure_kind}", native.Style { color: pal.muted, font_size: 12.0, tabular: true })
+                        c.text("dims", "Dims: ${fmt_dec1(st.length_m)}m × ${fmt_dec1(st.width_m)}m × ${fmt_dec1(st.eave_m)}m eave · Footprint ${fmt_dec1(st.footprint_m2)} m²", native.Style { color: pal.ink, font_size: 12.5, weight: .Medium })
+                        c.text("vol", "Volume: ${fmt_dec1(st.volume_m3)} m³ · Rainwater: ${st.rainwater_l_yr.to_u64()} L/yr · ADA: ${fmt_dec1(st.ada_grade_pct)}%", native.Style { color: pal.ink, font_size: 12.0 })
+                        c.text("bom", "BOM: ${st.bom_summary}", native.Style { color: pal.muted, font_size: 11.5 })
+                        draw_inspector_clearance_banner(mut c, s, pal, st.lat, st.lon)
+                        c.row("insp_act", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_button(mut rw, "ia_glb", "Export .GLB", pal.accent, native.WHITE, .ExportLatestGlb)
+                            draw_button(mut rw, "ia_stp", "Export .STEP", pal.card_alt, pal.ink, .ExportLatestStep)
+                        }
+                        break
+                    }
+                }
+            }
+            .Trail => {
+                for tr in s.ledger.trails {
+                    if tr.id == s.map_sel_id {
+                        rendered = true
+                        let ada_lbl = if tr.ada_compliant { "ADA PASS" } else { "ADA >8% BLOCK" }
+                        let ada_col = if tr.ada_compliant { pal.ok } else { pal.danger }
+                        c.row("insp_hd", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                            rw.text("n", "[TRAIL] ${tr.name} (${tr.id})", native.Style { flex: 1.0, color: pal.ink, font_size: 14.0, weight: .Bold })
+                            rw.text("st", ada_lbl, native.Style { color: ada_col, font_size: 12.0, weight: .Bold })
+                        }
+                        c.text("gps", "GPS: (${fmt_coord4(tr.lat)}, ${fmt_coord4(tr.lon)}) · Length: ${fmt_dec1(tr.length_m)} m · Grade: ${fmt_dec1(tr.grade_pct)}%", native.Style { color: pal.muted, font_size: 12.0, tabular: true })
+                        draw_inspector_clearance_banner(mut c, s, pal, tr.lat, tr.lon)
+                        c.row("insp_act", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_button(mut rw, "ia_ctr", "Center Pin", pal.accent, native.WHITE, .SetCursorPreset(tr.lat, tr.lon, tr.name.clone()))
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        if !rendered {
+            c.text("insp_empty", "Tap any Bed, Lockout, Structure, or Trail above to inspect live Haversine clearance & contextual actions.", native.Style { color: pal.muted, font_size: 12.0 })
         }
     }
 }
 
 priv fn draw_map_controls_and_list(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    // 1. Guided Structure Synthesizer + Inline HITL Preview Card
     draw_card(mut sc, "mp_ctl", pal) { mut c =>
-        c.text("h", "Parametric Synthesis & 30m Biosecurity/REI Guard", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+        c.text("h", "Guided Structure Synthesizer (30m REI + ADA + HITL)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+
+        // Inline Mode Toggle
+        c.row("syn_mode", native.Style { gap: 6.0 }) { mut rw =>
+            draw_chip(mut rw, "sm_prod", "Production", s.mode is .Production, pal, .SetMode(.Production))
+            draw_chip(mut rw, "sm_agri", "Agritourism", s.mode is .Agritourism, pal, .SetMode(.Agritourism))
+        }
+
+        // Archetype Preset Chips
+        let is_gh = s.struct_prompt.contains("greenhouse")
+        let is_pav = s.struct_prompt.contains("pavilion")
+        let is_barn = s.struct_prompt.contains("barn")
+        c.strip("syn_arch", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "sa_gh", "12x6m Greenhouse", is_gh, pal, .QfSetStructPreset("Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"))
+            draw_chip(mut st, "sa_pv", "8x6m Pavilion", is_pav, pal, .QfSetStructPreset("Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests"))
+            draw_chip(mut st, "sa_bn", "14x8m Barn", is_barn, pal, .QfSetStructPreset("Place a 14m x 8m timber farm barn with 3.6m eaves"))
+        }
+
         draw_input(mut c, "sp", s.struct_prompt, "e.g. 14m x 8m gothic greenhouse", pal, 0.0, { move t => Msg.EditStructPrompt(move t) })
+
+        // Coordinate Preset Chips + Fine +/-0.0001 Steppers
+        c.text("cp_l", "Placement Pin: (${fmt_coord4(s.cursor_lat)}, ${fmt_coord4(s.cursor_lon)})", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold, tabular: true })
+        c.strip("syn_coords", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "cp_home", "Home Parcel", false, pal, .SetCursorPreset(38.5447, -121.7403, "Home Parcel"))
+            draw_chip(mut st, "cp_pond", "East Pond Safe", false, pal, .SetCursorPreset(38.5462, -121.7378, "East Pond Safe"))
+            draw_chip(mut st, "cp_rei", "Bed A2 REI", false, pal, .SetCursorPreset(38.5451, -121.7414, "Bed A2 REI"))
+            draw_chip(mut st, "cp_lab", "Sterile Lab", false, pal, .SetCursorPreset(38.5455, -121.7408, "Sterile Lab"))
+        }
+        c.row("syn_step", native.Style { gap: 4.0, wrap: true }) { mut rw =>
+            draw_button(mut rw, "fn_n", "N +0.0001", pal.card_alt, pal.ink, .StepCursor(0.0001, 0.0))
+            draw_button(mut rw, "fn_s", "S -0.0001", pal.card_alt, pal.ink, .StepCursor(-0.0001, 0.0))
+            draw_button(mut rw, "fn_w", "W -0.0001", pal.card_alt, pal.ink, .StepCursor(0.0, -0.0001))
+            draw_button(mut rw, "fn_e", "E +0.0001", pal.card_alt, pal.ink, .StepCursor(0.0, 0.0001))
+        }
+
+        // ADA Grade Stepper + Quick Chips + draw_num_input
+        c.text("ag_l", "ADA Access Path Grade % (<= 8.0% max in Agritourism)", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        c.row("ag_step", native.Style { gap: 6.0 }) { mut rw =>
+            draw_button(mut rw, "ag_m", "-0.5%", pal.card_alt, pal.ink, .StepAdaGrade(-0.5))
+            draw_num_input(mut rw, "ag", s.struct_ada_grade, "ADA%", pal, 0.0, { move t => Msg.EditAdaGrade(move t) })
+            draw_button(mut rw, "ag_p", "+0.5%", pal.card_alt, pal.ink, .StepAdaGrade(0.5))
+        }
+        c.strip("ag_chips", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "agc_40", "4.0%", s.struct_ada_grade == "4.0", pal, .QfSetStructAdaGrade("4.0"))
+            draw_chip(mut st, "agc_48", "4.8%", s.struct_ada_grade == "4.8", pal, .QfSetStructAdaGrade("4.8"))
+            draw_chip(mut st, "agc_60", "6.0%", s.struct_ada_grade == "6.0", pal, .QfSetStructAdaGrade("6.0"))
+            draw_chip(mut st, "agc_80", "8.0%", s.struct_ada_grade == "8.0", pal, .QfSetStructAdaGrade("8.0"))
+            draw_chip(mut st, "agc_92", "9.2%", s.struct_ada_grade == "9.2", pal, .QfSetStructAdaGrade("9.2"))
+        }
+
+        // Live Inline 30m REI / Biosecurity Banner
+        match agri_core.check_biosecurity_buffers(s.ledger, s.mode, s.cursor_lat, s.cursor_lon) {
+            .Ok(dist_m) => {
+                let dm = dist_m.to_u64()
+                c.col("syn_bio_ok", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pal.ok, radius: 10.0, padding: 9.0 }) { mut bx =>
+                    bx.text("t", "30m REI / Biosecurity CLEAR (${dm}m clearance)", native.Style { color: pal.ok, font_size: 12.0, weight: .Bold })
+                }
+            }
+            .Err(e) => {
+                c.col("syn_bio_err", native.Style { background: pal.danger, radius: 10.0, padding: 9.0 }) { mut bx =>
+                    bx.text("t", e, native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+                }
+            }
+        }
+
+        // Live Inline >8.0% ADA Block Banner
+        let ada_val = std.num.parse_f64(s.struct_ada_grade) catch { _ => 4.8 }
+        if ada_val > 8.0 {
+            let ada_warn_txt = if s.mode is .Agritourism {
+                "ADA GRADE BLOCKED: ${s.struct_ada_grade}% exceeds 8.0% ADA maximum for Agritourism!"
+            } else {
+                "ADA ADVISORY: ${s.struct_ada_grade}% exceeds 8.0% visitor ADA limit (blocked if switched to Agritourism)"
+            }
+            c.col("syn_ada_err", native.Style { background: if s.mode is .Agritourism { pal.danger } else { pal.warn }, radius: 10.0, padding: 9.0 }) { mut bx =>
+                bx.text("t", ada_warn_txt, native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+            }
+        }
+
         c.row("sa", native.Style { gap: 6.0, wrap: true }) { mut rw =>
-            draw_input(mut rw, "ag", s.struct_ada_grade, "ADA%", pal, 70.0, { move t => Msg.EditAdaGrade(move t) })
-            draw_button(mut rw, "pre", "Preset", pal.card_alt, pal.ink, .LoadModePreset)
-            draw_button(mut rw, "syn", "Synthesize (HITL)", pal.accent, native.WHITE, .SynthesizeStructure)
+            draw_button(mut rw, "syn", "Synthesize Structure", pal.accent, native.WHITE, .SynthesizeStructure)
+            draw_button(mut rw, "pre", "Mode Preset", pal.card_alt, pal.ink, .LoadModePreset)
             draw_button(mut rw, "rei", "Test REI", pal.danger, native.WHITE, .TestReiExclusionBlock)
         }
+
+        // Inline HITL Preview Card when pending_structure is Some(st)
+        if s.pending_structure is .Some(pst) {
+            c.col("hitl_card", native.Style { background: pal.card_alt, border_color: pal.warn, border_width: 2.0, radius: 12.0, padding: 11.0, gap: 6.0 }) { mut hc =>
+                hc.text("hh", "HITL PREVIEW: ${pst.name} (${pst.structure_kind})", native.Style { color: pal.warn, font_size: 13.5, weight: .Bold })
+                hc.text("hd", "${fmt_dec1(pst.length_m)}m × ${fmt_dec1(pst.width_m)}m × ${fmt_dec1(pst.eave_m)}m eave · Footprint ${fmt_dec1(pst.footprint_m2)} m²", native.Style { color: pal.ink, font_size: 12.5, weight: .Medium })
+                hc.text("hv", "Vol ${fmt_dec1(pst.volume_m3)} m³ · Rain ${pst.rainwater_l_yr.to_u64()} L/yr · Clearance ${pst.buffer_clearance_m.to_u64()}m · ADA ${fmt_dec1(pst.ada_grade_pct)}%", native.Style { color: pal.ink, font_size: 12.0 })
+                hc.text("hb", "BOM: ${pst.bom_summary}", native.Style { color: pal.muted, font_size: 11.5 })
+                hc.row("ha", native.Style { gap: 8.0, wrap: true }) { mut rw =>
+                    draw_button(mut rw, "h_ok", "Approve & Commit", pal.ok, native.WHITE, .ConfirmCommitStructure)
+                    draw_button(mut rw, "h_no", "Reject", pal.danger, native.WHITE, .RejectCommitStructure)
+                }
+            }
+        }
     }
-    draw_card(mut sc, "st_list", pal) { mut c =>
-        c.text("h", "Tap Structure to Select for Export (Active: ${s.selected_structure_id}, ${s.ledger.structures.len()})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
-        for st in s.ledger.structures {
-            let is_sel = st.id == s.selected_structure_id
-            let bg = if is_sel { pal.accent } else { pal.card_alt }
-            let fg = if is_sel { native.WHITE } else { pal.ink }
-            draw_button(mut c, "s_${st.id}", "${st.name} (${st.length_m}x${st.width_m}m, ${st.rainwater_l_yr} L/yr)", bg, fg, .SelectStructure(st.id.clone()))
-            c.text("sb_${st.id}", "${st.bom_summary}", native.Style { color: pal.muted, font_size: 10.5 })
+
+    // 2. Trail Segment Logger directly in .Map3D
+    draw_card(mut sc, "mp_trail", pal) { mut c =>
+        c.text("h", "ADA Trail Segment Logger (${s.ledger.trails.len()} logged)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+        draw_input(mut c, "tr_nm", s.new_trail_name, "Trail segment name", pal, 0.0, { move t => Msg.EditTrailName(move t) })
+        c.row("tr_nums", native.Style { gap: 6.0 }) { mut rw =>
+            draw_num_input(mut rw, "tr_len", s.new_trail_len, "Length (m)", pal, 0.0, { move t => Msg.EditTrailLen(move t) })
+            draw_num_input(mut rw, "tr_grd", s.new_trail_grade, "Grade %", pal, 0.0, { move t => Msg.EditTrailGrade(move t) })
+        }
+        c.strip("tr_gchips", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "tg_40", "4.0%", s.new_trail_grade == "4.0", pal, .EditTrailGrade("4.0"))
+            draw_chip(mut st, "tg_52", "5.2%", s.new_trail_grade == "5.2", pal, .EditTrailGrade("5.2"))
+            draw_chip(mut st, "tg_78", "7.8%", s.new_trail_grade == "7.8", pal, .EditTrailGrade("7.8"))
+            draw_chip(mut st, "tg_92", "9.2%", s.new_trail_grade == "9.2", pal, .EditTrailGrade("9.2"))
+        }
+        let tg_val = std.num.parse_f64(s.new_trail_grade) catch { _ => 5.2 }
+        if tg_val > 8.0 {
+            c.col("tr_ada_blk", native.Style { background: pal.danger, radius: 10.0, padding: 9.0 }) { mut bx =>
+                bx.text("t", "ADA TRAIL BLOCK: ${s.new_trail_grade}% exceeds 8.0% ADA visitor maximum!", native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+            }
+        }
+        draw_button(mut c, "tr_add", "+ Log ADA Trail & Queue Sync", pal.accent, native.WHITE, .AddAdaTrail)
+    }
+
+    // 3. 1-Tap Native Exports & GIS Import Preview/Commit Card
+    draw_card(mut sc, "mp_io", pal) { mut c =>
+        c.text("h", "Native Exports & KML / GeoJSON Import", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+        c.text("sub", "Active export target: ${s.selected_structure_id} (${if s.mode is .Agritourism { "Agritourism" } else { "Production" }})", native.Style { color: pal.muted, font_size: 11.5 })
+        c.row("ex_row", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+            draw_button(mut rw, "glb", "Export .GLB", pal.accent, native.WHITE, .ExportLatestGlb)
+            draw_button(mut rw, "stp", "Export .STEP", pal.card_alt, pal.ink, .ExportLatestStep)
+            draw_button(mut rw, "gj", ".GeoJSON", pal.card_alt, pal.ink, .ExportModeGeojson)
+            draw_button(mut rw, "kml", ".KML", pal.card_alt, pal.ink, .ExportModeKml)
+            draw_button(mut rw, "gpkg", ".SQLite/GPKG Snapshot", pal.card_alt, pal.ink, .BackupSqliteFile)
+        }
+        if s.last_export_msg.len() > 0 {
+            let ex_err = s.last_export_msg.starts_with("Export failed")
+            c.col("ex_conf", native.Style { background: pal.card_alt, border_left: 4.0, border_color: if ex_err { pal.danger } else { pal.ok }, radius: 10.0, padding: 9.0 }) { mut bx =>
+                bx.text("t", s.last_export_msg, native.Style { color: if ex_err { pal.danger } else { pal.ok }, font_size: 12.0, weight: .Bold })
+            }
+        }
+        let imp_lbl = if s.gis_import_open { "Hide GIS Import Panel" } else { "Import KML / GeoJSON (Preview + Commit)" }
+        draw_button(mut c, "gis_tog", imp_lbl, pal.card_alt, pal.ink, .ToggleGisImport)
+        if s.gis_import_open {
+            c.row("gis_fmt", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                draw_chip(mut rw, "gf_kml", "KML", s.gis_import_fmt != "geojson", pal, .SetGisImportFmt("kml"))
+                draw_chip(mut rw, "gf_gj", "GeoJSON", s.gis_import_fmt == "geojson", pal, .SetGisImportFmt("geojson"))
+                draw_button(mut rw, "gf_smp", "Load Sample", pal.card_alt, pal.ink, .LoadGisSample)
+            }
+            c.field("gis_txt", s.gis_import_text, native.Field { placeholder: "Paste KML or GeoJSON features...", multiline: true }, native.Style { min_height: 88.0, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, font_size: 12.5 }, { move t => Msg.EditGisImportText(move t) })
+            if s.gis_preview_msg.len() > 0 {
+                let pv_col = if s.gis_preview_ok { pal.ok } else { pal.danger }
+                c.col("gis_pv", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pv_col, radius: 10.0, padding: 9.0 }) { mut bx =>
+                    bx.text("t", s.gis_preview_msg, native.Style { color: pv_col, font_size: 12.0, weight: .Bold })
+                }
+            }
+            c.row("gis_act", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                draw_button(mut rw, "g_pre", "Preview Import", pal.card_alt, pal.ink, .PreviewGisImport)
+                draw_button(mut rw, "g_com", "Commit Import", pal.accent, native.WHITE, .CommitGisImport)
+            }
         }
     }
 }
@@ -3800,6 +4496,7 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
                     body.row("map_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
                         sp.scroll("map_left", native.Style { flex: 1.1, gap: 8.0, padding_bottom: 84.0 }) { mut l =>
                             draw_map_viewport_card(mut l, s, pal)
+                            draw_map_inspector_card(mut l, s, pal)
                         }
                         sp.scroll("map_right", native.Style { flex: 0.9, gap: 8.0, padding_bottom: 84.0 }) { mut rg =>
                             draw_map_controls_and_list(mut rg, s, pal)
@@ -3808,6 +4505,7 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
                 } else {
                     body.scroll("map_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                         draw_map_viewport_card(mut sc, s, pal)
+                        draw_map_inspector_card(mut sc, s, pal)
                         draw_map_controls_and_list(mut sc, s, pal)
                     }
                 }

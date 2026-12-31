@@ -33,7 +33,16 @@ let memoryResults = null;
 let commerceCatalog = null;
 let recallCsvText = '';
 let pinLat = 38.5447, pinLon = -121.7403;
-let yaw = 0.62, pitch = 0.54, camZoom = 1.0, dragging = false, dragMoved = false, lastX = 0, lastY = 0;
+let yaw = 0.62, pitch = 0.54, camZoom = 1.0, camPanX = 0, camPanZ = 0;
+let dragging = false, dragMoved = false, lastX = 0, lastY = 0;
+let map2dZoom = 1.0, map2dPanX = 0, map2dPanY = 0;
+let gpsFix = null;
+let measureActive = false;
+let measurePts = [];
+let pendingStructure = null;
+let structPlanMode = 'production';
+let gisHubOpen = false;
+let inspectorSheetState = 'closed';
 let pendingHitl = null;
 let localThreads = {};
 let currentTheme = 'daylight';
@@ -231,9 +240,9 @@ function setTheme(theme, silent) {
   if (sBtn) sBtn.classList.toggle('active', t === 'sunlight');
   if (aBtn) aBtn.classList.toggle('active', t === 'amoled');
   if (!silent) {
-    if (activeView === 'dashboard') renderDashStatusBar();
+    if (activeView === 'dashboard') renderDashboard();
     if (activeView === 'plans') renderPlansView();
-    if (activeView === 'map' && mapMode === '3d') draw3dCanvas();
+    if (activeView === 'map') renderMapView();
     showToast('Display theme: ' + (t === 'sunlight' ? 'Outdoor Sunlight High-Contrast' : (t === 'amoled' ? 'AMOLED #000 Dark' : 'Daylight')), false);
   }
 }
@@ -277,6 +286,11 @@ function setMode(m) {
   const mba = document.getElementById('moreBtnAgri');
   if (mbp) mbp.className = 'mode-btn ' + (mode === 'production' ? 'active-prod' : '');
   if (mba) mba.className = 'mode-btn ' + (mode === 'agritourism' ? 'active-agri' : '');
+  structPlanMode = mode;
+  const stp = document.getElementById('stPlanProd');
+  const sta = document.getElementById('stPlanAgri');
+  if (stp) stp.className = 'mode-btn ' + (structPlanMode === 'production' ? 'active-prod' : '');
+  if (sta) sta.className = 'mode-btn ' + (structPlanMode === 'agritourism' ? 'active-agri' : '');
   const sp = document.getElementById('structPrompt');
   if (sp) {
     sp.value = mode === 'agritourism'
@@ -947,79 +961,331 @@ function renderDashboard() {
   }
 }
 
+function getMapPalette() {
+  if (currentTheme === 'sunlight') {
+    return {
+      bg: '#ffffff', grid: '#cbd5e1', border: '#0f172a', text: '#000000', subtext: '#1e293b',
+      bedFill: 'rgba(22,163,74,0.22)', bedStroke: '#14532d',
+      bioFill: 'rgba(147,51,234,0.18)', bioStroke: '#6b21a8', bioStripe: '#7e22ce', bioStripeBg: 'rgba(245,158,11,0.18)',
+      reiStroke: '#b91c1c', reiStripe: '#dc2626', reiStripeBg: 'rgba(254,226,226,0.55)', reiText: '#991b1b',
+      trailOk: '#0369a1', trailBad: '#b91c1c',
+      structProd: 'rgba(21,128,61,0.36)', structProdStroke: '#14532d',
+      structAgri: 'rgba(217,119,6,0.38)', structAgriStroke: '#92400e',
+      ghostFill: 'rgba(2,132,199,0.22)', ghostStroke: '#0369a1',
+      ghostBadFill: 'rgba(220,38,38,0.24)', ghostBadStroke: '#b91c1c',
+      pinColor: '#000000', pinAccent: '#15803d',
+      measureStroke: '#0f172a', measureFill: 'rgba(3,105,161,0.18)',
+      labelBg: 'rgba(255,255,255,0.92)'
+    };
+  }
+  if (currentTheme === 'amoled') {
+    return {
+      bg: '#000000', grid: '#142218', border: '#2f5d3c', text: '#f0fdf4', subtext: '#a7f3d0',
+      bedFill: 'rgba(34,197,94,0.28)', bedStroke: '#4ade80',
+      bioFill: 'rgba(168,85,247,0.30)', bioStroke: '#d8b4fe', bioStripe: '#c084fc', bioStripeBg: 'rgba(245,158,11,0.14)',
+      reiStroke: '#f87171', reiStripe: '#ef4444', reiStripeBg: 'rgba(127,29,29,0.34)', reiText: '#fecaca',
+      trailOk: '#38bdf8', trailBad: '#f87171',
+      structProd: 'rgba(34,197,94,0.48)', structProdStroke: '#86efac',
+      structAgri: 'rgba(245,158,11,0.52)', structAgriStroke: '#fcd34d',
+      ghostFill: 'rgba(34,211,238,0.24)', ghostStroke: '#22d3ee',
+      ghostBadFill: 'rgba(239,68,68,0.28)', ghostBadStroke: '#f87171',
+      pinColor: '#22c55e', pinAccent: '#86efac',
+      measureStroke: '#38bdf8', measureFill: 'rgba(56,189,248,0.18)',
+      labelBg: 'rgba(0,0,0,0.82)'
+    };
+  }
+  return {
+    bg: '#0c1811', grid: '#172c1e', border: '#2c5338', text: '#ecfdf5', subtext: '#bbf7d0',
+    bedFill: 'rgba(46,160,67,0.32)', bedStroke: '#4ade80',
+    bioFill: 'rgba(168,85,247,0.32)', bioStroke: '#c084fc', bioStripe: '#c084fc', bioStripeBg: 'rgba(245,158,11,0.14)',
+    reiStroke: '#ef5350', reiStripe: '#ef4444', reiStripeBg: 'rgba(127,29,29,0.30)', reiText: '#fca5a5',
+    trailOk: '#38bdf8', trailBad: '#f87171',
+    structProd: 'rgba(34,197,94,0.48)', structProdStroke: '#86efac',
+    structAgri: 'rgba(245,158,11,0.52)', structAgriStroke: '#fcd34d',
+    ghostFill: 'rgba(56,189,248,0.24)', ghostStroke: '#38bdf8',
+    ghostBadFill: 'rgba(239,68,68,0.28)', ghostBadStroke: '#f87171',
+    pinColor: '#22c55e', pinAccent: '#86efac',
+    measureStroke: '#fbbf24', measureFill: 'rgba(251,191,36,0.18)',
+    labelBg: 'rgba(8,18,12,0.84)'
+  };
+}
+
+function getBedCoords(b, idx) {
+  const lat = b.lat || (state.parcel_lat - 0.0003 + idx * 0.00025);
+  const lon = b.lon || (state.parcel_lon - 0.0012 + idx * 0.00035);
+  return [lat, lon];
+}
+
+function findNearestHazard(lat, lon) {
+  if (!state) return null;
+  let best = null;
+  (state.lockouts || []).forEach(lk => {
+    if (daysUntilIso(lk.rei_until) <= 0) return;
+    const d = haversineM(lat, lon, lk.lat, lk.lon);
+    if (!best || d < best.distM) {
+      best = { distM: d, kind: 'REI', name: lk.asset_name, lat: lk.lat, lon: lk.lon, until: lk.rei_until, id: lk.id };
+    }
+  });
+  (state.beds || []).forEach((b, idx) => {
+    if (!b.biosecurity_restricted) return;
+    const c = getBedCoords(b, idx);
+    const d = haversineM(lat, lon, c[0], c[1]);
+    if (!best || d < best.distM) {
+      best = { distM: d, kind: 'BIO', name: b.name, lat: c[0], lon: c[1], until: '30m buffer', id: b.id };
+    }
+  });
+  return best;
+}
+
+function computeMeasureStats(pts) {
+  if (!pts || !pts.length) return { totalM: 0, segs: [], areaM2: 0, areaHa: 0 };
+  const segs = [];
+  let totalM = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = haversineM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+    segs.push(d);
+    totalM += d;
+  }
+  let areaM2 = 0;
+  if (pts.length >= 3) {
+    const lat0 = pts.reduce((a, p) => a + p.lat, 0) / pts.length;
+    const lon0 = pts.reduce((a, p) => a + p.lon, 0) / pts.length;
+    const mPerLat = 111320;
+    const mPerLon = 111320 * Math.cos(lat0 * Math.PI / 180);
+    const xy = pts.map(p => [(p.lon - lon0) * mPerLon, (p.lat - lat0) * mPerLat]);
+    let s = 0;
+    for (let i = 0; i < xy.length; i++) {
+      const j = (i + 1) % xy.length;
+      s += xy[i][0] * xy[j][1] - xy[j][0] * xy[i][1];
+    }
+    areaM2 = Math.abs(s) * 0.5;
+  }
+  return { totalM, segs, areaM2, areaHa: areaM2 / 10000 };
+}
+
 function latLonToSvg(lat, lon, w, h) {
   const sx = w / 2 + (lon - state.parcel_lon) * 115000;
   const sy = h / 2 - (lat - state.parcel_lat) * 115000;
   return [sx, sy];
 }
 
+function svgToLatLon(sx, sy, w, h) {
+  return [
+    state.parcel_lat - (sy - h / 2) / 115000,
+    state.parcel_lon + (sx - w / 2) / 115000
+  ];
+}
+
+function get2dViewBox(w, h, isMini) {
+  if (isMini) return { vx: 0, vy: 0, vw: w, vh: h };
+  const z = Math.max(0.6, Math.min(6.0, map2dZoom));
+  const vw = w / z;
+  const vh = h / z;
+  const vx = (w - vw) / 2 + map2dPanX;
+  const vy = (h - vh) / 2 + map2dPanY;
+  return { vx, vy, vw, vh };
+}
+
+function clientToMap2dSvg(svg, clientX, clientY, w, h) {
+  const vb = get2dViewBox(w, h, false);
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return [w / 2, h / 2];
+  const scale = Math.min(r.width / vb.vw, r.height / vb.vh);
+  const ox = (r.width - vb.vw * scale) / 2;
+  const oy = (r.height - vb.vh * scale) / 2;
+  return [
+    vb.vx + (clientX - r.left - ox) / scale,
+    vb.vy + (clientY - r.top - oy) / scale
+  ];
+}
+
 function buildParcel2dSvg(isMini) {
   if (!state) return '';
+  const pal = getMapPalette();
   const w = isMini ? 520 : 820;
   const h = isMini ? 240 : 430;
-  let s = '<svg viewBox="0 0 ' + w + ' ' + h + '" onclick="onMap2dClick(event,' + w + ',' + h + ',' + (isMini ? 'true' : 'false') + ')">';
-  s += '<rect width="' + w + '" height="' + h + '" fill="#0b160f" />';
-  for (let gx = 40; gx < w; gx += 48) s += '<line x1="' + gx + '" y1="0" x2="' + gx + '" y2="' + h + '" stroke="#172c1e" stroke-width="1" />';
-  for (let gy = 40; gy < h; gy += 48) s += '<line x1="0" y1="' + gy + '" x2="' + w + '" y2="' + gy + '" stroke="#172c1e" stroke-width="1" />';
-  s += '<rect x="14" y="14" width="' + (w - 28) + '" height="' + (h - 28) + '" fill="none" stroke="#2c5338" stroke-dasharray="6,4" stroke-width="1.5" rx="8" />';
+  const vb = get2dViewBox(w, h, isMini);
+  const patSuffix = isMini ? 'Mini' : '';
+  const reiPatId = 'reiHatch' + patSuffix;
+  const bioPatId = 'bioHatch' + patSuffix;
+  const miniClick = isMini ? (' onclick="onMap2dClick(event,' + w + ',' + h + ',true)"') : '';
+  let s = '<svg id="' + (isMini ? 'miniMapSvg' : 'parcel2dSvg') + '" viewBox="' + vb.vx.toFixed(1) + ' ' + vb.vy.toFixed(1) + ' ' + vb.vw.toFixed(1) + ' ' + vb.vh.toFixed(1) + '"' + miniClick + '>';
 
+  s += '<defs>' +
+    '<pattern id="' + reiPatId + '" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+      '<rect width="8" height="8" fill="' + pal.reiStripeBg + '" />' +
+      '<line x1="0" y1="0" x2="0" y2="8" stroke="' + pal.reiStripe + '" stroke-width="3" />' +
+    '</pattern>' +
+    '<pattern id="' + bioPatId + '" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">' +
+      '<rect width="8" height="8" fill="' + pal.bioStripeBg + '" />' +
+      '<line x1="0" y1="0" x2="0" y2="8" stroke="' + pal.bioStripe + '" stroke-width="2.6" />' +
+    '</pattern>' +
+  '</defs>';
+
+  s += '<rect x="-600" y="-600" width="' + (w + 1200) + '" height="' + (h + 1200) + '" fill="' + pal.bg + '" />';
+  for (let gx = -240; gx <= w + 240; gx += 48) s += '<line class="map-grid-line" x1="' + gx + '" y1="-240" x2="' + gx + '" y2="' + (h + 240) + '" stroke="' + pal.grid + '" stroke-width="1" />';
+  for (let gy = -240; gy <= h + 240; gy += 48) s += '<line class="map-grid-line" x1="-240" y1="' + gy + '" x2="' + (w + 240) + '" y2="' + gy + '" stroke="' + pal.grid + '" stroke-width="1" />';
+  s += '<rect class="map-parcel-stroke" x="14" y="14" width="' + (w - 28) + '" height="' + (h - 28) + '" fill="none" stroke="' + pal.border + '" stroke-dasharray="6,4" stroke-width="1.8" rx="8" />';
+
+  // 30m Biosecurity buffer rings on restricted beds
+  if (mapLayers.bio || isMini) {
+    (state.beds || []).forEach((b, idx) => {
+      if (!b.biosecurity_restricted) return;
+      const c = getBedCoords(b, idx);
+      const pt = latLonToSvg(c[0], c[1], w, h);
+      const sel = selectedInspect && selectedInspect.kind === 'bed' && selectedInspect.id === b.id;
+      const miniEvt = isMini ? (' onclick="event.stopPropagation();inspectItem(\\'bed\\',\\'' + esc(b.id) + '\\',true)"') : '';
+      s += '<g style="cursor:pointer" data-inspect-kind="bed" data-inspect-id="' + esc(b.id) + '"' + miniEvt + '>';
+      s += '<circle cx="' + pt[0].toFixed(1) + '" cy="' + pt[1].toFixed(1) + '" r="34" fill="url(#' + bioPatId + ')" stroke="' + pal.bioStroke + '" stroke-width="' + (sel ? '3' : '2') + '" stroke-dasharray="5,3" />';
+      s += '<rect x="' + (pt[0] + 16).toFixed(1) + '" y="' + (pt[1] - 32).toFixed(1) + '" width="26" height="14" rx="4" fill="' + pal.bioStroke + '" />';
+      s += '<text x="' + (pt[0] + 29).toFixed(1) + '" y="' + (pt[1] - 22).toFixed(1) + '" fill="#ffffff" font-size="8.5" font-weight="900" text-anchor="middle">BIO</text>';
+      s += '</g>';
+    });
+  }
+
+  // 30m Spray REI hazard rings with diagonal hatching + warning glyph + live countdown
   if (mapLayers.rei || isMini) {
     (state.lockouts || []).forEach(lk => {
       const pt = latLonToSvg(lk.lat, lk.lon, w, h);
       const sel = selectedInspect && selectedInspect.kind === 'lockout' && selectedInspect.id === lk.id;
-      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'lockout\\',\\'' + esc(lk.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
-      s += '<circle cx="' + pt[0].toFixed(1) + '" cy="' + pt[1].toFixed(1) + '" r="34" fill="rgba(239,83,80,0.22)" stroke="#ef5350" stroke-width="' + (sel ? '3' : '1.8') + '" stroke-dasharray="4,3" />';
-      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] - 38).toFixed(1) + '" fill="#fca5a5" font-size="10" text-anchor="middle">30m REI: ' + esc(lk.asset_name) + '</text></g>';
+      const reiCd = formatCountdown(daysUntilIso(lk.rei_until));
+      const miniEvt = isMini ? (' onclick="event.stopPropagation();inspectItem(\\'lockout\\',\\'' + esc(lk.id) + '\\',true)"') : '';
+      s += '<g style="cursor:pointer" data-inspect-kind="lockout" data-inspect-id="' + esc(lk.id) + '"' + miniEvt + '>';
+      s += '<circle cx="' + pt[0].toFixed(1) + '" cy="' + pt[1].toFixed(1) + '" r="34" fill="url(#' + reiPatId + ')" stroke="' + pal.reiStroke + '" stroke-width="' + (sel ? '3.2' : '2.2') + '" stroke-dasharray="5,3" />';
+      s += '<circle cx="' + (pt[0] + 24).toFixed(1) + '" cy="' + (pt[1] - 24).toFixed(1) + '" r="8.5" fill="' + pal.reiStroke + '" stroke="#ffffff" stroke-width="1.2" />';
+      s += '<text x="' + (pt[0] + 24).toFixed(1) + '" y="' + (pt[1] - 20.5).toFixed(1) + '" fill="#ffffff" font-size="10.5" font-weight="900" text-anchor="middle">!</text>';
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] - 38).toFixed(1) + '" fill="' + pal.reiText + '" font-size="10" font-weight="800" text-anchor="middle">30m REI: ' + esc(lk.asset_name) + ' (' + esc(reiCd) + ')</text>';
+      s += '</g>';
     });
   }
 
+  // Land Beds
   if (mapLayers.beds || isMini) {
     (state.beds || []).forEach((b, idx) => {
-      const lat = b.lat || (state.parcel_lat - 0.0003 + idx * 0.00025);
-      const lon = b.lon || (state.parcel_lon - 0.0012 + idx * 0.00035);
-      const pt = latLonToSvg(lat, lon, w, h);
+      const c = getBedCoords(b, idx);
+      const pt = latLonToSvg(c[0], c[1], w, h);
       const sel = selectedInspect && selectedInspect.kind === 'bed' && selectedInspect.id === b.id;
       const isBio = !!b.biosecurity_restricted;
       if (isBio && !mapLayers.bio && !isMini) return;
-      const fill = isBio ? 'rgba(168,85,247,0.34)' : 'rgba(46,160,67,0.32)';
-      const stroke = sel ? '#ffffff' : (isBio ? '#c084fc' : '#4ade80');
-      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'bed\\',\\'' + esc(b.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
-      s += '<rect x="' + (pt[0] - 24).toFixed(1) + '" y="' + (pt[1] - 11).toFixed(1) + '" width="48" height="22" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '2.5' : '1.4') + '" />';
-      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 4).toFixed(1) + '" fill="#ecfdf5" font-size="9.5" font-weight="700" text-anchor="middle">' + esc(b.name.slice(0, 12)) + '</text></g>';
+      const fill = isBio ? pal.bioFill : pal.bedFill;
+      const stroke = sel ? pal.text : (isBio ? pal.bioStroke : pal.bedStroke);
+      const miniEvt = isMini ? (' onclick="event.stopPropagation();inspectItem(\\'bed\\',\\'' + esc(b.id) + '\\',true)"') : '';
+      s += '<g style="cursor:pointer" data-inspect-kind="bed" data-inspect-id="' + esc(b.id) + '"' + miniEvt + '>';
+      s += '<rect x="' + (pt[0] - 26).toFixed(1) + '" y="' + (pt[1] - 12).toFixed(1) + '" width="52" height="24" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '2.8' : '1.6') + '" />';
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 4).toFixed(1) + '" fill="' + pal.text + '" font-size="9.5" font-weight="800" text-anchor="middle">' + esc(b.name.slice(0, 12)) + '</text></g>';
     });
   }
 
+  // ADA Trails
   if (mapLayers.trails || isMini) {
     (state.trails || []).forEach(tr => {
       const p1 = latLonToSvg(tr.lat, tr.lon, w, h);
       const p2 = latLonToSvg(tr.lat + 0.00025, tr.lon + 0.0006, w, h);
       const sel = selectedInspect && selectedInspect.kind === 'trail' && selectedInspect.id === tr.id;
-      const stroke = tr.ada_compliant ? '#38bdf8' : '#f87171';
-      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'trail\\',\\'' + esc(tr.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
-      s += '<line x1="' + p1[0].toFixed(1) + '" y1="' + p1[1].toFixed(1) + '" x2="' + p2[0].toFixed(1) + '" y2="' + p2[1].toFixed(1) + '" stroke="' + stroke + '" stroke-width="' + (sel ? '5' : '3.5') + '" stroke-linecap="round" />';
-      s += '<text x="' + ((p1[0] + p2[0]) / 2).toFixed(1) + '" y="' + (((p1[1] + p2[1]) / 2) - 7).toFixed(1) + '" fill="#bae6fd" font-size="10" text-anchor="middle">' + esc(tr.name) + ' (' + esc(tr.grade_pct) + '%)</text></g>';
+      const stroke = tr.ada_compliant ? pal.trailOk : pal.trailBad;
+      const miniEvt = isMini ? (' onclick="event.stopPropagation();inspectItem(\\'trail\\',\\'' + esc(tr.id) + '\\',true)"') : '';
+      s += '<g style="cursor:pointer" data-inspect-kind="trail" data-inspect-id="' + esc(tr.id) + '"' + miniEvt + '>';
+      s += '<line x1="' + p1[0].toFixed(1) + '" y1="' + p1[1].toFixed(1) + '" x2="' + p2[0].toFixed(1) + '" y2="' + p2[1].toFixed(1) + '" stroke="' + stroke + '" stroke-width="' + (sel ? '5.5' : '3.8') + '" stroke-linecap="round"' + (tr.ada_compliant ? '' : ' stroke-dasharray="6,3"') + ' />';
+      s += '<text x="' + ((p1[0] + p2[0]) / 2).toFixed(1) + '" y="' + (((p1[1] + p2[1]) / 2) - 8).toFixed(1) + '" fill="' + stroke + '" font-size="10" font-weight="800" text-anchor="middle">' + esc(tr.name) + ' (' + esc(tr.grade_pct) + '% ' + (tr.ada_compliant ? 'ADA' : '!') + ')</text></g>';
     });
   }
 
+  // Committed Structures
   if (mapLayers.structures || isMini) {
     (state.structures || []).forEach(st => {
       if (mode === 'agritourism' && st.mode !== 'Agritourism') return;
       const pt = latLonToSvg(st.lat, st.lon, w, h);
-      const rw = Math.max(30, st.length_m * 3.6);
-      const rh = Math.max(20, st.width_m * 3.6);
+      const rw = Math.max(32, st.length_m * 3.6);
+      const rh = Math.max(22, st.width_m * 3.6);
       const sel = selectedInspect && selectedInspect.kind === 'structure' && selectedInspect.id === st.id;
       const isAgri = st.mode === 'Agritourism';
-      const fill = isAgri ? 'rgba(245,158,11,0.52)' : 'rgba(34,197,94,0.48)';
-      const stroke = sel ? '#ffffff' : (isAgri ? '#fcd34d' : '#86efac');
-      s += '<g style="cursor:pointer" onclick="event.stopPropagation();inspectItem(\\'structure\\',\\'' + esc(st.id) + '\\',' + (isMini ? 'true' : 'false') + ')">';
-      s += '<rect x="' + (pt[0] - rw / 2).toFixed(1) + '" y="' + (pt[1] - rh / 2).toFixed(1) + '" width="' + rw.toFixed(1) + '" height="' + rh.toFixed(1) + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '3' : '1.8') + '" />';
-      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 3).toFixed(1) + '" fill="#ffffff" font-size="10" font-weight="800" text-anchor="middle">' + esc(st.name.slice(0, 18)) + '</text></g>';
+      const fill = isAgri ? pal.structAgri : pal.structProd;
+      const stroke = sel ? pal.text : (isAgri ? pal.structAgriStroke : pal.structProdStroke);
+      const miniEvt = isMini ? (' onclick="event.stopPropagation();inspectItem(\\'structure\\',\\'' + esc(st.id) + '\\',true)"') : '';
+      s += '<g style="cursor:pointer" data-inspect-kind="structure" data-inspect-id="' + esc(st.id) + '"' + miniEvt + '>';
+      s += '<rect x="' + (pt[0] - rw / 2).toFixed(1) + '" y="' + (pt[1] - rh / 2).toFixed(1) + '" width="' + rw.toFixed(1) + '" height="' + rh.toFixed(1) + '" rx="4" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (sel ? '3' : '2') + '" />';
+      if (st.structure_kind === 'greenhouse') {
+        s += '<line x1="' + (pt[0] - rw / 2).toFixed(1) + '" y1="' + pt[1].toFixed(1) + '" x2="' + (pt[0] + rw / 2).toFixed(1) + '" y2="' + pt[1].toFixed(1) + '" stroke="' + stroke + '" stroke-width="1" stroke-dasharray="3,2" />';
+      } else if (st.structure_kind === 'pavilion') {
+        const px1 = pt[0] - rw / 2 + 4, px2 = pt[0] + rw / 2 - 4, py1 = pt[1] - rh / 2 + 4, py2 = pt[1] + rh / 2 - 4;
+        [[px1, py1], [px2, py1], [px1, py2], [px2, py2]].forEach(c => {
+          s += '<circle cx="' + c[0].toFixed(1) + '" cy="' + c[1].toFixed(1) + '" r="2.2" fill="' + stroke + '" />';
+        });
+      }
+      s += '<text x="' + pt[0].toFixed(1) + '" y="' + (pt[1] + 3.5).toFixed(1) + '" fill="' + pal.text + '" font-size="10" font-weight="800" text-anchor="middle">' + esc(st.name.slice(0, 18)) + '</text></g>';
     });
   }
 
+  // Pending Ghost Structure Preview (pre-HITL commit)
+  if (pendingStructure && !isMini) {
+    const gs = pendingStructure;
+    const gpt = latLonToSvg(gs.lat, gs.lon, w, h);
+    const grw = Math.max(32, gs.length_m * 3.6);
+    const grh = Math.max(22, gs.width_m * 3.6);
+    const blocked = gs.blocks && gs.blocks.length > 0;
+    const gFill = blocked ? pal.ghostBadFill : pal.ghostFill;
+    const gStroke = blocked ? pal.ghostBadStroke : pal.ghostStroke;
+    s += '<g class="ghost-structure-svg">';
+    s += '<rect x="' + (gpt[0] - grw / 2).toFixed(1) + '" y="' + (gpt[1] - grh / 2).toFixed(1) + '" width="' + grw.toFixed(1) + '" height="' + grh.toFixed(1) + '" rx="4" fill="' + gFill + '" stroke="' + gStroke + '" stroke-width="2.6" stroke-dasharray="6,4" />';
+    s += '<text x="' + gpt[0].toFixed(1) + '" y="' + (gpt[1] - grh / 2 - 6).toFixed(1) + '" fill="' + gStroke + '" font-size="10.5" font-weight="900" text-anchor="middle">GHOST PREVIEW: ' + esc(gs.name) + ' (' + esc(gs.length_m) + 'x' + esc(gs.width_m) + 'm)</text>';
+    s += '</g>';
+  }
+
+  // Dashed distance readout from placement pin to nearest REI/biosecurity zone
   const pp = latLonToSvg(pinLat, pinLon, w, h);
-  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="7" fill="none" stroke="#22c55e" stroke-width="2.2" />';
-  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="2.2" fill="#22c55e" />';
+  const nearHz = findNearestHazard(pinLat, pinLon);
+  if (nearHz && !isMini) {
+    const hp = latLonToSvg(nearHz.lat, nearHz.lon, w, h);
+    const lineCol = nearHz.distM < 30 ? pal.reiStroke : (nearHz.distM < 60 ? '#d97706' : pal.pinAccent);
+    const mx = (pp[0] + hp[0]) / 2;
+    const my = (pp[1] + hp[1]) / 2;
+    s += '<line x1="' + pp[0].toFixed(1) + '" y1="' + pp[1].toFixed(1) + '" x2="' + hp[0].toFixed(1) + '" y2="' + hp[1].toFixed(1) + '" stroke="' + lineCol + '" stroke-width="1.6" stroke-dasharray="4,4" />';
+    s += '<rect x="' + (mx - 34).toFixed(1) + '" y="' + (my - 9).toFixed(1) + '" width="68" height="17" rx="8" fill="' + pal.labelBg + '" stroke="' + lineCol + '" stroke-width="1.2" />';
+    s += '<text x="' + mx.toFixed(1) + '" y="' + (my + 3).toFixed(1) + '" fill="' + lineCol + '" font-size="9.5" font-weight="900" text-anchor="middle">' + esc(Math.round(nearHz.distM)) + 'm ' + esc(nearHz.kind) + '</text>';
+  }
+
+  // Quick-Measure Tool Overlay (vertices, polyline, closing polygon, segment lengths)
+  if (!isMini && measurePts.length > 0) {
+    const mStats = computeMeasureStats(measurePts);
+    const sPts = measurePts.map(p => latLonToSvg(p.lat, p.lon, w, h));
+    const polyStr = sPts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    if (sPts.length >= 3) {
+      s += '<polygon points="' + polyStr + '" fill="' + pal.measureFill + '" stroke="' + pal.measureStroke + '" stroke-width="2" stroke-dasharray="5,3" />';
+    }
+    if (sPts.length >= 2) {
+      s += '<polyline points="' + polyStr + '" fill="none" stroke="' + pal.measureStroke + '" stroke-width="2.6" />';
+      for (let i = 1; i < sPts.length; i++) {
+        const mx = (sPts[i - 1][0] + sPts[i][0]) / 2;
+        const my = (sPts[i - 1][1] + sPts[i][1]) / 2;
+        s += '<rect x="' + (mx - 22).toFixed(1) + '" y="' + (my - 9).toFixed(1) + '" width="44" height="16" rx="5" fill="' + pal.labelBg + '" stroke="' + pal.measureStroke + '" stroke-width="1" />';
+        s += '<text x="' + mx.toFixed(1) + '" y="' + (my + 2.5).toFixed(1) + '" fill="' + pal.measureStroke + '" font-size="9" font-weight="800" text-anchor="middle">' + esc(mStats.segs[i - 1].toFixed(1)) + 'm</text>';
+      }
+    }
+    sPts.forEach((p, idx) => {
+      s += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="8" fill="' + pal.measureStroke + '" stroke="#ffffff" stroke-width="1.5" />';
+      s += '<text x="' + p[0].toFixed(1) + '" y="' + (p[1] + 3).toFixed(1) + '" fill="' + (currentTheme === 'sunlight' ? '#ffffff' : '#000000') + '" font-size="9.5" font-weight="900" text-anchor="middle">' + (idx + 1) + '</text>';
+    });
+  }
+
+  // Pulsing GPS Location Marker
+  if (gpsFix && !isMini) {
+    const gp = latLonToSvg(gpsFix.lat, gpsFix.lon, w, h);
+    s += '<g class="gps-marker">';
+    s += '<circle cx="' + gp[0].toFixed(1) + '" cy="' + gp[1].toFixed(1) + '" r="16" fill="rgba(37,99,235,0.22)" stroke="#3b82f6" stroke-width="1.5">';
+    s += '<animate attributeName="r" values="10;20;10" dur="2.2s" repeatCount="indefinite" />';
+    s += '<animate attributeName="opacity" values="0.7;0.15;0.7" dur="2.2s" repeatCount="indefinite" /></circle>';
+    s += '<circle cx="' + gp[0].toFixed(1) + '" cy="' + gp[1].toFixed(1) + '" r="5.5" fill="#2563eb" stroke="#ffffff" stroke-width="2" />';
+    s += '</g>';
+  }
+
+  // Crosshair Placement Pin
+  s += '<g class="pin-crosshair">';
+  s += '<line x1="' + (pp[0] - 12).toFixed(1) + '" y1="' + pp[1].toFixed(1) + '" x2="' + (pp[0] + 12).toFixed(1) + '" y2="' + pp[1].toFixed(1) + '" stroke="' + pal.pinColor + '" stroke-width="1.8" />';
+  s += '<line x1="' + pp[0].toFixed(1) + '" y1="' + (pp[1] - 12).toFixed(1) + '" x2="' + pp[0].toFixed(1) + '" y2="' + (pp[1] + 12).toFixed(1) + '" stroke="' + pal.pinColor + '" stroke-width="1.8" />';
+  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="7.5" fill="none" stroke="' + pal.pinColor + '" stroke-width="2.2" />';
+  s += '<circle cx="' + pp[0].toFixed(1) + '" cy="' + pp[1].toFixed(1) + '" r="2.5" fill="' + pal.pinAccent + '" />';
+  s += '</g>';
+
   s += '</svg>';
   return s;
 }
@@ -1033,11 +1299,40 @@ function onMap2dClick(evt, w, h, isMini) {
   pinLon = state.parcel_lon + (x - w / 2) / 115000;
   pinLat = state.parcel_lat - (y - h / 2) / 115000;
   if (isMini) { setView('map'); return; }
-  renderMapView();
+  if (pendingStructure) previewPendingStructure();
+  else renderMapView();
+}
+
+function syncInspectorSheetDom() {
+  const dr = document.getElementById('inspectorDrawer');
+  const bd = document.getElementById('inspectorBackdrop');
+  if (!dr) return;
+  dr.classList.toggle('sheet-closed', inspectorSheetState === 'closed');
+  dr.classList.toggle('sheet-peek', inspectorSheetState === 'peek');
+  dr.classList.toggle('sheet-full', inspectorSheetState === 'full');
+  if (bd) bd.classList.toggle('open', inspectorSheetState !== 'closed');
+}
+
+function openInspectorSheet(snap) {
+  inspectorSheetState = snap === 'full' ? 'full' : 'peek';
+  syncInspectorSheetDom();
+}
+
+function closeInspectorSheet() {
+  inspectorSheetState = 'closed';
+  syncInspectorSheetDom();
+}
+
+function cycleInspectorSheet() {
+  if (inspectorSheetState === 'peek') inspectorSheetState = 'full';
+  else if (inspectorSheetState === 'full') inspectorSheetState = 'peek';
+  else inspectorSheetState = 'peek';
+  syncInspectorSheetDom();
 }
 
 function inspectItem(kind, id, jumpToMap) {
   selectedInspect = { kind, id };
+  inspectorSheetState = 'peek';
   if (jumpToMap) { setView('map'); return; }
   renderMapView();
 }
@@ -1052,26 +1347,256 @@ function toggleMapLayer(k) {
   renderMapView();
 }
 
+function toggleGisHub(force) {
+  gisHubOpen = typeof force === 'boolean' ? force : !gisHubOpen;
+  const panel = document.getElementById('gisHubPanel');
+  const btn = document.getElementById('btnGisHub');
+  if (panel) panel.style.display = gisHubOpen ? 'block' : 'none';
+  if (btn) {
+    btn.classList.toggle('active', gisHubOpen);
+    btn.setAttribute('aria-expanded', gisHubOpen ? 'true' : 'false');
+  }
+}
+
+function mapZoomStep(dir) {
+  if (mapMode === '3d') {
+    camZoom = Math.max(0.45, Math.min(2.8, camZoom * (dir > 0 ? 1.2 : 0.82)));
+    draw3dCanvas();
+    updateMapHud();
+  } else {
+    map2dZoom = Math.max(0.6, Math.min(6.0, map2dZoom * (dir > 0 ? 1.3 : 0.77)));
+    renderMapView();
+  }
+}
+
+function resetMapView() {
+  if (mapMode === '3d') {
+    set3dPreset('reset');
+  } else {
+    map2dZoom = 1.0;
+    map2dPanX = 0;
+    map2dPanY = 0;
+    renderMapView();
+  }
+  showToast('Map view reset', false);
+}
+
+function set3dPreset(preset) {
+  if (preset === 'top') { yaw = 0.0; pitch = 1.40; camZoom = 1.05; }
+  else if (preset === 'side') { yaw = 1.57; pitch = 0.22; camZoom = 1.1; }
+  else if (preset === 'iso') { yaw = 0.62; pitch = 0.54; camZoom = 1.0; }
+  else { yaw = 0.62; pitch = 0.54; camZoom = 1.0; camPanX = 0; camPanZ = 0; }
+  if (mapMode === '3d') draw3dCanvas();
+  updateMapHud();
+}
+
+function focusStructure3d(structId) {
+  const st = (state && state.structures || []).find(s => s.id === structId) || (pendingStructure && pendingStructure.id === structId ? pendingStructure : null);
+  if (!st || !state) return;
+  camPanX = (st.lon - state.parcel_lon) * 28000;
+  camPanZ = -(st.lat - state.parcel_lat) * 28000;
+  camZoom = 1.45;
+  yaw = 0.62;
+  pitch = 0.50;
+  mapMode = '3d';
+  closeInspectorSheet();
+  renderMapView();
+  showToast('Focused 3D camera on ' + st.name, false);
+}
+
+function locateGps() {
+  if (!state) return;
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    gpsFix = { lat: state.parcel_lat, lon: state.parcel_lon, acc: 5 };
+    pinLat = state.parcel_lat; pinLon = state.parcel_lon;
+    map2dPanX = 0; map2dPanY = 0;
+    renderMapView();
+    showToast('Offline GPS fallback: centered on parcel origin', false);
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      const acc = pos.coords.accuracy || 10;
+      const distFromParcel = haversineM(lat, lon, state.parcel_lat, state.parcel_lon);
+      if (distFromParcel > 5000) {
+        gpsFix = { lat: state.parcel_lat + 0.00015, lon: state.parcel_lon - 0.00015, acc };
+        showToast('GPS fix is ' + Math.round(distFromParcel / 1000) + 'km away — pinned simulated parcel GPS marker', false);
+      } else {
+        gpsFix = { lat, lon, acc };
+        pinLat = lat; pinLon = lon;
+        showToast('GPS locked (+/-' + Math.round(acc) + 'm)', false);
+      }
+      map2dPanX = 0; map2dPanY = 0;
+      renderMapView();
+    },
+    () => {
+      gpsFix = { lat: state.parcel_lat, lon: state.parcel_lon, acc: 8 };
+      map2dPanX = 0; map2dPanY = 0;
+      renderMapView();
+      showToast('GPS unavailable/denied — centered on parcel origin (offline mode)', false);
+    },
+    { enableHighAccuracy: true, timeout: 4500, maximumAge: 15000 }
+  );
+}
+
+function toggleMeasureMode(force) {
+  measureActive = typeof force === 'boolean' ? force : !measureActive;
+  if (measureActive && mapMode !== '2d') mapMode = '2d';
+  renderMapView();
+  showToast(measureActive ? 'Measure Tool ON — tap map to add distance/area vertices' : 'Measure Tool OFF', false);
+}
+
+function undoMeasurePt() {
+  if (measurePts.length) measurePts.pop();
+  renderMapView();
+}
+
+function clearMeasurePts() {
+  measurePts = [];
+  measureActive = false;
+  renderMapView();
+}
+
 function project3d(x, y, z, w, h) {
+  const tx = x - camPanX;
+  const tz = z - camPanZ;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const rx = x * cy - z * sy;
-  const rz = x * sy + z * cy;
+  const rx = tx * cy - tz * sy;
+  const rz = tx * sy + tz * cy;
   const ry = y * cp - rz * sp;
   const dz = y * sp + rz * cp + (190 / camZoom);
   const scale = 360 / Math.max(40, dz);
   return [w / 2 + rx * scale, h * 0.66 - ry * scale];
 }
 
+function draw3dPrism(ctx, cx, cz, x0, x1, profile, w, h) {
+  const k = profile.length;
+  const fPts = profile.map(p => project3d(cx + x0, p[0], cz + p[1], w, h));
+  const bPts = profile.map(p => project3d(cx + x1, p[0], cz + p[1], w, h));
+  // Draw side quads
+  for (let i = 0; i < k; i++) {
+    const j = (i + 1) % k;
+    ctx.beginPath();
+    ctx.moveTo(fPts[i][0], fPts[i][1]);
+    ctx.lineTo(fPts[j][0], fPts[j][1]);
+    ctx.lineTo(bPts[j][0], bPts[j][1]);
+    ctx.lineTo(bPts[i][0], bPts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  // Front & back end-caps
+  [fPts, bPts].forEach(arr => {
+    ctx.beginPath();
+    ctx.moveTo(arr[0][0], arr[0][1]);
+    for (let i = 1; i < k; i++) ctx.lineTo(arr[i][0], arr[i][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  });
+}
+
+function draw3dStructureMesh(ctx, st, w, h, isGhost, isSel, pal) {
+  const cx = (st.lon - state.parcel_lon) * 28000;
+  const cz = -(st.lat - state.parcel_lat) * 28000;
+  const hx = Math.max(4, st.length_m * 1.4);
+  const hz = Math.max(3, st.width_m * 1.4);
+  const eh = Math.max(4, st.eave_m * 2.6);
+  const kind = String(st.structure_kind || 'barn').toLowerCase();
+  const isAgri = String(st.mode || '').toLowerCase() === 'agritourism';
+  const blocked = isGhost && st.blocks && st.blocks.length > 0;
+
+  ctx.save();
+  if (isGhost) {
+    ctx.fillStyle = blocked ? pal.ghostBadFill : pal.ghostFill;
+    ctx.strokeStyle = blocked ? pal.ghostBadStroke : pal.ghostStroke;
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([6, 4]);
+  } else {
+    ctx.fillStyle = isAgri ? pal.structAgri : pal.structProd;
+    ctx.strokeStyle = isSel ? pal.text : (isAgri ? pal.structAgriStroke : pal.structProdStroke);
+    ctx.lineWidth = isSel ? 2.5 : 1.5;
+  }
+
+  let labelY = eh + hz * 0.9;
+  if (kind === 'greenhouse') {
+    // 7-point gothic pointed-arch profile matching structures_gis.blood
+    const haunchY = eh + hz * 0.46;
+    const haunchZ = hz * 0.56;
+    const apexY = eh + hz * 0.82;
+    labelY = apexY;
+    const prof = [
+      [0, hz], [0, -hz], [eh, -hz], [haunchY, -haunchZ], [apexY, 0], [haunchY, haunchZ], [eh, hz]
+    ];
+    draw3dPrism(ctx, cx, cz, -hx, hx, prof, w, h);
+    // Internal gothic structural ribs
+    const ribCount = Math.max(2, Math.min(6, Math.round(st.length_m / 3)));
+    for (let r = 1; r < ribCount; r++) {
+      const rx = -hx + (2 * hx * r) / ribCount;
+      ctx.beginPath();
+      prof.forEach((p, idx) => {
+        const pt = project3d(cx + rx, p[0], cz + p[1], w, h);
+        if (idx === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+      });
+      ctx.stroke();
+    }
+  } else if (kind === 'pavilion') {
+    // 4 open corner timber posts + overhanging pitched shade canopy matching structures_gis.blood
+    const ph = 0.7;
+    const pxOff = Math.max(1.2, hx - 1.2);
+    const pzOff = Math.max(1.0, hz - 1.0);
+    [[-pxOff, -pzOff], [pxOff, -pzOff], [-pxOff, pzOff], [pxOff, pzOff]].forEach(c => {
+      const postProf = [[0, c[1] + ph], [0, c[1] - ph], [eh, c[1] - ph], [eh, c[1] + ph]];
+      draw3dPrism(ctx, cx, cz, c[0] - ph, c[0] + ph, postProf, w, h);
+    });
+    const rx = hx + 1.4, rz = hz + 1.4;
+    const roofThick = 0.9;
+    const ridgeY = eh + roofThick + rz * 0.28;
+    labelY = ridgeY;
+    const roofProf = [[eh, rz], [eh, -rz], [eh + roofThick, -rz], [ridgeY, 0], [eh + roofThick, rz]];
+    draw3dPrism(ctx, cx, cz, -rx, rx, roofProf, w, h);
+  } else {
+    // Classic gable barn
+    const ridgeY = eh + hz * 0.72;
+    labelY = ridgeY;
+    const barnProf = [[0, hz], [0, -hz], [eh, -hz], [ridgeY, 0], [eh, hz]];
+    draw3dPrism(ctx, cx, cz, -hx, hx, barnProf, w, h);
+  }
+
+  ctx.setLineDash([]);
+  const topPt = project3d(cx, labelY + 2, cz, w, h);
+  ctx.fillStyle = isGhost ? (blocked ? pal.ghostBadStroke : pal.ghostStroke) : pal.text;
+  ctx.font = 'bold 11px system-ui';
+  const lbl = (isGhost ? 'PREVIEW: ' : '') + st.name + ' (' + st.length_m + 'x' + st.width_m + 'm)';
+  ctx.fillText(lbl, topPt[0] - 42, topPt[1] - 6);
+  ctx.restore();
+}
+
 function draw3dCanvas() {
   const cv = document.getElementById('canvas3d');
   if (!cv) return;
   const ctx = cv.getContext('2d');
-  const w = cv.width, h = cv.height;
-  ctx.fillStyle = '#08120c';
+  if (!ctx) return;
+  const pal = getMapPalette();
+
+  const rect = cv.getBoundingClientRect ? cv.getBoundingClientRect() : { width: 960, height: 430 };
+  const cw = Math.max(300, Math.round(rect.width || 960));
+  const ch = Math.max(300, Math.round(rect.height || 430));
+  const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) {
+    cv.width = Math.round(cw * dpr);
+    cv.height = Math.round(ch * dpr);
+  }
+  if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = cw, h = ch;
+
+  ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = '#183020';
+  ctx.strokeStyle = pal.grid;
   ctx.lineWidth = 1;
   for (let g = -140; g <= 140; g += 24) {
     const a = project3d(g, 0, -140, w, h), b = project3d(g, 0, 140, w, h);
@@ -1081,95 +1606,120 @@ function draw3dCanvas() {
   }
   if (!state) return;
 
-  if (mapLayers.beds) {
+  // Ground beds + 30m Biosecurity rings
+  if (mapLayers.beds || mapLayers.bio) {
     (state.beds || []).forEach((b, idx) => {
-      const lat = b.lat || (state.parcel_lat - 0.0003 + idx * 0.00025);
-      const lon = b.lon || (state.parcel_lon - 0.0012 + idx * 0.00035);
-      const cx = (lon - state.parcel_lon) * 28000;
-      const cz = -(lat - state.parcel_lat) * 28000;
-      const pts = [[-9, 0.2, -5], [9, 0.2, -5], [9, 0.2, 5], [-9, 0.2, 5]].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
-      ctx.fillStyle = b.biosecurity_restricted ? 'rgba(168,85,247,0.38)' : 'rgba(46,160,67,0.34)';
-      ctx.strokeStyle = b.biosecurity_restricted ? '#c084fc' : '#4ade80';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
+      const c = getBedCoords(b, idx);
+      const cx = (c[1] - state.parcel_lon) * 28000;
+      const cz = -(c[0] - state.parcel_lat) * 28000;
+      if (b.biosecurity_restricted && mapLayers.bio) {
+        ctx.save();
+        ctx.strokeStyle = pal.bioStroke;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        for (let k = 0; k <= 28; k++) {
+          const ang = (k / 28) * Math.PI * 2;
+          const p = project3d(cx + Math.cos(ang) * 26, 0.5, cz + Math.sin(ang) * 26, w, h);
+          if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (mapLayers.beds && (!b.biosecurity_restricted || mapLayers.bio)) {
+        const pts = [[-9, 0.2, -5], [9, 0.2, -5], [9, 0.2, 5], [-9, 0.2, 5]].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
+        ctx.fillStyle = b.biosecurity_restricted ? pal.bioFill : pal.bedFill;
+        ctx.strokeStyle = b.biosecurity_restricted ? pal.bioStroke : pal.bedStroke;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
     });
   }
 
+  // 30m REI Spray Lockout Ground Rings
   if (mapLayers.rei) {
     (state.lockouts || []).forEach(l => {
       const cx = (l.lon - state.parcel_lon) * 28000;
       const cz = -(l.lat - state.parcel_lat) * 28000;
-      ctx.strokeStyle = '#ef5350'; ctx.lineWidth = 2;
+      ctx.save();
+      ctx.strokeStyle = pal.reiStroke;
+      ctx.fillStyle = pal.reiStripeBg;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 4]);
       ctx.beginPath();
-      for (let k = 0; k <= 28; k++) {
-        const ang = (k / 28) * Math.PI * 2;
+      for (let k = 0; k <= 32; k++) {
+        const ang = (k / 32) * Math.PI * 2;
         const p = project3d(cx + Math.cos(ang) * 26, 0.6, cz + Math.sin(ang) * 26, w, h);
         if (k === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
       }
+      ctx.closePath();
+      ctx.fill();
       ctx.stroke();
+      ctx.restore();
     });
   }
 
+  // ADA Trails
   if (mapLayers.trails) {
     (state.trails || []).forEach(t => {
       const x1 = (t.lon - state.parcel_lon) * 28000;
       const z1 = -(t.lat - state.parcel_lat) * 28000;
       const p1 = project3d(x1, 0.5, z1, w, h);
       const p2 = project3d(x1 + 22, 0.5, z1 - 12, w, h);
-      ctx.strokeStyle = t.ada_compliant ? '#38bdf8' : '#f87171';
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = t.ada_compliant ? pal.trailOk : pal.trailBad;
+      ctx.lineWidth = 3.2;
       ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
     });
   }
 
+  // Committed Structures (archetype-accurate)
   if (mapLayers.structures) {
     (state.structures || []).forEach(st => {
       if (mode === 'agritourism' && st.mode !== 'Agritourism') return;
-      const cx = (st.lon - state.parcel_lon) * 28000;
-      const cz = -(st.lat - state.parcel_lat) * 28000;
-      const hx = st.length_m * 1.4, hz = st.width_m * 1.4, eh = st.eave_m * 2.6, rh = eh + st.width_m * 0.95;
-      const pts = [
-        [-hx, 0, -hz], [hx, 0, -hz], [hx, 0, hz], [-hx, 0, hz],
-        [-hx, eh, -hz], [hx, eh, -hz], [hx, eh, hz], [-hx, eh, hz],
-        [-hx, rh, 0], [hx, rh, 0]
-      ].map(v => project3d(cx + v[0], v[1], cz + v[2], w, h));
-      const faces = [[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5],[4,5,9,8],[7,6,9,8]];
       const isSel = selectedInspect && selectedInspect.kind === 'structure' && selectedInspect.id === st.id;
-      ctx.fillStyle = st.mode === 'Agritourism' ? 'rgba(217,119,6,0.68)' : 'rgba(46,125,50,0.68)';
-      ctx.strokeStyle = isSel ? '#ffffff' : (st.mode === 'Agritourism' ? '#fbbf24' : '#86efac');
-      ctx.lineWidth = isSel ? 2.4 : 1.5;
-      faces.forEach(f => {
-        ctx.beginPath();
-        ctx.moveTo(pts[f[0]][0], pts[f[0]][1]);
-        for (let i = 1; i < f.length; i++) ctx.lineTo(pts[f[i]][0], pts[f[i]][1]);
-        ctx.closePath(); ctx.fill(); ctx.stroke();
-      });
-      ctx.fillStyle = '#ffffff'; ctx.font = '11px system-ui';
-      ctx.fillText(st.name + ' (' + st.length_m + 'x' + st.width_m + 'm)', pts[8][0] - 28, pts[8][1] - 7);
+      draw3dStructureMesh(ctx, st, w, h, false, isSel, pal);
     });
   }
 
+  // Pending Ghost Structure Wireframe Preview (pre-HITL commit)
+  if (pendingStructure) {
+    draw3dStructureMesh(ctx, pendingStructure, w, h, true, false, pal);
+  }
+
+  // GPS Marker in 3D
+  if (gpsFix) {
+    const gx = (gpsFix.lon - state.parcel_lon) * 28000;
+    const gz = -(gpsFix.lat - state.parcel_lat) * 28000;
+    const gp = project3d(gx, 1.5, gz, w, h);
+    ctx.fillStyle = '#2563eb';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(gp[0], gp[1], 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  // Placement Pin in 3D
   const px = (pinLon - state.parcel_lon) * 28000;
   const pz = -(pinLat - state.parcel_lat) * 28000;
   const p = project3d(px, 2, pz, w, h);
-  ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2.4;
+  ctx.strokeStyle = pal.pinColor; ctx.lineWidth = 2.4;
   ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(p[0] - 11, p[1]); ctx.lineTo(p[0] + 11, p[1]); ctx.moveTo(p[0], p[1] - 11); ctx.lineTo(p[0], p[1] + 11); ctx.stroke();
 }
 
 function renderInspector() {
   const box = document.getElementById('mapInspector');
   if (!box || !state) return;
   if (!selectedInspect) {
-    box.innerHTML = '<div class="muted">Click any bed, structure, trail, or REI zone on the map to inspect its properties, BOM, and CAD/GIS exports.</div>';
+    box.innerHTML = '<div class="muted">Tap any bed, structure, trail, or 30m REI zone on the map to inspect properties, BOM, and 1-tap quick actions.</div>';
     return;
   }
   if (selectedInspect.kind === 'structure') {
     const st = (state.structures || []).find(s => s.id === selectedInspect.id);
     if (!st) { selectedInspect = null; renderInspector(); return; }
     box.innerHTML =
-      '<div class="row" style="justify-content:space-between"><strong>' + esc(st.name) + '</strong><span class="badge ' + (st.mode === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(st.mode) + '</span></div>' +
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(st.name) + '</strong><span class="badge ' + (st.mode === 'Agritourism' ? 'warn' : 'ok') + '">' + esc(st.mode) + ' · ' + esc(st.structure_kind) + '</span></div>' +
       '<div class="muted mt8">' + esc(st.prompt) + '</div>' +
       '<div class="prop-grid">' +
         '<div class="prop-cell"><label>Dimensions</label><strong>' + esc(st.length_m) + ' x ' + esc(st.width_m) + 'm (eave ' + esc(st.eave_m) + 'm)</strong></div>' +
@@ -1178,8 +1728,9 @@ function renderInspector() {
         '<div class="prop-cell"><label>ADA / Clearance</label><strong>' + esc(st.ada_grade_pct) + '% · ' + esc(st.buffer_clearance_m.toFixed(0)) + 'm</strong></div>' +
       '</div>' +
       '<div class="prop-cell" style="margin-bottom:10px"><label>Bill of Materials (BOM)</label><div style="font-size:12px">' + esc(st.bom_summary) + '</div></div>' +
-      '<div class="row">' +
-        '<a class="btn primary sm" href="/api/structures/glb?id=' + encodeURIComponent(st.id) + '" target="_blank">Download .GLB</a>' +
+      '<div class="inspector-quick-actions">' +
+        '<button type="button" class="primary sm" data-id="' + esc(st.id) + '" onclick="focusStructure3d(this.dataset.id)">Focus 3D</button>' +
+        '<a class="btn sm" href="/api/structures/glb?id=' + encodeURIComponent(st.id) + '" target="_blank">Download .GLB</a>' +
         '<a class="btn sm" href="/api/structures/step?id=' + encodeURIComponent(st.id) + '" target="_blank">Download .STEP</a>' +
       '</div>';
     return;
@@ -1188,18 +1739,23 @@ function renderInspector() {
     const b = (state.beds || []).find(x => x.id === selectedInspect.id);
     if (!b) return;
     const bCrops = (state.crops || []).filter(c => c.bed_id === b.id);
+    const firstCrop = bCrops.length ? bCrops[0].variety : b.name;
+    const bedLock = (state.lockouts || []).find(l => l.asset_id === b.id);
     box.innerHTML =
-      '<div class="row" style="justify-content:space-between"><strong>' + esc(b.name) + '</strong><span class="badge ' + (b.biosecurity_restricted ? 'warn' : 'ok') + '">' + (b.biosecurity_restricted ? 'Biosecurity' : 'Production Bed') + '</span></div>' +
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(b.name) + '</strong><span class="badge ' + (b.biosecurity_restricted ? 'warn' : 'ok') + '">' + (b.biosecurity_restricted ? 'Biosecurity 30m' : 'Production Bed') + '</span></div>' +
+      (bedLock ? '<div class="interlock-box interlock-banner interlock-block mt8"><strong>ACTIVE SPRAY LOCK:</strong> ' + esc(bedLock.product) + ' &middot; PHI ' + esc(formatCountdown(daysUntilIso(bedLock.phi_until))) + '</div>' : '') +
       '<div class="prop-grid">' +
         '<div class="prop-cell"><label>Area</label><strong>' + esc(b.area_m2) + ' m2</strong></div>' +
         '<div class="prop-cell"><label>Last Family</label><strong>' + esc(b.last_family || 'None') + '</strong></div>' +
       '</div>' +
       '<div class="muted">Active Plantings (' + bCrops.length + '):</div>' +
       (bCrops.map(c => '<div class="list-item"><span><strong>' + esc(c.variety) + '</strong> (' + esc(c.family) + ')</span><span class="muted">' + esc(c.start_date) + '</span></div>').join('') || '<div class="muted mt8">Empty bed</div>') +
-      '<div class="row mt12">' +
-        '<button class="primary sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop Plan</button>' +
-        '<button class="sm" data-id="' + esc(b.id) + '" onclick="openSprayModal(this.dataset.id)">+ Spray Lock</button>' +
-        '<button class="danger sm" data-id="' + esc(b.id) + '" onclick="deleteBed(this.dataset.id)">Delete Bed</button>' +
+      '<div class="inspector-quick-actions mt12">' +
+        '<button type="button" class="danger sm" data-id="' + esc(b.id) + '" onclick="openSprayModal(this.dataset.id)">Log Spray</button>' +
+        '<button type="button" class="primary sm" data-id="' + esc(b.id) + '" data-crop="' + esc(firstCrop) + '" onclick="openHarvestModal(this.dataset.id,this.dataset.crop)">Log Harvest</button>' +
+        '<button type="button" class="sm" onclick="closeInspectorSheet();setView(\\'plans\\')">View Crop Plan</button>' +
+        '<button type="button" class="sm" data-id="' + esc(b.id) + '" onclick="openCropModal(this.dataset.id)">+ Crop Plan</button>' +
+        '<button type="button" class="danger sm" data-id="' + esc(b.id) + '" onclick="deleteBed(this.dataset.id)">Delete Bed</button>' +
       '</div>';
     return;
   }
@@ -1207,25 +1763,104 @@ function renderInspector() {
     const t = (state.trails || []).find(x => x.id === selectedInspect.id);
     if (!t) return;
     box.innerHTML =
-      '<div class="row" style="justify-content:space-between"><strong>' + esc(t.name) + '</strong><span class="badge ' + (t.ada_compliant ? 'ok' : 'err') + '">' + (t.ada_compliant ? 'ADA Compliant' : 'Grade >8%') + '</span></div>' +
+      '<div class="row" style="justify-content:space-between"><strong>' + esc(t.name) + '</strong><span class="badge ' + (t.ada_compliant ? 'ok' : 'err') + '">' + (t.ada_compliant ? 'ADA Compliant' : 'Grade >8% Blocked') + '</span></div>' +
       '<div class="prop-grid">' +
         '<div class="prop-cell"><label>Length</label><strong>' + esc(t.length_m) + ' m</strong></div>' +
         '<div class="prop-cell"><label>Max Grade</label><strong>' + esc(t.grade_pct) + '%</strong></div>' +
+      '</div>' +
+      '<div class="inspector-quick-actions mt12">' +
+        '<button type="button" class="primary sm" onclick="checkDemSlope(' + (t.ada_compliant ? 'false' : 'true') + ')">Check DEM Slope</button>' +
+        '<button type="button" class="sm" onclick="openTrailModal()">+ Add Segment</button>' +
       '</div>';
     return;
   }
   if (selectedInspect.kind === 'lockout') {
     const lk = (state.lockouts || []).find(x => x.id === selectedInspect.id);
     if (!lk) return;
+    const phiDays = daysUntilIso(lk.phi_until);
+    const reiDays = daysUntilIso(lk.rei_until);
     box.innerHTML =
       '<div class="row" style="justify-content:space-between"><strong>30m REI/PHI Zone</strong><span class="badge err">LOCKOUT</span></div>' +
+      '<div class="row mt8">' +
+        '<span class="countdown-pill lockout-countdown">REI: ' + esc(formatCountdown(reiDays)) + '</span>' +
+        '<span class="countdown-pill lockout-countdown">PHI: ' + esc(formatCountdown(phiDays)) + '</span>' +
+      '</div>' +
       '<div class="prop-grid">' +
         '<div class="prop-cell"><label>Asset</label><strong>' + esc(lk.asset_name) + '</strong></div>' +
         '<div class="prop-cell"><label>Product</label><strong>' + esc(lk.product) + '</strong></div>' +
         '<div class="prop-cell"><label>REI Until</label><strong>' + esc(lk.rei_until) + '</strong></div>' +
         '<div class="prop-cell"><label>PHI Until</label><strong>' + esc(lk.phi_until) + '</strong></div>' +
       '</div>' +
-      '<div class="muted">' + esc(lk.notes) + '</div>';
+      '<div class="muted">' + esc(lk.notes) + '</div>' +
+      '<div class="inspector-quick-actions mt12">' +
+        '<button type="button" class="sm" data-id="' + esc(lk.asset_id) + '" onclick="inspectItem(\\'bed\\',this.dataset.id,false)">Inspect Bed</button>' +
+        '<button type="button" class="danger sm" data-asset="' + esc(lk.asset_id) + '" data-name="' + esc(lk.asset_name) + '" onclick="postJson(\\'/api/harvest\\',{asset_id:this.dataset.asset,harvest_date:todayIso(),crop_label:this.dataset.name,qty_kg:1})">Test PHI Block</button>' +
+      '</div>';
+  }
+}
+
+function updateMapHud() {
+  const hud = document.getElementById('pinCoords');
+  if (hud) {
+    hud.textContent = 'Pin: (' + pinLat.toFixed(4) + ', ' + pinLon.toFixed(4) + ') · ' + mode +
+      (mapMode === '3d'
+        ? (' · Yaw ' + Math.round(yaw * 57) + 'deg · Zoom ' + camZoom.toFixed(1) + 'x')
+        : (' · Zoom ' + map2dZoom.toFixed(1) + 'x' + (measureActive ? ' · MEASURE ON' : '')));
+  }
+
+  const reiHud = document.getElementById('reiDistHud');
+  if (reiHud && state) {
+    const hz = findNearestHazard(pinLat, pinLon);
+    if (!hz) {
+      reiHud.className = 'rei-dist-pill ok';
+      reiHud.textContent = 'Clear: no active REI/biosecurity zones';
+    } else {
+      const cls = hz.distM < 30 ? 'err' : (hz.distM < 60 ? 'warn' : 'ok');
+      reiHud.className = 'rei-dist-pill ' + cls;
+      reiHud.textContent = (hz.distM < 30 ? '! ' : '') + Math.round(hz.distM) + 'm to ' + hz.kind + ' (' + hz.name + ')';
+    }
+  }
+
+  const mHud = document.getElementById('measureHud');
+  if (mHud) {
+    if (measureActive || measurePts.length > 0) {
+      const st = computeMeasureStats(measurePts);
+      mHud.style.display = 'flex';
+      mHud.innerHTML =
+        '<span><strong>Measure (' + measurePts.length + ' pts):</strong> ' + esc(st.totalM.toFixed(1)) + ' m' +
+        (measurePts.length >= 3 ? (' · Area: ' + esc(Math.round(st.areaM2)) + ' m2 (' + esc(st.areaHa.toFixed(4)) + ' ha)') : '') + '</span>' +
+        '<div class="row">' +
+          '<button type="button" class="sm compact" onclick="undoMeasurePt()"' + (measurePts.length ? '' : ' disabled') + '>Undo</button>' +
+          '<button type="button" class="danger sm compact" onclick="clearMeasurePts()">Clear</button>' +
+        '</div>';
+    } else {
+      mHud.style.display = 'none';
+      mHud.innerHTML = '';
+    }
+  }
+
+  const mBtn = document.getElementById('btnMeasureTool');
+  if (mBtn) mBtn.classList.toggle('active', measureActive);
+
+  // Sync live status badge on Structure Synthesizer card
+  const liveBadge = document.getElementById('structPlanLiveStatus');
+  if (liveBadge && state) {
+    const promptEl = document.getElementById('structPrompt');
+    const gradeEl = document.getElementById('adaGrade');
+    const spec = parseStructureSpec(
+      promptEl ? promptEl.value : '12m x 6m greenhouse',
+      structPlanMode || mode,
+      pinLat,
+      pinLon,
+      parseFloat((gradeEl && gradeEl.value) || '4.8')
+    );
+    if (spec.blocks.length) {
+      liveBadge.className = 'badge err';
+      liveBadge.textContent = 'BLOCKED (' + spec.blocks.length + ')';
+    } else {
+      liveBadge.className = 'badge ok';
+      liveBadge.textContent = Math.round(spec.min_clearance_m) + 'm clear · ' + spec.ada_grade_pct.toFixed(1) + '% ADA';
+    }
   }
 }
 
@@ -1235,8 +1870,18 @@ function renderMapView() {
   const b3 = document.getElementById('btnMap3d');
   const w2 = document.getElementById('map2dWrap');
   const c3 = document.getElementById('canvas3d');
+  const c3p = document.getElementById('cam3dPresets');
   if (b2) b2.className = mapMode === '2d' ? 'primary sm' : 'sm';
   if (b3) b3.className = mapMode === '3d' ? 'primary sm' : 'sm';
+  if (c3p) c3p.style.display = mapMode === '3d' ? 'flex' : 'none';
+
+  document.querySelectorAll('#mapLayerBar .layer-pill').forEach(btn => {
+    const k = btn.dataset.layer;
+    const on = !!mapLayers[k];
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
   if (w2) {
     w2.style.display = mapMode === '2d' ? 'block' : 'none';
     if (mapMode === '2d') w2.innerHTML = buildParcel2dSvg(false);
@@ -1245,15 +1890,16 @@ function renderMapView() {
     c3.style.display = mapMode === '3d' ? 'block' : 'none';
     if (mapMode === '3d') draw3dCanvas();
   }
-  const hud = document.getElementById('pinCoords');
-  if (hud) {
-    hud.textContent = 'Pin: (' + pinLat.toFixed(4) + ', ' + pinLon.toFixed(4) + ') · Mode: ' + mode + (mapMode === '3d' ? ' · Yaw ' + Math.round(yaw * 57) + 'deg' : ' · Click map to place pin');
-  }
+
   const kmlLink = document.getElementById('linkKml');
   const gjLink = document.getElementById('linkGeojson');
   if (kmlLink) kmlLink.href = '/api/kml?mode=' + encodeURIComponent(mode);
   if (gjLink) gjLink.href = '/api/geojson?mode=' + encodeURIComponent(mode);
+
+  updateMapHud();
+  renderStructHitlBar();
   renderInspector();
+  syncInspectorSheetDom();
 
   const sl = document.getElementById('structList');
   if (sl) {
@@ -1261,6 +1907,7 @@ function renderMapView() {
       '<div class="list-item" style="cursor:pointer" data-id="' + esc(s.id) + '" onclick="inspectItem(\\'structure\\',this.dataset.id,false)">' +
         '<div><strong>' + esc(s.name) + '</strong> <span class="badge">' + esc(s.length_m) + 'x' + esc(s.width_m) + 'm</span> <span class="muted">' + esc(Math.round(s.rainwater_l_yr).toLocaleString()) + ' L/yr</span></div>' +
         '<div class="row">' +
+          '<button type="button" class="sm" data-id="' + esc(s.id) + '" onclick="event.stopPropagation();focusStructure3d(this.dataset.id)">3D</button>' +
           '<a class="btn sm" onclick="event.stopPropagation()" href="/api/structures/glb?id=' + encodeURIComponent(s.id) + '" target="_blank">.GLB</a>' +
           '<a class="btn sm" onclick="event.stopPropagation()" href="/api/structures/step?id=' + encodeURIComponent(s.id) + '" target="_blank">.STEP</a>' +
         '</div>' +
@@ -1269,12 +1916,212 @@ function renderMapView() {
   }
 }
 
+function parseStructureSpec(promptText, sMode, lat, lon, gradePct) {
+  const low = String(promptText || '').trim();
+  const lc = low.toLowerCase();
+  const isPav = lc.includes('pavilion') || lc.includes('cabin') || lc.includes('deck');
+  const isGh = lc.includes('greenhouse') || lc.includes('hoop');
+  const isBarn = lc.includes('barn') || lc.includes('shed') || lc.includes('coop');
+  const isAgri = String(sMode || mode).toLowerCase() === 'agritourism';
+
+  const defL = isPav ? 8.0 : (isGh ? 12.0 : (isBarn ? 14.0 : 10.0));
+  const defW = isBarn ? 8.0 : 6.0;
+  const nums = [];
+  const matches = low.match(/[0-9]+(?:\\.[0-9]+)?/g) || [];
+  for (let i = 0; i < matches.length; i++) {
+    const v = parseFloat(matches[i]);
+    if (v >= 2.0 && v <= 120.0) {
+      nums.push(v);
+      if (nums.length === 2) break;
+    }
+  }
+  const length_m = nums.length >= 1 ? nums[0] : defL;
+  const width_m = nums.length >= 2 ? nums[1] : defW;
+  const eave_m = isBarn ? 3.6 : (isPav ? 3.2 : 3.0);
+  const footprint_m2 = Number((length_m * width_m).toFixed(1));
+  const volume_m3 = Number((footprint_m2 * (eave_m + 0.85)).toFixed(1));
+  const roofCatch = footprint_m2 * 1.12;
+  const rainfall = (state && state.annual_rainfall_mm) || 480;
+  const rainwater_l_yr = Math.round(roofCatch * rainfall * 0.85);
+  const bents = Math.floor(length_m / 2) + 1;
+  const benches = isAgri ? 0 : Math.floor(length_m / 3);
+  const guests = isAgri ? Math.floor(footprint_m2 / 1.5) : 0;
+  const structure_kind = isPav ? 'pavilion' : (isGh ? 'greenhouse' : (isBarn ? 'barn' : (isAgri ? 'pavilion' : 'greenhouse')));
+  const name = isPav ? 'Tasting Pavilion' : (isGh ? 'Gothic Greenhouse' : (isBarn ? 'Timber Farm Barn' : (isAgri ? 'Guest Hospitality Deck' : 'Farm Production Structure')));
+  const bom_summary = isAgri
+    ? (bents + ' timber bents | ' + Math.round(roofCatch) + 'm2 shade roof | ' + guests + ' seats | 12m ADA path')
+    : (bents + ' steel bents | ' + Math.round(roofCatch) + 'm2 glazing | ' + Math.round(length_m * 2) + 'm gutters | ' + benches + ' benches');
+
+  const grade = isNaN(Number(gradePct)) ? 4.8 : Number(gradePct);
+  const blocks = [];
+  const warnings = [];
+  let min_clearance_m = 999;
+
+  (state && state.lockouts || []).forEach(lk => {
+    if (daysUntilIso(lk.rei_until) <= 0) return;
+    const d = haversineM(lat, lon, lk.lat, lk.lon);
+    if (d < min_clearance_m) min_clearance_m = d;
+    if (d < 30.0) {
+      if (isAgri) blocks.push('30m REI EXCLUSION: ' + d.toFixed(1) + 'm from active REI zone ' + lk.asset_name + ' (until ' + lk.rei_until + ')');
+      else warnings.push('Within 30m (' + d.toFixed(1) + 'm) of active spray REI on ' + lk.asset_name);
+    }
+  });
+  (state && state.beds || []).forEach((b, idx) => {
+    if (!b.biosecurity_restricted) return;
+    const c = getBedCoords(b, idx);
+    const d = haversineM(lat, lon, c[0], c[1]);
+    if (d < min_clearance_m) min_clearance_m = d;
+    if (d < 30.0) {
+      if (isAgri) blocks.push('30m BIOSECURITY EXCLUSION: ' + d.toFixed(1) + 'm from restricted zone ' + b.name);
+      else warnings.push('Within 30m (' + d.toFixed(1) + 'm) of biosecurity zone ' + b.name);
+    }
+  });
+  if (grade > 8.0) {
+    if (isAgri) blocks.push('ADA SLOPE BLOCKED: ' + grade.toFixed(1) + '% exceeds 8.0% ADA maximum');
+    else warnings.push('Slope ' + grade.toFixed(1) + '% exceeds 8.0% ADA visitor threshold');
+  }
+
+  return {
+    id: 'ghost-preview',
+    name,
+    structure_kind,
+    mode: isAgri ? 'agritourism' : 'production',
+    prompt: low || (length_m + 'm x ' + width_m + 'm ' + structure_kind),
+    length_m,
+    width_m,
+    eave_m,
+    lat,
+    lon,
+    footprint_m2,
+    volume_m3,
+    rainwater_l_yr,
+    ada_grade_pct: grade,
+    min_clearance_m,
+    bom_summary,
+    blocks,
+    warnings
+  };
+}
+
+function applyMapStructPreset(kind) {
+  const presets = {
+    greenhouse: ['Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches', 'production'],
+    pavilion: ['Place an 8m x 6m open timber tasting pavilion with shade deck and ADA path', 'agritourism'],
+    barn: ['Place a 14m x 8m timber farm barn with rainwater cistern', 'production'],
+    shed: ['Place a 10m x 5m wash and cold-pack shed', 'production']
+  };
+  const p = presets[kind] || presets.greenhouse;
+  const el = document.getElementById('structPrompt');
+  if (el) el.value = p[0];
+  setStructPlanMode(p[1]);
+  onMapStructInputChange();
+}
+
+function setStructPlanMode(m) {
+  structPlanMode = m === 'agritourism' ? 'agritourism' : 'production';
+  const bp = document.getElementById('stPlanProd');
+  const ba = document.getElementById('stPlanAgri');
+  if (bp) bp.className = 'mode-btn ' + (structPlanMode === 'production' ? 'active-prod' : '');
+  if (ba) ba.className = 'mode-btn ' + (structPlanMode === 'agritourism' ? 'active-agri' : '');
+  onMapStructInputChange();
+}
+
+function onMapStructInputChange() {
+  if (pendingStructure) {
+    previewPendingStructure(true);
+  } else {
+    updateMapHud();
+  }
+}
+
+function previewPendingStructure(silent) {
+  if (!state) return;
+  const promptEl = document.getElementById('structPrompt');
+  const gradeEl = document.getElementById('adaGrade');
+  const pText = promptEl ? promptEl.value : '12m x 6m greenhouse';
+  const grade = parseFloat((gradeEl && gradeEl.value) || '4.8');
+  pendingStructure = parseStructureSpec(pText, structPlanMode || mode, pinLat, pinLon, grade);
+  renderMapView();
+  if (!silent) {
+    showToast('Ghost preview active (' + pendingStructure.name + ') — review HITL bar to Approve & Commit or Reject', pendingStructure.blocks.length > 0);
+  }
+}
+
+function renderStructHitlBar() {
+  const bar = document.getElementById('structHitlBar');
+  if (!bar) return;
+  if (!pendingStructure) {
+    bar.style.display = '';
+    bar.classList.remove('open');
+    bar.classList.remove('blocked');
+    bar.innerHTML = '';
+    return;
+  }
+  const gs = pendingStructure;
+  const blocked = gs.blocks && gs.blocks.length > 0;
+  const warned = !blocked && gs.warnings && gs.warnings.length > 0;
+  const interlockCls = blocked ? 'interlock-block' : (warned ? 'interlock-warn' : 'interlock-ok');
+  bar.style.display = '';
+  bar.classList.add('open');
+  bar.classList.toggle('blocked', blocked);
+  bar.innerHTML =
+    '<div class="row" style="justify-content:space-between">' +
+      '<strong>HITL Review Pending: ' + esc(gs.name) + ' <span class="badge">' + esc(gs.structure_kind) + ' · ' + esc(modeLabel(gs.mode)) + '</span></strong>' +
+      '<div class="row">' +
+        '<button type="button" class="sm" onclick="setMapMode(\\'2d\\')">View 2D Ghost</button>' +
+        '<button type="button" class="sm" onclick="setMapMode(\\'3d\\')">View 3D Ghost</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="interlock-box interlock-banner ' + interlockCls + ' mt8">' +
+      (blocked
+        ? ('<strong>&#9940; SAFETY INTERLOCK BLOCKED</strong>' + gs.blocks.map(b => '<div class="mt8">&bull; ' + esc(b) + '</div>').join(''))
+        : (warned
+            ? ('<strong>&#9888; CAUTION (Production Mode)</strong>' + gs.warnings.map(w => '<div class="mt8">&bull; ' + esc(w) + '</div>').join(''))
+            : ('<strong>&#10003; CLEARANCE &amp; ADA PASS</strong> &mdash; ' + esc(Math.round(gs.min_clearance_m)) + 'm clearance &middot; ' + esc(gs.ada_grade_pct.toFixed(1)) + '% ADA grade'))) +
+    '</div>' +
+    '<div class="prop-grid">' +
+      '<div class="prop-cell"><label>Dimensions</label><strong>' + esc(gs.length_m) + 'm &times; ' + esc(gs.width_m) + 'm (eave ' + esc(gs.eave_m) + 'm)</strong></div>' +
+      '<div class="prop-cell"><label>Footprint / Vol</label><strong>' + esc(gs.footprint_m2) + ' m2 &middot; ' + esc(gs.volume_m3) + ' m3</strong></div>' +
+      '<div class="prop-cell"><label>Rainwater Est.</label><strong>' + esc(gs.rainwater_l_yr.toLocaleString()) + ' L/yr</strong></div>' +
+      '<div class="prop-cell"><label>BOM Preview</label><strong>' + esc(gs.bom_summary) + '</strong></div>' +
+    '</div>' +
+    '<div class="row struct-hitl-actions mt8" style="justify-content:flex-end">' +
+      '<button type="button" class="danger hitl-reject" onclick="rejectPendingStructure()">Reject / Discard Ghost</button>' +
+      '<button type="button" class="' + (blocked ? 'danger' : 'primary') + ' hitl-approve" onclick="approvePendingStructure()">' + (blocked ? 'Attempt Server Commit (Test Block)' : '2. Approve &amp; Commit to SQLite') + '</button>' +
+    '</div>';
+}
+
+async function approvePendingStructure() {
+  if (!pendingStructure) return;
+  const gs = pendingStructure;
+  const res = await postJson('/api/structures/plan', {
+    prompt: gs.prompt,
+    mode: gs.mode,
+    lat: gs.lat,
+    lon: gs.lon,
+    ada_grade_pct: gs.ada_grade_pct
+  });
+  if (res && !res.error) {
+    pendingStructure = null;
+    if (state && state.structures && state.structures.length) {
+      selectedInspect = { kind: 'structure', id: state.structures[state.structures.length - 1].id };
+    }
+    renderMapView();
+  }
+}
+
+function rejectPendingStructure() {
+  pendingStructure = null;
+  renderMapView();
+  showToast('Discarded structure preview ghost', false);
+}
+
 function planStructure(forceRei) {
   const promptEl = document.getElementById('structPrompt');
   const gradeEl = document.getElementById('adaGrade');
   postJson('/api/structures/plan', {
     prompt: promptEl ? promptEl.value : '12m x 6m greenhouse',
-    mode: forceRei ? 'agritourism' : mode,
+    mode: forceRei ? 'agritourism' : (structPlanMode || mode),
     lat: forceRei ? 38.5451 : pinLat,
     lon: forceRei ? -121.7414 : pinLon,
     ada_grade_pct: parseFloat((gradeEl && gradeEl.value) || '4.8')
@@ -1299,10 +2146,80 @@ function openGisImportModal() {
     }]
   }, null, 2);
   openModal('Import KML or GeoJSON Features',
-    '<div class="form-field"><label>Format</label><select id="mGisFmt"><option value="geojson">GeoJSON (/api/geojson/import)</option><option value="kml">KML Placemarks (/api/kml/import)</option></select></div>' +
-    '<div class="form-field"><label>Payload (editable sample prefilled at current pin)</label><textarea id="mGisText" style="min-height:160px;font-family:var(--mono);font-size:11.5px">' + esc(sampleGj) + '</textarea></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitGisImport()">Import to Parcel</button></div>'
+    '<input type="file" id="mGisFile" accept=".geojson,.json,.kml" style="display:none" onchange="onGisFilePicked(this.files)" />' +
+    '<div id="mGisDropzone" class="gis-dropzone" role="button" tabindex="0" onclick="document.getElementById(\\'mGisFile\\').click()" onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\'){event.preventDefault();document.getElementById(\\'mGisFile\\').click();}" ondragover="onGisDragOver(event)" ondragleave="onGisDragLeave(event)" ondrop="onGisDrop(event)">' +
+      '<strong>Drop .geojson, .json, or .kml file here</strong>' +
+      '<div class="muted mt8">or tap to pick a file from device storage (auto-detects KML vs GeoJSON)</div>' +
+    '</div>' +
+    '<div id="mGisPreview" class="interlock-box interlock-banner interlock-ok mt8"></div>' +
+    '<div class="form-field mt8"><label>Format</label><select id="mGisFmt" onchange="updateGisImportPreview()"><option value="geojson">GeoJSON (/api/geojson/import)</option><option value="kml">KML Placemarks (/api/kml/import)</option></select></div>' +
+    '<div class="form-field"><label>Payload (editable sample prefilled at current pin)</label><textarea id="mGisText" style="min-height:150px;font-family:var(--mono);font-size:11.5px" oninput="updateGisImportPreview()">' + esc(sampleGj) + '</textarea></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitGisImport()">Import to Parcel</button></div>'
   );
+  updateGisImportPreview();
+}
+
+function onGisDragOver(e) {
+  e.preventDefault();
+  const dz = document.getElementById('mGisDropzone');
+  if (dz) dz.classList.add('dragover');
+}
+
+function onGisDragLeave(e) {
+  e.preventDefault();
+  const dz = document.getElementById('mGisDropzone');
+  if (dz) dz.classList.remove('dragover');
+}
+
+function onGisDrop(e) {
+  e.preventDefault();
+  const dz = document.getElementById('mGisDropzone');
+  if (dz) dz.classList.remove('dragover');
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+    onGisFilePicked(e.dataTransfer.files);
+  }
+}
+
+function onGisFilePicked(files) {
+  if (!files || !files.length) return;
+  const f = files[0];
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result || '');
+    const ta = document.getElementById('mGisText');
+    const sel = document.getElementById('mGisFmt');
+    if (ta) ta.value = text;
+    const isKml = String(f.name || '').toLowerCase().endsWith('.kml') || /<kml|<Placemark/i.test(text);
+    if (sel) sel.value = isKml ? 'kml' : 'geojson';
+    updateGisImportPreview(f.name);
+    showToast('Loaded ' + (f.name || 'GIS file'), false);
+  };
+  reader.readAsText(f);
+}
+
+function updateGisImportPreview(fileName) {
+  const box = document.getElementById('mGisPreview');
+  const ta = document.getElementById('mGisText');
+  const sel = document.getElementById('mGisFmt');
+  if (!box || !ta) return;
+  const txt = ta.value || '';
+  const fmt = sel ? sel.value : 'geojson';
+  const namePrefix = fileName ? (esc(fileName) + ' &middot; ') : '';
+  if (fmt === 'kml' || /<Placemark/i.test(txt)) {
+    const pmMatches = txt.match(/<Placemark\\b/gi) || [];
+    box.className = 'interlock-box interlock-banner ' + (pmMatches.length ? 'interlock-ok' : 'interlock-warn') + ' mt8';
+    box.innerHTML = '<strong>' + namePrefix + 'KML Preview: ' + esc(pmMatches.length) + ' Placemark(s) detected</strong>';
+  } else {
+    try {
+      const parsed = JSON.parse(txt);
+      const count = Array.isArray(parsed.features) ? parsed.features.length : (parsed.type === 'Feature' ? 1 : 0);
+      box.className = 'interlock-box interlock-banner ' + (count ? 'interlock-ok' : 'interlock-warn') + ' mt8';
+      box.innerHTML = '<strong>' + namePrefix + 'GeoJSON Preview: ' + esc(count) + ' Feature(s) ready to import</strong>';
+    } catch (e) {
+      box.className = 'interlock-box interlock-banner interlock-block mt8';
+      box.innerHTML = '<strong>Invalid GeoJSON JSON:</strong> ' + esc(e.message);
+    }
+  }
 }
 
 async function submitGisImport() {
@@ -2292,9 +3209,30 @@ function openStructurePlanModal() {
       '<div class="form-field"><label>Longitude</label><input id="fStLon" type="number" step="0.0001" value="' + esc(pinLon.toFixed(5)) + '" oninput="updateStructInterlock()" /></div>' +
     '</div>' +
     '<div id="structInterlock"></div>' +
-    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" id="btnSubmitStruct" class="primary" onclick="submitStructurePlan()">Synthesize &amp; Commit 3D</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" onclick="previewFromStructureModal()">Preview on Map/3D</button><button type="button" id="btnSubmitStruct" class="primary" onclick="submitStructurePlan()">Synthesize &amp; Commit 3D</button></div>'
   );
   updateStructInterlock();
+}
+function previewFromStructureModal() {
+  const p = (document.getElementById('fStPrompt') && document.getElementById('fStPrompt').value) || '12m x 6m greenhouse';
+  const lat = parseFloat((document.getElementById('fStLat') && document.getElementById('fStLat').value) || String(pinLat));
+  const lon = parseFloat((document.getElementById('fStLon') && document.getElementById('fStLon').value) || String(pinLon));
+  const grade = parseFloat((document.getElementById('fStGrade') && document.getElementById('fStGrade').value) || '4.8');
+  pinLat = lat;
+  pinLon = lon;
+  structPlanMode = qfStructMode;
+  const sp = document.getElementById('structPrompt');
+  const ag = document.getElementById('adaGrade');
+  if (sp) sp.value = p;
+  if (ag) ag.value = String(grade);
+  const stp = document.getElementById('stPlanProd');
+  const sta = document.getElementById('stPlanAgri');
+  if (stp) stp.className = 'mode-btn ' + (structPlanMode === 'production' ? 'active-prod' : '');
+  if (sta) sta.className = 'mode-btn ' + (structPlanMode === 'agritourism' ? 'active-agri' : '');
+  pendingStructure = parseStructureSpec(p, structPlanMode, pinLat, pinLon, grade);
+  closeModal();
+  setView('map');
+  showToast('Loaded ghost preview on Map/3D — review HITL bar to Approve & Commit', pendingStructure.blocks.length > 0);
 }
 function setStructModalMode(m) {
   qfStructMode = m === 'agritourism' ? 'agritourism' : 'production';
@@ -3053,7 +3991,7 @@ function renderComplianceView() {
   window.addEventListener('online', () => { renderDashStatusBar(); showToast('Back online — syncing with farm server', false); refreshAll(); });
   window.addEventListener('offline', () => { renderDashStatusBar(); showToast('Offline mode — local state cached', true); });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeModal(); toggleMoreDrawer(false); toggleSidebar(false); }
+    if (e.key === 'Escape') { closeModal(); toggleMoreDrawer(false); toggleSidebar(false); closeInspectorSheet(); }
   });
   const keyEl = document.getElementById('llmKey');
   const provEl = document.getElementById('prov');
@@ -3069,33 +4007,240 @@ function renderComplianceView() {
   const btEl = document.getElementById('bearerTokIn');
   if (btEl) btEl.value = localStorage.getItem('agrios_bearer_token') || '';
 
+  // Unified Pointer Events for 2D SVG Map (Pan, Pinch-Zoom, Wheel, Double-Tap, Tap-to-Pin/Measure)
+  const w2 = document.getElementById('map2dWrap');
+  if (w2) {
+    const m2Ptrs = new Map();
+    let m2DownX = 0, m2DownY = 0, m2PrevX = 0, m2PrevY = 0, m2DragMoved = false;
+    let m2PinchDist = 0, m2LastTapTime = 0, m2LastTapX = 0, m2LastTapY = 0;
+    let m2DownInspect = null;
+
+    w2.addEventListener('pointerdown', e => {
+      if (!state || mapMode !== '2d') return;
+      if (m2Ptrs.size === 0) {
+        const hitEl = e.target && e.target.closest ? e.target.closest('[data-inspect-kind]') : null;
+        m2DownInspect = hitEl ? { kind: hitEl.getAttribute('data-inspect-kind'), id: hitEl.getAttribute('data-inspect-id') } : null;
+      } else {
+        m2DownInspect = null;
+      }
+      if (w2.setPointerCapture) { try { w2.setPointerCapture(e.pointerId); } catch (err) {} }
+      m2Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (m2Ptrs.size === 1) {
+        m2DownX = m2PrevX = e.clientX;
+        m2DownY = m2PrevY = e.clientY;
+        m2DragMoved = false;
+      } else if (m2Ptrs.size === 2) {
+        const arr = Array.from(m2Ptrs.values());
+        m2PinchDist = Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+        m2PrevX = (arr[0].x + arr[1].x) / 2;
+        m2PrevY = (arr[0].y + arr[1].y) / 2;
+        m2DragMoved = true;
+      }
+    });
+
+    w2.addEventListener('pointermove', e => {
+      if (!m2Ptrs.has(e.pointerId) || !state || mapMode !== '2d') return;
+      m2Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const svg = w2.querySelector('svg');
+      if (!svg) return;
+      const r = svg.getBoundingClientRect();
+      const vb = get2dViewBox(820, 430, false);
+      const scale = Math.min(r.width / vb.vw, r.height / vb.vh) || 1;
+
+      if (m2Ptrs.size === 1) {
+        const dx = e.clientX - m2PrevX;
+        const dy = e.clientY - m2PrevY;
+        if (Math.hypot(e.clientX - m2DownX, e.clientY - m2DownY) > 6) m2DragMoved = true;
+        if (m2DragMoved) {
+          map2dPanX -= dx / scale;
+          map2dPanY -= dy / scale;
+          const nvb = get2dViewBox(820, 430, false);
+          svg.setAttribute('viewBox', nvb.vx.toFixed(1) + ' ' + nvb.vy.toFixed(1) + ' ' + nvb.vw.toFixed(1) + ' ' + nvb.vh.toFixed(1));
+        }
+        m2PrevX = e.clientX; m2PrevY = e.clientY;
+      } else if (m2Ptrs.size === 2) {
+        const arr = Array.from(m2Ptrs.values());
+        const dist = Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+        const midX = (arr[0].x + arr[1].x) / 2;
+        const midY = (arr[0].y + arr[1].y) / 2;
+        if (m2PinchDist > 8 && dist > 8) {
+          const factor = dist / m2PinchDist;
+          map2dZoom = Math.max(0.6, Math.min(6.0, map2dZoom * factor));
+        }
+        map2dPanX -= (midX - m2PrevX) / scale;
+        map2dPanY -= (midY - m2PrevY) / scale;
+        m2PinchDist = dist; m2PrevX = midX; m2PrevY = midY;
+        const nvb = get2dViewBox(820, 430, false);
+        svg.setAttribute('viewBox', nvb.vx.toFixed(1) + ' ' + nvb.vy.toFixed(1) + ' ' + nvb.vw.toFixed(1) + ' ' + nvb.vh.toFixed(1));
+        updateMapHud();
+      }
+    });
+
+    const end2dPtr = e => {
+      if (!m2Ptrs.has(e.pointerId)) return;
+      const wasSingle = m2Ptrs.size === 1;
+      m2Ptrs.delete(e.pointerId);
+      if (m2Ptrs.size === 1) {
+        const rem = Array.from(m2Ptrs.values())[0];
+        m2PrevX = rem.x; m2PrevY = rem.y;
+        return;
+      }
+      if (!wasSingle || m2DragMoved || !state || mapMode !== '2d') return;
+      const svg = w2.querySelector('svg');
+      if (!svg) return;
+
+      // Double-tap zoom when not measuring
+      const now = Date.now();
+      if (!measureActive && (now - m2LastTapTime) < 300 && Math.hypot(e.clientX - m2LastTapX, e.clientY - m2LastTapY) < 26) {
+        m2LastTapTime = 0;
+        map2dZoom = map2dZoom >= 3.4 ? 1.0 : Math.min(6.0, map2dZoom * 1.65);
+        if (map2dZoom === 1.0) { map2dPanX = 0; map2dPanY = 0; }
+        renderMapView();
+        return;
+      }
+      m2LastTapTime = now; m2LastTapX = e.clientX; m2LastTapY = e.clientY;
+
+      // Feature hit test unless Measure Tool is active (captured before setPointerCapture retargeting)
+      const hitInspect = m2DownInspect;
+      m2DownInspect = null;
+      if (!measureActive) {
+        if (hitInspect && hitInspect.kind && hitInspect.id) {
+          inspectItem(hitInspect.kind, hitInspect.id, false);
+          return;
+        }
+        if (e.target && e.target.closest) {
+          const hit = e.target.closest('[data-inspect-kind]');
+          if (hit) {
+            inspectItem(hit.getAttribute('data-inspect-kind'), hit.getAttribute('data-inspect-id'), false);
+            return;
+          }
+        }
+      }
+
+      const pt = clientToMap2dSvg(svg, e.clientX, e.clientY, 820, 430);
+      const ll = svgToLatLon(pt[0], pt[1], 820, 430);
+      if (measureActive) {
+        measurePts.push({ lat: ll[0], lon: ll[1] });
+        renderMapView();
+      } else {
+        pinLat = ll[0];
+        pinLon = ll[1];
+        if (pendingStructure) previewPendingStructure(true);
+        else renderMapView();
+      }
+    };
+    w2.addEventListener('pointerup', end2dPtr);
+    w2.addEventListener('pointercancel', end2dPtr);
+
+    w2.addEventListener('wheel', e => {
+      if (!state || mapMode !== '2d') return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 0.85;
+      map2dZoom = Math.max(0.6, Math.min(6.0, map2dZoom * factor));
+      renderMapView();
+    }, { passive: false });
+  }
+
+  // Unified Pointer Events for 3D Orbit Canvas (1-finger orbit, 2-finger pinch zoom + pan, wheel, tap pin)
   const cv = document.getElementById('canvas3d');
   if (cv) {
-    cv.addEventListener('mousedown', e => { dragging = true; dragMoved = false; lastX = e.clientX; lastY = e.clientY; });
-    window.addEventListener('mouseup', () => dragging = false);
-    window.addEventListener('mousemove', e => {
-      if (!dragging) return;
-      if (Math.abs(e.clientX - lastX) > 2 || Math.abs(e.clientY - lastY) > 2) dragMoved = true;
-      yaw += (e.clientX - lastX) * 0.01;
-      pitch = Math.max(0.18, Math.min(1.42, pitch + (e.clientY - lastY) * 0.01));
-      lastX = e.clientX; lastY = e.clientY;
-      draw3dCanvas();
+    const c3Ptrs = new Map();
+    let c3DownX = 0, c3DownY = 0, c3PrevX = 0, c3PrevY = 0, c3Moved = false, c3PinchDist = 0;
+
+    cv.addEventListener('pointerdown', e => {
+      if (cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (err) {} }
+      c3Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (c3Ptrs.size === 1) {
+        c3DownX = c3PrevX = e.clientX;
+        c3DownY = c3PrevY = e.clientY;
+        c3Moved = false;
+      } else if (c3Ptrs.size === 2) {
+        const arr = Array.from(c3Ptrs.values());
+        c3PinchDist = Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+        c3PrevX = (arr[0].x + arr[1].x) / 2;
+        c3PrevY = (arr[0].y + arr[1].y) / 2;
+        c3Moved = true;
+      }
     });
-    cv.addEventListener('wheel', e => {
-      e.preventDefault();
-      camZoom = Math.max(0.55, Math.min(2.2, camZoom - e.deltaY * 0.001));
-      draw3dCanvas();
-    }, { passive: false });
-    cv.addEventListener('click', e => {
-      if (!state || dragMoved) return;
+
+    cv.addEventListener('pointermove', e => {
+      if (!c3Ptrs.has(e.pointerId)) return;
+      c3Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (c3Ptrs.size === 1) {
+        const dx = e.clientX - c3PrevX;
+        const dy = e.clientY - c3PrevY;
+        if (Math.hypot(e.clientX - c3DownX, e.clientY - c3DownY) > 5) c3Moved = true;
+        yaw += dx * 0.01;
+        pitch = Math.max(0.18, Math.min(1.42, pitch + dy * 0.01));
+        c3PrevX = e.clientX; c3PrevY = e.clientY;
+        draw3dCanvas();
+        updateMapHud();
+      } else if (c3Ptrs.size === 2) {
+        const arr = Array.from(c3Ptrs.values());
+        const dist = Math.hypot(arr[1].x - arr[0].x, arr[1].y - arr[0].y);
+        const midX = (arr[0].x + arr[1].x) / 2;
+        const midY = (arr[0].y + arr[1].y) / 2;
+        if (c3PinchDist > 8 && dist > 8) {
+          camZoom = Math.max(0.45, Math.min(2.8, camZoom * (dist / c3PinchDist)));
+        }
+        const mdx = (midX - c3PrevX) * (0.45 / camZoom);
+        const mdy = (midY - c3PrevY) * (0.45 / camZoom);
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        camPanX -= mdx * cy + mdy * sy;
+        camPanZ -= -mdx * sy + mdy * cy;
+        c3PinchDist = dist; c3PrevX = midX; c3PrevY = midY;
+        draw3dCanvas();
+        updateMapHud();
+      }
+    });
+
+    const end3dPtr = e => {
+      if (!c3Ptrs.has(e.pointerId)) return;
+      const wasSingle = c3Ptrs.size === 1;
+      c3Ptrs.delete(e.pointerId);
+      if (c3Ptrs.size === 1) {
+        const rem = Array.from(c3Ptrs.values())[0];
+        c3PrevX = rem.x; c3PrevY = rem.y;
+        return;
+      }
+      if (!wasSingle || c3Moved || !state) return;
       const r = cv.getBoundingClientRect();
       const nx = (e.clientX - r.left) / r.width - 0.5;
       const ny = (e.clientY - r.top) / r.height - 0.5;
       pinLon = state.parcel_lon + nx * 0.005;
       pinLat = state.parcel_lat - ny * 0.004;
-      renderMapView();
+      if (pendingStructure) previewPendingStructure(true);
+      else renderMapView();
+    };
+    cv.addEventListener('pointerup', end3dPtr);
+    cv.addEventListener('pointercancel', end3dPtr);
+
+    cv.addEventListener('wheel', e => {
+      e.preventDefault();
+      camZoom = Math.max(0.45, Math.min(2.8, camZoom - e.deltaY * 0.001));
+      draw3dCanvas();
+      updateMapHud();
+    }, { passive: false });
+  }
+
+  // Mobile Inspector Bottom-Sheet Handle Swipe Gesture
+  const ih = document.getElementById('inspectorHandle');
+  if (ih) {
+    let ihStartY = 0;
+    ih.addEventListener('pointerdown', e => { ihStartY = e.clientY; });
+    ih.addEventListener('pointerup', e => {
+      const dy = e.clientY - ihStartY;
+      if (dy < -28) openInspectorSheet('full');
+      else if (dy > 36) {
+        if (inspectorSheetState === 'full') openInspectorSheet('peek');
+        else closeInspectorSheet();
+      }
     });
   }
+
+  window.addEventListener('resize', () => {
+    if (activeView === 'map' && mapMode === '3d') draw3dCanvas();
+  });
 
   document.addEventListener('click', e => {
     const sw = document.querySelector('.global-search-wrap');

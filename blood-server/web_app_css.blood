@@ -35,6 +35,15 @@ pub fn web_app_css() -> str {
     --touch-min: 48px;
     --touch-lg: 56px;
     --mono: ui-monospace, 'Cascadia Code', 'Fira Code', Consolas, monospace;
+    --map-bg: #0c1811;
+    --map-grid: rgba(134, 239, 172, 0.14);
+    --map-stroke: #86efac;
+    --map-hud-bg: rgba(8, 16, 11, 0.86);
+    --map-hud-ink: #e7f5eb;
+    --map-hud-border: rgba(134, 239, 172, 0.30);
+    --map-ctrl-bg: rgba(15, 28, 20, 0.88);
+    --map-ctrl-ink: #eef7f0;
+    --map-ctrl-border: rgba(134, 239, 172, 0.32);
   }
   body.amoled {
     --bg: #000000;
@@ -62,6 +71,15 @@ pub fn web_app_css() -> str {
     --sidebar-border: #1a261e;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
     --shadow-lg: 0 12px 34px rgba(0, 0, 0, 0.78);
+    --map-bg: #000000;
+    --map-grid: rgba(126, 231, 135, 0.16);
+    --map-stroke: #7ee787;
+    --map-hud-bg: rgba(0, 0, 0, 0.90);
+    --map-hud-ink: #eef7f0;
+    --map-hud-border: rgba(126, 231, 135, 0.34);
+    --map-ctrl-bg: rgba(8, 12, 10, 0.92);
+    --map-ctrl-ink: #eef7f0;
+    --map-ctrl-border: #2d4234;
   }
   body.sunlight {
     --bg: #ffffff;
@@ -91,6 +109,15 @@ pub fn web_app_css() -> str {
     --sidebar-border: #334155;
     --shadow: 0 2px 0 rgba(15, 23, 42, 0.22);
     --shadow-lg: 0 10px 28px rgba(0, 0, 0, 0.36);
+    --map-bg: #ffffff;
+    --map-grid: rgba(0, 0, 0, 0.22);
+    --map-stroke: #000000;
+    --map-hud-bg: rgba(255, 255, 255, 0.96);
+    --map-hud-ink: #000000;
+    --map-hud-border: #000000;
+    --map-ctrl-bg: #ffffff;
+    --map-ctrl-ink: #000000;
+    --map-ctrl-border: #000000;
   }
   body.mode-agri {
     --accent: #d97706;
@@ -627,30 +654,292 @@ pub fn web_app_css() -> str {
   .bar-fill.warn { background: var(--agri); }
   .bar-fill.err { background: var(--danger); }
 
-  /* Map & 3D Split Layout */
-  .map-split { display: grid; grid-template-columns: 1fr 340px; gap: 14px; align-items: start; }
-  .map-stage {
-    position: relative; background: #0a140d; border: 1px solid var(--border);
-    border-radius: var(--radius); overflow: hidden; min-height: 430px;
+  /* Map & 3D Split Layout (Workspace 2 Mobile-First GIS/3D Planner) */
+  .map-split { display: grid; grid-template-columns: 1fr 360px; gap: 14px; align-items: start; }
+  .map-main-col { min-width: 0; }
+  .map-stage, #map2dWrap, #map2dWrap svg, #canvas3d {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
-  canvas#canvas3d { width: 100%; height: 430px; display: block; cursor: grab; background: #09120c; }
+  .map-stage {
+    position: relative; background: var(--map-bg); border: 1px solid var(--border);
+    border-radius: var(--radius); overflow: hidden;
+    min-height: 460px; height: clamp(420px, 60vh, 640px);
+  }
+  canvas#canvas3d {
+    width: 100%; height: 100%; display: block; cursor: grab; background: var(--map-bg);
+  }
   canvas#canvas3d:active { cursor: grabbing; }
-  #map2dWrap { width: 100%; height: 430px; display: block; background: #0b160f; }
+  #map2dWrap { width: 100%; height: 100%; display: block; background: var(--map-bg); }
   #map2dWrap svg { width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+  /* Map Header Segmented Mode Switch & Scrollable Layer Pill Bar */
+  .map-mode-seg {
+    display: inline-flex; align-items: center; gap: 3px; padding: 3px;
+    border-radius: 999px; background: var(--alt); border: 1px solid var(--border);
+  }
+  .map-mode-seg button {
+    min-height: 36px; padding: 5px 13px; border-radius: 999px; border: none;
+    background: transparent; color: var(--muted); font-size: 12px; font-weight: 800;
+    cursor: pointer; white-space: nowrap;
+  }
+  .map-mode-seg button:hover { background: var(--alt2); color: var(--ink); }
+  .map-mode-seg button.active, .map-mode-seg button.primary {
+    background: var(--accent); color: #ffffff;
+  }
+
+  .map-layer-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+    max-width: 100%; min-width: 0;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+    padding: 4px 2px 6px; margin-bottom: 8px; scrollbar-width: none;
+  }
+  .map-layer-bar::-webkit-scrollbar { display: none; }
+  .layer-pill, button.layer-pill {
+    flex: 0 0 auto; scroll-snap-align: start;
+    display: inline-flex; align-items: center; gap: 6px;
+    min-height: 40px; padding: 6px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 800;
+    background: var(--alt); border: 1px solid var(--border); color: var(--muted);
+  }
+  .layer-pill::before {
+    content: ""; width: 8px; height: 8px; border-radius: 999px;
+    background: currentColor; opacity: 0.4; flex-shrink: 0;
+  }
+  .layer-pill:hover, button.layer-pill:hover {
+    background: var(--alt2); color: var(--ink);
+  }
+  .layer-pill.active, button.layer-pill.active {
+    background: var(--accent); border-color: var(--accent); color: #ffffff;
+  }
+  .layer-pill.active::before { background: #ffffff; opacity: 1; }
+  .layer-pill.hazard.active, button.layer-pill.hazard.active {
+    background: var(--danger); border-color: var(--danger); color: #ffffff;
+  }
+  .layer-pill.bio.active, .layer-pill.warn.active,
+  button.layer-pill.bio.active, button.layer-pill.warn.active {
+    background: var(--agri); border-color: var(--agri); color: #ffffff;
+  }
+
+  /* Floating Single-Hand Map Controls (48px+ Targets) & Camera Presets */
+  .map-fab-cluster {
+    position: absolute; right: 10px; bottom: 10px; z-index: 6;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+  }
+  .map-ctrl-btn, .map-fab-cluster button {
+    min-width: 48px; min-height: 48px; width: 48px; height: 48px; padding: 0 8px;
+    border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;
+    gap: 5px; font-size: 16px; font-weight: 900; line-height: 1;
+    background: var(--map-ctrl-bg); color: var(--map-ctrl-ink);
+    border: 1px solid var(--map-ctrl-border);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  }
+  .map-ctrl-btn.wide, .map-ctrl-btn.pill {
+    width: auto; min-width: 48px; padding: 0 12px; font-size: 12px; font-weight: 800;
+  }
+  .map-ctrl-btn:hover, .map-fab-cluster button:hover {
+    border-color: var(--accent); background: var(--map-ctrl-bg);
+  }
+  .map-ctrl-btn:active, .map-fab-cluster button:active { transform: scale(0.94); }
+  .map-ctrl-btn.active, .map-fab-cluster button.active {
+    background: var(--accent); color: #ffffff; border-color: var(--accent);
+  }
+  .map-ctrl-btn.active-warn, .map-fab-cluster button.active-warn {
+    background: var(--agri); color: #ffffff; border-color: var(--agri);
+  }
+
+  .cam-presets {
+    position: absolute; top: 10px; right: 10px; z-index: 6;
+    display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+    max-width: calc(100% - 20px);
+  }
+  .cam-presets button, .cam-preset-btn {
+    min-height: 36px; min-width: 44px; padding: 4px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 800;
+    background: var(--map-ctrl-bg); color: var(--map-ctrl-ink);
+    border: 1px solid var(--map-ctrl-border);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  }
+  .cam-presets button.active, .cam-preset-btn.active {
+    background: var(--accent); color: #ffffff; border-color: var(--accent);
+  }
+
+  /* Bottom-Left Map HUD Stack: Pin Coords, REI Distance Pill, Measure HUD, GPS Badge */
+  .map-hud-stack {
+    position: absolute; bottom: 10px; left: 10px; z-index: 5;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+    max-width: calc(100% - 76px); pointer-events: none;
+  }
   .map-overlay-hud {
     position: absolute; bottom: 10px; left: 10px; z-index: 5;
-    background: rgba(8, 16, 11, 0.85); color: #e2f5e6;
-    border: 1px solid rgba(134, 239, 172, 0.28); border-radius: 8px;
-    padding: 6px 10px; font-size: 11.5px; font-family: var(--mono);
+    background: var(--map-hud-bg); color: var(--map-hud-ink);
+    border: 1px solid var(--map-hud-border); border-radius: 8px;
+    padding: 6px 10px; font-size: 11.5px; font-family: var(--mono); font-weight: 700;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   }
-  .inspector-panel {
+  .map-hud-stack .map-overlay-hud { position: static; pointer-events: auto; }
+  .rei-dist-pill {
+    pointer-events: auto;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 10px; border-radius: 999px;
+    font-family: var(--mono); font-size: 11.5px; font-weight: 800;
+    background: var(--map-hud-bg); color: var(--map-hud-ink);
+    border: 1px solid var(--map-hud-border);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  .rei-dist-pill.ok {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink);
+  }
+  .rei-dist-pill.warn {
+    background: var(--agri-soft); border-color: var(--agri); color: var(--agri-ink);
+  }
+  .rei-dist-pill.err {
+    background: var(--danger); border-color: var(--danger); color: #ffffff;
+  }
+  .measure-hud {
+    pointer-events: auto;
+    display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 6px 10px; border-radius: 10px;
+    font-family: var(--mono); font-size: 11.5px; font-weight: 800;
+    background: var(--map-hud-bg); color: var(--map-hud-ink);
+    border: 1.5px solid var(--info);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+  }
+  .measure-hud:empty { display: none; }
+  .measure-hud button { min-height: 30px; padding: 3px 9px; font-size: 11px; }
+  .gps-badge {
+    pointer-events: auto;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-family: var(--mono); font-size: 11px; font-weight: 800;
+    background: var(--info-soft); border: 1px solid var(--info); color: var(--info);
+  }
+  .gps-badge:empty { display: none; }
+  .gps-pulse {
+    width: 8px; height: 8px; border-radius: 999px; background: var(--info);
+    display: inline-block; flex-shrink: 0;
+    box-shadow: 0 0 0 0 rgba(21, 101, 192, 0.65);
+    animation: gpsPulse 1.8s infinite;
+  }
+  .map-inspector-reopen {
+    display: none; position: absolute; top: 10px; left: 10px; z-index: 6;
+    min-height: 40px; padding: 6px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 800;
+    background: var(--accent); color: #ffffff; border: 1px solid var(--accent);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  }
+
+  /* FarmOS Inspector Drawer (Docked Right >=960px, Slide-Up Snap Bottom Sheet <960px) */
+  .inspector-backdrop { display: none; }
+  .inspector-panel, .inspector-drawer {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
     padding: 14px; box-shadow: var(--shadow);
+    position: sticky; top: 70px; max-height: calc(100vh - 88px); overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sheet-drag-handle { display: none; }
+  .inspector-sheet-close { display: none; }
+  .inspector-quick-actions {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px; margin-top: 10px;
+  }
+  .inspector-quick-actions button, .inspector-quick-actions a.btn {
+    width: 100%; min-height: 40px; font-size: 12px; font-weight: 800;
   }
   .prop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 10px 0; }
-  .prop-cell { background: var(--alt); padding: 7px 9px; border-radius: 7px; font-size: 11.8px; }
+  .prop-cell {
+    background: var(--alt); padding: 7px 9px; border-radius: 7px; font-size: 11.8px;
+    min-width: 0; overflow-wrap: anywhere;
+  }
   .prop-cell label { display: block; font-size: 10px; text-transform: uppercase; color: var(--muted); font-weight: 700; }
   .prop-cell strong { font-size: 13px; }
+
+  /* Compact Export Hub Strip & Drag-and-Drop GIS Import Dropzone */
+  .export-hub, .gis-hub-grid {
+    display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+    padding: 10px 12px; margin-bottom: 10px; border-radius: var(--radius);
+    background: var(--alt); border: 1px solid var(--border);
+  }
+  .export-hub.collapsed, .gis-hub-grid.collapsed, .gis-hub-panel.collapsed { display: none; }
+  .export-btn, .gis-tile,
+  a.export-btn, a.gis-tile, button.export-btn, button.gis-tile {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 6px 12px; border-radius: 9px;
+    font-size: 12.2px; font-weight: 800;
+    background: var(--surface); border: 1px solid var(--border); color: var(--ink);
+    text-decoration: none; cursor: pointer;
+  }
+  .export-btn:hover, .gis-tile:hover,
+  a.export-btn:hover, a.gis-tile:hover, button.export-btn:hover, button.gis-tile:hover {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink);
+  }
+  .export-btn.primary, .gis-tile.primary {
+    background: var(--accent); border-color: var(--accent); color: #ffffff;
+  }
+  .gis-dropzone {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px; text-align: center; min-height: 88px; padding: 14px 16px; margin-bottom: 10px;
+    border-radius: 10px; border: 2px dashed var(--border);
+    background: var(--alt); color: var(--muted); cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }
+  .gis-dropzone:hover, .gis-dropzone.dragover {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink);
+  }
+  .gis-dropzone-title { font-size: 13px; font-weight: 800; color: var(--ink); }
+  .gis-dropzone-sub { font-size: 11.5px; color: var(--muted); }
+  .gis-dropzone input[type="file"] {
+    max-width: 100%; font-size: 12px; padding: 6px 8px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  }
+
+  /* Structure Synthesizer & HITL Approval Ghost Preview Bar */
+  .struct-planner-card, .struct-planner-bar {
+    margin-top: 12px; padding: 12px 14px; border-radius: var(--radius);
+    background: var(--alt); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .struct-planner-row {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  .struct-hitl-bar, .hitl-preview-bar {
+    display: none; flex-direction: column; gap: 10px;
+    padding: 12px 14px; border-radius: var(--radius);
+    background: var(--agri-soft); border: 2px solid var(--agri); border-left: 6px solid var(--agri);
+    color: var(--ink); box-shadow: var(--shadow);
+  }
+  .struct-hitl-bar.open, .hitl-preview-bar.open,
+  .struct-hitl-bar.show, .hitl-preview-bar.show { display: flex; }
+  .struct-hitl-bar.blocked, .hitl-preview-bar.blocked {
+    background: var(--danger-soft); border-color: var(--danger); border-left-color: var(--danger);
+  }
+  .struct-hitl-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .struct-hitl-specs {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px;
+  }
+  .struct-hitl-actions {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  }
+  .hitl-approve, button.hitl-approve {
+    min-height: 48px; padding: 8px 16px; border-radius: 9px; font-weight: 800;
+    background: var(--accent); color: #ffffff; border: 1px solid var(--accent);
+    flex: 1 1 180px;
+  }
+  .hitl-approve:hover, button.hitl-approve:hover { opacity: 0.92; background: var(--accent); }
+  .hitl-approve:disabled, button.hitl-approve:disabled { opacity: 0.48; cursor: not-allowed; }
+  .hitl-reject, button.hitl-reject {
+    min-height: 48px; padding: 8px 16px; border-radius: 9px; font-weight: 800;
+    background: var(--danger); color: #ffffff; border: 1px solid var(--danger);
+    flex: 1 1 140px;
+  }
+  .hitl-reject:hover, button.hitl-reject:hover { opacity: 0.92; background: var(--danger); }
 
   /* Fiber 5-Stage Stepper */
   .stepper { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0; }
@@ -825,6 +1114,26 @@ pub fn web_app_css() -> str {
   body.sunlight .qf-tile,
   body.sunlight .list-item,
   body.sunlight .inspector-panel,
+  body.sunlight .inspector-drawer,
+  body.sunlight .map-stage,
+  body.sunlight .map-mode-seg,
+  body.sunlight .layer-pill,
+  body.sunlight .map-ctrl-btn,
+  body.sunlight .cam-presets button,
+  body.sunlight .cam-preset-btn,
+  body.sunlight .map-overlay-hud,
+  body.sunlight .rei-dist-pill,
+  body.sunlight .measure-hud,
+  body.sunlight .gps-badge,
+  body.sunlight .export-hub,
+  body.sunlight .gis-hub-grid,
+  body.sunlight .export-btn,
+  body.sunlight .gis-tile,
+  body.sunlight .gis-dropzone,
+  body.sunlight .struct-planner-card,
+  body.sunlight .struct-planner-bar,
+  body.sunlight .struct-hitl-bar,
+  body.sunlight .hitl-preview-bar,
   body.sunlight .modal-box,
   body.sunlight .more-drawer,
   body.sunlight .bnav-more-sheet,
@@ -867,6 +1176,34 @@ pub fn web_app_css() -> str {
   body.sunlight .toast {
     border: 2px solid #000000;
   }
+  body.sunlight .map-stage,
+  body.sunlight .map-ctrl-btn,
+  body.sunlight .cam-presets button,
+  body.sunlight .cam-preset-btn,
+  body.sunlight .map-overlay-hud {
+    border-color: #000000;
+  }
+  body.sunlight #map2dWrap,
+  body.sunlight #canvas3d {
+    background: #ffffff;
+  }
+  body.sunlight #map2dWrap svg {
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  body.sunlight #map2dWrap svg .map-grid-line {
+    stroke: #000000;
+    stroke-opacity: 0.24;
+  }
+  body.sunlight #map2dWrap svg .map-parcel-stroke {
+    stroke: #000000;
+    stroke-width: 2.5;
+  }
+  body.sunlight .struct-hitl-bar,
+  body.sunlight .hitl-preview-bar {
+    border-width: 2px;
+    border-left-width: 8px;
+  }
 
   .sidebar-backdrop { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); z-index: 35; }
 
@@ -878,14 +1215,74 @@ pub fn web_app_css() -> str {
     from { transform: translateY(14px); opacity: 0; }
     to { transform: translateY(0); opacity: 1; }
   }
+  @keyframes gpsPulse {
+    0% { box-shadow: 0 0 0 0 rgba(21, 101, 192, 0.65); }
+    70% { box-shadow: 0 0 0 8px rgba(21, 101, 192, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(21, 101, 192, 0); }
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    .more-drawer.open, .bnav-more-sheet.open, .modal-box, .toast { animation: none; }
-    button, .kpi-card, .qf-tile { transition: none; }
+    .more-drawer.open, .bnav-more-sheet.open, .modal-box, .toast, .gps-pulse { animation: none; }
+    button, .kpi-card, .qf-tile, .inspector-panel, .inspector-drawer, .gis-dropzone { transition: none; }
   }
 
   @media (max-width: 1080px) {
-    .map-split, .agent-layout, .dag-layout { grid-template-columns: 1fr; }
+    .agent-layout, .dag-layout { grid-template-columns: 1fr; }
+  }
+
+  /* Workspace 2 Responsive Map Split: Docked Drawer >=960px, Snap Bottom Sheet <960px */
+  @media (max-width: 959px) {
+    .map-split { grid-template-columns: 1fr; }
+    .map-stage {
+      min-height: 360px;
+      height: clamp(360px, 56vh, 520px);
+    }
+    .map-inspector-reopen.show { display: inline-flex; align-items: center; gap: 6px; }
+    .inspector-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 58;
+      background: rgba(0, 0, 0, 0.45);
+    }
+    .inspector-backdrop.open { display: block; }
+    .inspector-panel, .inspector-drawer {
+      position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 62;
+      border-radius: 18px 18px 0 0; border-bottom: none;
+      max-height: 82vh; width: 100%;
+      padding: 0 16px calc(20px + env(safe-area-inset-bottom));
+      box-shadow: var(--shadow-lg);
+      transform: translateY(105%);
+      visibility: hidden; pointer-events: none;
+      transition: transform 0.2s ease, max-height 0.2s ease, visibility 0.2s ease;
+    }
+    .inspector-panel.sheet-closed, .inspector-drawer.sheet-closed {
+      transform: translateY(105%);
+      visibility: hidden; pointer-events: none;
+    }
+    .inspector-panel.sheet-peek, .inspector-drawer.sheet-peek {
+      max-height: 44vh;
+      transform: translateY(0);
+      visibility: visible; pointer-events: auto;
+    }
+    .inspector-panel.sheet-full, .inspector-drawer.sheet-full {
+      max-height: 84vh;
+      transform: translateY(0);
+      visibility: visible; pointer-events: auto;
+    }
+    .sheet-drag-handle {
+      display: flex; align-items: center; justify-content: center;
+      width: 100%; min-height: 48px; padding: 0; margin: 0 0 2px;
+      background: var(--surface); border: none; border-radius: 18px 18px 0 0;
+      position: sticky; top: 0; z-index: 4; cursor: grab;
+      touch-action: none;
+    }
+    .sheet-drag-handle::before {
+      content: ""; display: block; width: 44px; height: 4px;
+      border-radius: 999px; background: var(--border);
+    }
+    .sheet-drag-handle:hover { background: var(--surface); }
+    .inspector-sheet-close { display: inline-flex; }
+    .inspector-quick-actions button, .inspector-quick-actions a.btn {
+      min-height: 48px; font-size: 13.5px;
+    }
   }
   @media (max-width: 860px) {
     .sidebar { position: fixed; left: 0; top: 0; z-index: 70; transform: translateX(-100%); }
@@ -1035,6 +1432,20 @@ pub fn web_app_css() -> str {
     .preset-chip, button.preset-chip {
       min-height: 44px; padding: 8px 13px; font-size: 13.5px;
     }
+
+    /* Workspace 2 Mobile Controls, Export Hub & Measure HUD */
+    .map-mode-seg button { min-height: 44px; padding: 6px 14px; font-size: 13px; }
+    .layer-pill, button.layer-pill { min-height: 44px; padding: 6px 14px; font-size: 13px; }
+    .cam-presets button, .cam-preset-btn { min-height: 40px; padding: 5px 11px; font-size: 12px; }
+    .measure-hud button { min-height: 40px; padding: 4px 10px; font-size: 12px; }
+    .export-hub, .gis-hub-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    }
+    .export-btn, .gis-tile,
+    a.export-btn, a.gis-tile, button.export-btn, button.gis-tile {
+      width: 100%; min-height: 48px; font-size: 13px;
+    }
+    .struct-hitl-actions button { width: 100%; min-height: 50px; font-size: 14px; }
 
     /* Floating Toast Above Bottom Nav & FAB */
     .toast-host, .toast-stack {

@@ -274,56 +274,127 @@ priv fn html_body_shell_part1() -> str {
       <!-- 2. MAP & 3D PLANNER -->
       <section id="view-map" class="view">
         <div class="card">
-          <div class="card-head">
+          <div class="card-head map-toolbar-head">
             <div class="row">
-              <button id="btnMap2d" class="primary sm" onclick="setMapMode('2d')">2D Parcel GIS Map</button>
-              <button id="btnMap3d" class="sm" onclick="setMapMode('3d')">3D Orbit Extrusion</button>
-              <button class="sm" onclick="toggleMapLayer('beds')">Beds</button>
-              <button class="sm" onclick="toggleMapLayer('structures')">Structures</button>
-              <button class="sm" onclick="toggleMapLayer('trails')">Trails</button>
-              <button class="sm" onclick="toggleMapLayer('rei')">30m REI</button>
-              <button class="sm" onclick="toggleMapLayer('bio')">Biosecurity</button>
+              <div class="map-mode-seg" role="group" aria-label="Map View Mode">
+                <button type="button" id="btnMap2d" class="primary sm" onclick="setMapMode('2d')">2D Parcel GIS</button>
+                <button type="button" id="btnMap3d" class="sm" onclick="setMapMode('3d')">3D Orbit</button>
+              </div>
+              <button type="button" id="btnGisHub" class="sm" onclick="toggleGisHub()" aria-expanded="false">Export &amp; Import Hub</button>
             </div>
-            <div class="row">
-              <a class="btn sm" href="/api/structures/glb" target="_blank">.GLB</a>
-              <a class="btn sm" href="/api/structures/step" target="_blank">.STEP</a>
-              <a id="linkKml" class="btn sm" href="/api/kml?mode=production" target="_blank">.KML</a>
-              <a id="linkGeojson" class="btn sm" href="/api/geojson?mode=production" target="_blank">.GeoJSON</a>
-              <a class="btn sm" href="/api/gis/gpkg/download" target="_blank">.GPKG Binary</a>
-              <a class="btn sm" href="/api/gis/gpkg" target="_blank">.GPKG JSON</a>
-              <button class="primary sm" onclick="openGisImportModal()">Import KML / GeoJSON</button>
+            <div id="mapLayerBar" class="map-layer-bar" role="group" aria-label="Map Layers">
+              <button type="button" class="layer-pill active" data-layer="beds" onclick="toggleMapLayer('beds')">Beds</button>
+              <button type="button" class="layer-pill active" data-layer="structures" onclick="toggleMapLayer('structures')">Structures</button>
+              <button type="button" class="layer-pill active" data-layer="trails" onclick="toggleMapLayer('trails')">Trails</button>
+              <button type="button" class="layer-pill hazard active" data-layer="rei" onclick="toggleMapLayer('rei')">30m REI</button>
+              <button type="button" class="layer-pill hazard bio active" data-layer="bio" onclick="toggleMapLayer('bio')">Biosecurity</button>
+            </div>
+          </div>
+
+          <div id="gisHubPanel" class="gis-hub-panel" style="display:none">
+            <div class="export-hub gis-hub-grid">
+              <a class="btn sm export-btn gis-tile" href="/api/structures/glb" target="_blank">Download .GLB</a>
+              <a class="btn sm export-btn gis-tile" href="/api/structures/step" target="_blank">Download .STEP</a>
+              <a id="linkKml" class="btn sm export-btn gis-tile" href="/api/kml?mode=production" target="_blank">Export .KML</a>
+              <a id="linkGeojson" class="btn sm export-btn gis-tile" href="/api/geojson?mode=production" target="_blank">Export .GeoJSON</a>
+              <a class="btn sm export-btn gis-tile" href="/api/gis/gpkg/download" target="_blank">Download .GPKG Binary</a>
+              <a class="btn sm export-btn gis-tile" href="/api/gis/gpkg" target="_blank">Inspect .GPKG JSON</a>
+              <button type="button" class="primary sm export-btn gis-tile" onclick="openGisImportModal()">Import KML / GeoJSON</button>
+              <button type="button" class="sm export-btn gis-tile" onclick="checkDemSlope(false)">DEM Slope Check (OK)</button>
+              <button type="button" class="danger sm export-btn gis-tile" onclick="checkDemSlope(true)">Test DEM &gt;8% Block</button>
+              <button type="button" class="sm export-btn gis-tile" onclick="openTrailModal()">+ ADA Trail Segment</button>
             </div>
           </div>
 
           <div class="map-split">
-            <div>
+            <div class="map-main-col">
               <div class="map-stage">
                 <div id="map2dWrap"></div>
                 <canvas id="canvas3d" width="960" height="430" style="display:none"></canvas>
-                <div id="pinCoords" class="map-overlay-hud"></div>
+                <button type="button" id="btnOpenInspector" class="sm map-inspector-reopen show" onclick="openInspectorSheet('peek')">Inspector</button>
+
+                <div id="cam3dPresets" class="cam-presets cam3d-presets" style="display:none" role="group" aria-label="3D Camera Presets">
+                  <button type="button" class="sm cam-preset-btn" onclick="set3dPreset('iso')">Iso</button>
+                  <button type="button" class="sm cam-preset-btn" onclick="set3dPreset('top')">Top</button>
+                  <button type="button" class="sm cam-preset-btn" onclick="set3dPreset('side')">Side</button>
+                  <button type="button" class="sm cam-preset-btn" onclick="set3dPreset('reset')">Reset</button>
+                </div>
+
+                <div class="map-fab-cluster" role="group" aria-label="Map Controls">
+                  <button type="button" class="map-ctrl-btn map-fab-btn" title="Zoom In" aria-label="Zoom In" onclick="mapZoomStep(1)">+</button>
+                  <button type="button" class="map-ctrl-btn map-fab-btn" title="Zoom Out" aria-label="Zoom Out" onclick="mapZoomStep(-1)">&minus;</button>
+                  <button type="button" class="map-ctrl-btn map-fab-btn" title="Reset View" aria-label="Reset View" onclick="resetMapView()">&#8634;</button>
+                  <button type="button" id="btnGpsLocate" class="map-ctrl-btn map-fab-btn" title="GPS Locate" aria-label="GPS Locate" onclick="locateGps()">GPS</button>
+                  <button type="button" id="btnMeasureTool" class="map-ctrl-btn map-fab-btn" title="Measure Distance &amp; Area" aria-label="Measure Tool" onclick="toggleMeasureMode()">&#9998;</button>
+                </div>
+
+                <div class="map-hud-stack">
+                  <div id="pinCoords" class="map-overlay-hud"></div>
+                  <div id="reiDistHud" class="rei-dist-pill ok"></div>
+                  <div id="measureHud" class="measure-hud" style="display:none"></div>
+                </div>
               </div>
 
-              <div class="row mt12">
-                <input id="structPrompt" style="flex:1 1 320px" value="Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches" />
-                <input id="adaGrade" value="4.8" style="max-width:90px" title="ADA Grade %" />
-                <button class="primary" onclick="planStructure(false)">Synthesize &amp; Commit</button>
-                <button class="danger" onclick="planStructure(true)">Test 30m REI Block</button>
-              </div>
-              <div class="row mt8">
-                <button class="sm" onclick="checkDemSlope(false)">DEM Slope Check (OK)</button>
-                <button class="danger sm" onclick="checkDemSlope(true)">Test DEM &gt;8% Block</button>
-                <button class="sm" onclick="openTrailModal()">+ ADA Trail Segment</button>
-                <button class="sm" onclick="yaw=0.62;pitch=0.54;camZoom=1.0;if(mapMode==='3d')draw3dCanvas()">Reset 3D Camera</button>
+              <div class="struct-planner-card mt12">
+                <div class="card-head" style="margin-bottom:8px">
+                  <h3>Parametric Structure Synthesizer (2-Step HITL)</h3>
+                  <span id="structPlanLiveStatus" class="badge ok">Ready</span>
+                </div>
+                <div class="preset-row preset-chips">
+                  <button type="button" class="preset-chip" onclick="applyMapStructPreset('greenhouse')">12x6m Gothic Greenhouse</button>
+                  <button type="button" class="preset-chip" onclick="applyMapStructPreset('pavilion')">8x6m Tasting Pavilion</button>
+                  <button type="button" class="preset-chip" onclick="applyMapStructPreset('barn')">14x8m Timber Barn</button>
+                  <button type="button" class="preset-chip" onclick="applyMapStructPreset('shed')">10x5m Wash/Pack Shed</button>
+                </div>
+                <div class="row mt8">
+                  <input id="structPrompt" style="flex:1 1 280px" value="Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches" oninput="onMapStructInputChange()" />
+                  <div class="mode-pill-switch mode-seg" role="group" aria-label="Structure Mode">
+                    <button type="button" id="stPlanProd" class="mode-btn active-prod" onclick="setStructPlanMode('production')">Production</button>
+                    <button type="button" id="stPlanAgri" class="mode-btn" onclick="setStructPlanMode('agritourism')">Agritourism</button>
+                  </div>
+                </div>
+                <div class="row mt8" style="align-items:center">
+                  <div style="flex:1 1 210px;max-width:260px">
+                    <div class="stepper-ctrl stepper-row">
+                      <button type="button" class="step-btn stepper-btn" aria-label="Decrease ADA Grade" onclick="stepInput('adaGrade',-0.5,0.5,15,1,'onMapStructInputChange')">&minus;</button>
+                      <input id="adaGrade" type="number" step="0.5" min="0.5" max="15" value="4.8" title="ADA Grade %" oninput="onMapStructInputChange()" />
+                      <button type="button" class="step-btn stepper-btn" aria-label="Increase ADA Grade" onclick="stepInput('adaGrade',0.5,0.5,15,1,'onMapStructInputChange')">+</button>
+                      <span class="muted" style="font-weight:700;padding:0 4px">% ADA</span>
+                    </div>
+                  </div>
+                  <div class="preset-row preset-chips" style="margin-top:0">
+                    <button type="button" class="preset-chip" onclick="setFieldVal('adaGrade','3.5','onMapStructInputChange')">3.5%</button>
+                    <button type="button" class="preset-chip" onclick="setFieldVal('adaGrade','4.8','onMapStructInputChange')">4.8%</button>
+                    <button type="button" class="preset-chip" onclick="setFieldVal('adaGrade','7.5','onMapStructInputChange')">7.5%</button>
+                    <button type="button" class="preset-chip" onclick="setFieldVal('adaGrade','9.0','onMapStructInputChange')">9.0% Test</button>
+                  </div>
+                </div>
+                <div class="row mt8">
+                  <button type="button" class="primary" onclick="previewPendingStructure()">1. Preview Ghost (2D &amp; 3D)</button>
+                  <button type="button" class="danger" onclick="planStructure(true)">Test 30m REI Block</button>
+                  <button type="button" class="sm" onclick="checkDemSlope(false)">DEM Slope OK</button>
+                  <button type="button" class="sm" onclick="openTrailModal()">+ ADA Trail</button>
+                </div>
+
+                <div id="structHitlBar" class="struct-hitl-bar hitl-preview-bar"></div>
               </div>
             </div>
 
-            <div class="inspector-panel">
-              <div class="card-head"><h3>Feature Inspector</h3><span class="badge">Live CAD/GIS</span></div>
+            <div id="inspectorBackdrop" class="inspector-backdrop" onclick="closeInspectorSheet()"></div>
+            <aside id="inspectorDrawer" class="inspector-panel inspector-drawer sheet-closed" aria-label="Feature Inspector">
+              <div id="inspectorHandle" class="sheet-drag-handle" role="button" tabindex="0" aria-label="Expand or collapse inspector sheet" onclick="cycleInspectorSheet()"></div>
+              <div class="card-head">
+                <h3>Feature Inspector</h3>
+                <div class="row">
+                  <span class="badge">Live CAD/GIS</span>
+                  <button type="button" class="sm inspector-sheet-close" onclick="closeInspectorSheet()">Close</button>
+                </div>
+              </div>
               <div id="mapInspector"></div>
               <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
               <div class="card-head"><h3>Committed Structures</h3></div>
               <div id="structList"></div>
-            </div>
+            </aside>
           </div>
         </div>
       </section>
@@ -754,5 +825,20 @@ test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, WS1 mobile she
     assert js.contains("openTourSlotModal")
     assert js.contains("openStructurePlanModal")
     assert js.contains("showToast")
+    // Verify WS2 Map & 3D Planner markers
+    assert html.contains("structHitlBar")
+    assert html.contains("gisHubPanel")
+    assert html.contains("inspectorDrawer")
+    assert html.contains("measureHud")
+    assert html.contains("reiDistHud")
+    assert html.contains("cam3dPresets")
+    assert js.contains("reiHatch")
+    assert js.contains("bioHatch")
+    assert js.contains("previewPendingStructure")
+    assert js.contains("approvePendingStructure")
+    assert js.contains("mGisFile")
+    assert js.contains("gis-dropzone")
+    assert js.contains("measurePts")
+    assert js.contains("focusStructure3d")
 }
 
