@@ -464,3 +464,345 @@ test "HLC delta sync push clears outbox and delta pull merges incoming entries v
     v.finish()
 }
 
+test "WS1 date helpers add_iso_days and iso_days_between handle normal and month rollover accurately" {
+    assert add_iso_days("2026-06-01", 7) == "2026-06-08"
+    assert add_iso_days("2026-06-28", 5) == "2026-07-03"
+    assert add_iso_days("2026-12-30", 4) == "2027-01-03"
+    assert add_iso_days("2026-06-08", -7) == "2026-06-01"
+    assert iso_days_between("2026-06-01", "2026-06-08") == 7
+    assert iso_days_between("2026-06-28", "2026-07-03") == 5
+    assert iso_days_between("2026-06-08", "2026-06-08") == 0
+    assert iso_days_between("2026-06-09", "2026-06-08") == -1
+}
+
+test "WS1 3-way CycleTheme and backward compatibility of ToggleDark and s.dark" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+
+    // Starts in Daylight
+    assert active_theme(s) == .Daylight
+    assert !s.dark && !s.sunlight
+
+    // Cycle 1: Daylight -> Sunlight High-Contrast
+    on(mut s, .CycleTheme, mut cmds)
+    assert active_theme(s) == .Sunlight
+    assert !s.dark && s.sunlight
+
+    // Cycle 2: Sunlight -> AMOLED Dark
+    on(mut s, .CycleTheme, mut cmds)
+    assert active_theme(s) == .AmoledDark
+    assert s.dark && !s.sunlight
+
+    // Cycle 3: AMOLED Dark -> Daylight
+    on(mut s, .CycleTheme, mut cmds)
+    assert active_theme(s) == .Daylight
+    assert !s.dark && !s.sunlight
+
+    // Backward compatibility: ToggleDark(true) clears sunlight and activates AMOLED Dark
+    on(mut s, .CycleTheme, mut cmds)
+    assert s.sunlight
+    on(mut s, .ToggleDark(true), mut cmds)
+    assert s.dark && !s.sunlight && active_theme(s) == .AmoledDark
+    on(mut s, .ToggleDark(false), mut cmds)
+    assert !s.dark && active_theme(s) == .Daylight
+
+    // Direct field mutation s.dark = true still activates AMOLED Dark
+    s.dark = true
+    assert active_theme(s) == .AmoledDark
+}
+
+test "WS1 all 11 Quick Forms end-to-end state, safety interlocks, HITL, and HLC outbox sync" {
+    let s = State { ready: true, hydrated: true, sql_ready: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    assert s.ledger.outbox.is_empty()
+
+    // 1. Spray Quick Form
+    on(mut s, .OpenQuickForm(.Spray), mut cmds)
+    on(mut s, .QfSetSprayBed("bed-3"), mut cmds)
+    on(mut s, .QfSetSprayProduct("Neem Oil"), mut cmds)
+    on(mut s, .QfSetSprayReiDays(2), mut cmds)
+    on(mut s, .QfSetSprayPhiDays(7), mut cmds)
+    on(mut s, .SubmitQfSpray, mut cmds)
+    assert s.active_qf == .None
+    assert s.ledger.outbox.len() == 1
+    assert s.ledger.outbox[0].entity_type == "spray_lockouts"
+    let h1 = s.ledger.last_hlc.clone()
+    assert h1.len() > 0
+
+    // 2. Harvest Quick Form: PHI HARD BLOCK on bed-2 must NOT increment outbox
+    on(mut s, .OpenHarvestForBed("bed-2"), mut cmds)
+    assert s.qf_harvest_bed == "bed-2"
+    on(mut s, .SubmitQfHarvest, mut cmds)
+    assert s.error_banner.contains("PHI HARD BLOCK")
+    assert s.ledger.outbox.len() == 1
+    assert s.active_qf == .Harvest
+
+    // Harvest succeeds on clean bed-1 and appends field_logs outbox
+    on(mut s, .QfSetHarvestBed("bed-1"), mut cmds)
+    on(mut s, .QfStepHarvestQty(1.5), mut cmds)
+    on(mut s, .SubmitQfHarvest, mut cmds)
+    assert s.error_banner == ""
+    assert s.active_qf == .None
+    assert s.ledger.outbox.len() == 2
+    assert s.ledger.outbox[1].entity_type == "field_logs"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h1)
+    let h2 = s.ledger.last_hlc.clone()
+
+    // 3. Weight Quick Form -> animals outbox
+    on(mut s, .OpenQuickForm(.Weight), mut cmds)
+    on(mut s, .QfSetAnimal("steer-104"), mut cmds)
+    on(mut s, .QfStepWeightKg(5.0), mut cmds)
+    on(mut s, .QfSetWeightDays(14), mut cmds)
+    on(mut s, .SubmitQfWeight, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 3
+    assert s.ledger.outbox[2].entity_type == "animals"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h2)
+    let h3 = s.ledger.last_hlc.clone()
+
+    // 4. PaddockMove Quick Form -> paddock_moves outbox
+    on(mut s, .OpenQuickForm(.PaddockMove), mut cmds)
+    on(mut s, .QfSetPaddockTo("South Meadow"), mut cmds)
+    on(mut s, .SubmitQfPaddockMove, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 4
+    assert s.ledger.outbox[3].entity_type == "paddock_moves"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h3)
+    let h4 = s.ledger.last_hlc.clone()
+
+    // 5. VetTreatment Quick Form (HITL confirm) -> vet_treatments outbox + audit
+    let aud_before = s.ledger.audit_events.len()
+    on(mut s, .OpenVetForAnimal("steer-104"), mut cmds)
+    on(mut s, .QfSetVetMed("Penicillin G"), mut cmds)
+    on(mut s, .QfSetVetDays(14), mut cmds)
+    on(mut s, .AskSubmitQfVet, mut cmds)
+    on(mut s, .ConfirmSubmitQfVet, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.audit_events.len() == aud_before + 1
+    assert s.ledger.outbox.len() == 5
+    assert s.ledger.outbox[4].entity_type == "vet_treatments"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h4)
+    let h5 = s.ledger.last_hlc.clone()
+
+    // 6. Flush Quick Form succeeds on clean blk-1 -> lots outbox
+    on(mut s, .OpenFlushForLot("blk-1"), mut cmds)
+    on(mut s, .QfStepFlushKg(0.10), mut cmds)
+    on(mut s, .SubmitQfFlush, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 6
+    assert s.ledger.outbox[5].entity_type == "lots"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h5)
+    let h6 = s.ledger.last_hlc.clone()
+
+    // 7. Contamination Quick Form (HITL confirm) -> marks blk-1 contaminated + lots outbox
+    on(mut s, .OpenQuickForm(.Contamination), mut cmds)
+    on(mut s, .QfSetLot("blk-1"), mut cmds)
+    on(mut s, .AskSubmitQfContamination, mut cmds)
+    on(mut s, .ConfirmSubmitQfContamination, mut cmds)
+    assert s.ledger.outbox.len() == 7
+    assert s.ledger.outbox[6].entity_type == "lots"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h6)
+    let h7 = s.ledger.last_hlc.clone()
+
+    // Verify Flush is now BLOCKED on contaminated blk-1 (does NOT increment outbox!)
+    on(mut s, .OpenFlushForLot("blk-1"), mut cmds)
+    on(mut s, .SubmitQfFlush, mut cmds)
+    assert s.error_banner.contains("FLUSH BLOCKED")
+    assert s.ledger.outbox.len() == 7
+
+    // 8. FieldNote Quick Form -> field_logs outbox
+    on(mut s, .OpenQuickForm(.FieldNote), mut cmds)
+    on(mut s, .QfSetNoteTag("[IRRIG]"), mut cmds)
+    on(mut s, .QfSetNoteText("Checked drip header pressure"), mut cmds)
+    on(mut s, .SubmitQfFieldNote, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 8
+    assert s.ledger.outbox[7].entity_type == "field_logs"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h7)
+    let h8 = s.ledger.last_hlc.clone()
+
+    // 9. CsaSale Quick Form: direct SKU launcher + stock overflow 409 block does NOT increment outbox
+    on(mut s, .OpenCsaForItem("addon-egg"), mut cmds)
+    assert s.active_qf == .CsaSale && s.qf_csa_id == "addon-egg"
+    on(mut s, .QfStepCsaQty(99), mut cmds)
+    on(mut s, .SubmitQfCsaSale, mut cmds)
+    assert s.error_banner.contains("409")
+    assert s.ledger.outbox.len() == 8
+
+    // Valid CsaSale succeeds -> csa_reserve outbox
+    on(mut s, .QfStepCsaQty(-98), mut cmds)
+    assert s.qf_csa_qty == 2
+    on(mut s, .SubmitQfCsaSale, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 9
+    assert s.ledger.outbox[8].entity_type == "csa_reserve"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h8)
+    let h9 = s.ledger.last_hlc.clone()
+
+    // 10a. TourSlot Quick Form: OpenTourForItem resets qf_tour_create to false & selects tapped tour -> csa_reserve outbox
+    s.qf_tour_create = true
+    on(mut s, .OpenTourForItem("tour-sat"), mut cmds)
+    assert s.active_qf == .TourSlot && !s.qf_tour_create && s.qf_tour_id == "tour-sat"
+    on(mut s, .QfSetTourGuest("Ava Patel"), mut cmds)
+    on(mut s, .SubmitQfTourSlot, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 10
+    assert s.ledger.outbox[9].entity_type == "csa_reserve"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h9)
+    let h10 = s.ledger.last_hlc.clone()
+
+    // 10b. TourSlot Quick Form: Create New Tour Slot -> csa_items outbox
+    on(mut s, .OpenQuickForm(.TourSlot), mut cmds)
+    on(mut s, .QfSetTourCreate(true), mut cmds)
+    on(mut s, .QfSetTourNewTitle("Sunset Herb Walk"), mut cmds)
+    on(mut s, .QfSetTourNewCap(12), mut cmds)
+    on(mut s, .QfSetTourNewPrice(20), mut cmds)
+    on(mut s, .SubmitQfTourSlot, mut cmds)
+    assert s.error_banner == ""
+    assert s.ledger.outbox.len() == 11
+    assert s.ledger.outbox[10].entity_type == "csa_items"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h10)
+    let h11 = s.ledger.last_hlc.clone()
+
+    // 11a. StructurePlan Quick Form: 30m REI / Biosecurity block in Agritourism
+    s.mode = .Agritourism
+    s.cursor_lat = 38.5451
+    s.cursor_lon = -121.7414
+    on(mut s, .OpenQuickForm(.StructurePlan), mut cmds)
+    on(mut s, .QfSetStructPreset("8m x 6m open timber tasting pavilion"), mut cmds)
+    on(mut s, .SubmitQfStructurePlan, mut cmds)
+    assert s.error_banner.contains("EXCLUSION")
+    assert s.pending_structure is .None
+    assert s.ledger.outbox.len() == 11
+
+    // 11b. StructurePlan Quick Form: >8.0% ADA grade block in Agritourism does NOT increment outbox
+    s.cursor_lat = 38.5462
+    s.cursor_lon = -121.7378
+    on(mut s, .QfSetStructAdaGrade("9.5"), mut cmds)
+    on(mut s, .SubmitQfStructurePlan, mut cmds)
+    assert s.error_banner.contains("ADA GRADE BLOCKED")
+    assert s.pending_structure is .None
+    assert s.ledger.outbox.len() == 11
+
+    // 11c. StructurePlan Quick Form: safe coordinates & <=8% ADA -> HITL commit -> structures outbox
+    on(mut s, .QfSetStructAdaGrade("4.8"), mut cmds)
+    on(mut s, .SubmitQfStructurePlan, mut cmds)
+    assert s.error_banner == ""
+    assert s.pending_structure is .Some(_)
+    on(mut s, .ConfirmCommitStructure, mut cmds)
+    assert s.pending_structure is .None
+    assert s.ledger.outbox.len() == 12
+    assert s.ledger.outbox[11].entity_type == "structures"
+    assert agri_core.hlc_str_gt(s.ledger.last_hlc, h11)
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, w: u32) {
+    out.push((w & 255).to_u8())
+    out.push(((w >> 8) & 255).to_u8())
+    out.push(((w >> 16) & 255).to_u8())
+    out.push(((w >> 24) & 255).to_u8())
+}
+
+priv fn assert_runtime_renders(move state: State, env: native.Env) {
+    let rt = native.Runtime.new<State, Msg>(move state)
+    let w = native.Wire {}
+    w.word(native.EV_START)
+    env.write(mut w)
+    let bytes: Vec<u8> = []
+    // Header: now_lo, now_hi, tz_offset_min
+    push_u32_le(mut bytes, 0u32)
+    push_u32_le(mut bytes, 0u32)
+    push_u32_le(mut bytes, 0u32)
+    for word in w.words {
+        push_u32_le(mut bytes, word)
+    }
+    rt.step(bytes.view_of(), draw, on)
+    let m = native.Mirror {}
+    m.run(rt.out.words)
+    assert m.commits >= 1
+    assert m.ops > 0
+}
+
+test "WS1 draw renders cleanly across themes, orientations, keyboard open, and all 11 Quick-Form sheets" {
+    let port = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 0.0 }
+    let port_kb = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 320.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0, keyboard: 0.0 }
+
+    let base = State { ready: true, hydrated: true, sql_ready: true, show_advanced_ops: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    let cmds = native.Cmds<Msg> {}
+    // Seed a hold, contaminated lot, and field note so every Compliance & Today Queue branch renders
+    on(mut base, .ReserveCsa("addon-egg"), mut cmds)
+    on(mut base, .OpenQuickForm(.Contamination), mut cmds)
+    on(mut base, .QfSetLot("blk-1"), mut cmds)
+    on(mut base, .ConfirmSubmitQfContamination, mut cmds)
+    on(mut base, .EditFieldNote("Morning irrigation check"), mut cmds)
+    on(mut base, .SaveFieldNote, mut cmds)
+
+    let v = native.View.new<Msg>()
+
+    // 1. Portrait + Landscape across Daylight, Sunlight High-Contrast, AMOLED Dark (both Production & Agritourism)
+    let themes: Vec<ThemeMode> = [.Daylight, .Sunlight, .AmoledDark]
+    for tm in themes {
+        let sp = base.clone()
+        on(mut sp, .SetTheme(tm), mut cmds)
+        v.start(port)
+        draw(sp, mut v)
+        v.finish()
+
+        v.start(land)
+        draw(sp, mut v)
+        v.finish()
+
+        sp.mode = .Agritourism
+        v.start(port)
+        draw(sp, mut v)
+        v.finish()
+    }
+
+    // 2. Every QuickAction bottom sheet renders cleanly with soft keyboard open (320dp) and in Landscape
+    let actions: Vec<QuickAction> = [
+        .Spray, .Harvest, .Weight, .PaddockMove, .VetTreatment,
+        .Flush, .Contamination, .FieldNote, .CsaSale, .TourSlot, .StructurePlan
+    ]
+    for qa in actions {
+        let sq = base.clone()
+        on(mut sq, .OpenQuickForm(qa), mut cmds)
+        v.start(port_kb)
+        draw(sq, mut v)
+        v.finish()
+
+        v.start(land)
+        draw(sq, mut v)
+        v.finish()
+    }
+
+    // Also test TourSlot Create sub-mode & StructurePlan >8% ADA inline warning banner with keyboard open
+    let st_new = base.clone()
+    on(mut st_new, .OpenQuickForm(.TourSlot), mut cmds)
+    on(mut st_new, .QfSetTourCreate(true), mut cmds)
+    v.start(port_kb)
+    draw(st_new, mut v)
+    v.finish()
+
+    let st_ada = base.clone()
+    st_ada.mode = .Agritourism
+    on(mut st_ada, .OpenQuickForm(.StructurePlan), mut cmds)
+    on(mut st_ada, .QfSetStructAdaGrade("9.5"), mut cmds)
+    v.start(port_kb)
+    draw(st_ada, mut v)
+    v.finish()
+}
+
+test "WS1 full Plasma Runtime reconciliation and Mirror commit in Sunlight Portrait, AMOLED Landscape, and Keyboard-Open QuickForm" {
+    let port_kb = native.Env { platform: .Android, width: 390.0, height: 844.0, top: 44.0, bottom: 34.0, left: 0.0, right: 0.0, keyboard: 320.0 }
+    let land = native.Env { platform: .Android, width: 844.0, height: 390.0, top: 0.0, bottom: 20.0, left: 44.0, right: 44.0, keyboard: 0.0 }
+
+    let cmds = native.Cmds<Msg> {}
+    let s1 = State { ready: true, hydrated: true, sql_ready: true, sunlight: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    on(mut s1, .OpenQuickForm(.Harvest), mut cmds)
+    assert_runtime_renders(move s1, port_kb)
+
+    let s2 = State { ready: true, hydrated: true, sql_ready: true, dark: true, ledger: agri_core.seed_ledger(), active_thread_id: "t-main" }
+    assert_runtime_renders(move s2, land)
+}
+

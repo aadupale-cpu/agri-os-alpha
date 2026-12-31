@@ -88,12 +88,13 @@ priv fn html_body_shell_part1() -> str {
 </div>
 
 <div id="appModal" class="modal-backdrop" onclick="if(event.target===this)closeModal()">
-  <div class="modal-box">
-    <div class="card-head">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="appModalTitle">
+    <div class="sheet-handle"></div>
+    <div class="card-head modal-head">
       <h3 id="appModalTitle">Action</h3>
-      <button class="sm" onclick="closeModal()">Close</button>
+      <button type="button" class="sm" onclick="closeModal()">Close</button>
     </div>
-    <div id="appModalBody"></div>
+    <div id="appModalBody" class="modal-body"></div>
   </div>
 </div>
 
@@ -160,8 +161,8 @@ priv fn html_body_shell_part1() -> str {
     </nav>
 
     <div class="sidebar-foot">
-      <button onclick="toggleAmoled()"><span id="themeBtnLabel">AMOLED #000 Dark</span><span>Theme</span></button>
-      <button onclick="generatePairCode('Operator')"><span>Pair Android Device</span><span>LAN</span></button>
+      <button type="button" onclick="cycleTheme()"><span id="themeBtnLabel">Theme: Daylight</span><span>Cycle</span></button>
+      <button type="button" onclick="generatePairCode('Operator')"><span>Pair Android Device</span><span>LAN</span></button>
     </div>
   </aside>
 
@@ -190,48 +191,61 @@ priv fn html_body_shell_part1() -> str {
     <div class="workspace">
       <!-- 1. DASHBOARD -->
       <section id="view-dashboard" class="view active">
-        <div id="dashKpis" class="kpi-grid"></div>
-        <div class="quick-bar">
-          <button class="quick-chip" onclick="openCropModal()">+ Planting</button>
-          <button class="quick-chip" onclick="openHarvestModal()">+ Harvest</button>
-          <button class="quick-chip" onclick="openSprayModal()">+ Spray</button>
-          <button class="quick-chip" onclick="openVetModal()">+ Vet Lock</button>
-          <button class="quick-chip" onclick="openAnimalModal()">+ Animal</button>
-          <button class="quick-chip" onclick="openMovePaddockModal()">+ Move Paddock</button>
-          <button class="quick-chip" onclick="openDairyModal()">+ Dairy Vat</button>
-          <button class="quick-chip" onclick="openFlushModal()">+ Flush</button>
-          <button class="quick-chip" onclick="setView('commerce')">+ Reserve CSA</button>
-          <button class="quick-chip" onclick="setView('map')">+ 3D Structure</button>
-          <button class="quick-chip" onclick="openNoteModal()">+ Field Note</button>
+        <div id="dashStatusBar" class="dash-status-bar"></div>
+
+        <div id="dashLockoutDeck" class="card">
+          <div class="card-head">
+            <div class="row">
+              <h2>Compliance &amp; Safety Lockouts</h2>
+              <span id="dashLockoutCount" class="badge ok">0 Active</span>
+            </div>
+            <div class="row">
+              <button type="button" id="btnLockoutCollapse" class="sm" onclick="toggleLockoutCollapse()">Collapse</button>
+              <button type="button" class="danger sm" onclick="testPhi()">Test PHI</button>
+              <button type="button" class="danger sm" onclick="testVetCheck('steer-104')">Test Vet Lock</button>
+            </div>
+          </div>
+          <div id="dashLockouts" class="lockout-deck"></div>
+        </div>
+
+        <div id="dashKpis" class="kpi-grid kpi-strip"></div>
+
+        <div id="dashFieldQueue" class="card">
+          <div class="card-head">
+            <div class="row">
+              <h2>Today's Field Queue</h2>
+              <span id="dashQueueCount" class="badge info">0 tasks</span>
+            </div>
+            <button type="button" class="sm" onclick="openQuickLogMenu()">All 11 Quick Forms</button>
+          </div>
+          <div id="dashQueueBody" class="field-queue-grid field-queue"></div>
+        </div>
+
+        <div id="dashQuickDeck" class="card qf-deck">
+          <div class="card-head">
+            <h2>11 Quick-Form Launchers</h2>
+            <input id="qfSearch" class="qf-search" type="search" placeholder="Search forms (spray, harvest, weight, flush, tour...)" oninput="renderQuickDeck()" />
+          </div>
+          <div id="qfCats" class="qf-cats"></div>
+          <div id="qfRecents" class="qf-recents"></div>
+          <div id="qfGrid" class="qf-grid"></div>
+          <div id="qfSecondary" class="quick-bar mt12">
+            <span class="muted" style="align-self:center;margin-right:4px">More Actions:</span>
+            <button type="button" class="quick-chip" onclick="openCropModal()">+ Planting</button>
+            <button type="button" class="quick-chip" onclick="openAnimalModal()">+ Animal</button>
+            <button type="button" class="quick-chip" onclick="openDairyModal()">+ Dairy Vat</button>
+            <button type="button" class="quick-chip" onclick="openCteModal()">+ FSMA CTE</button>
+            <button type="button" class="quick-chip" onclick="openTrailModal()">+ ADA Trail</button>
+            <button type="button" class="quick-chip" onclick="openBedModal()">+ Land Bed</button>
+          </div>
         </div>
 
         <div class="grid-2">
           <div>
             <div class="card">
               <div class="card-head">
-                <h2>Active Safety Lockouts &amp; Biosecurity</h2>
-                <div class="row">
-                  <button class="danger sm" onclick="testPhi()">Test PHI</button>
-                  <button class="danger sm" onclick="testVetCheck('steer-104')">Test Vet Lock</button>
-                </div>
-              </div>
-              <div id="dashLockouts"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <h2>Recent Activity Feed</h2>
-                <button class="sm" onclick="setView('logs')">Open Full Journal</button>
-              </div>
-              <div id="dashActivity"></div>
-            </div>
-          </div>
-
-          <div>
-            <div class="card">
-              <div class="card-head">
                 <h2>Interactive Farm Mini-Map</h2>
-                <button class="primary sm" onclick="setView('map')">Open Map &amp; 3D Planner</button>
+                <button type="button" class="primary sm" onclick="setView('map')">Open Map &amp; 3D Planner</button>
               </div>
               <div id="dashMiniMap" class="svg-frame" style="padding:0;overflow:hidden;background:#0b160f"></div>
             </div>
@@ -239,9 +253,19 @@ priv fn html_body_shell_part1() -> str {
             <div class="card">
               <div class="card-head">
                 <h2>Nursery &amp; Bast Fiber Pulse</h2>
-                <button class="sm" onclick="setView('plans')">Open Pipelines</button>
+                <button type="button" class="sm" onclick="setView('plans')">Open Pipelines</button>
               </div>
               <div id="dashPulse"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <div class="card-head">
+                <h2>Recent Activity Feed</h2>
+                <button type="button" class="sm" onclick="setView('logs')">Open Full Journal</button>
+              </div>
+              <div id="dashActivity"></div>
             </div>
           </div>
         </div>
@@ -328,14 +352,20 @@ priv fn html_body_shell_part2() -> str {
             <span class="muted">Every log enforces safety rules &amp; writes atomically to SQLite</span>
           </div>
           <div class="row">
-            <button class="primary sm" onclick="openHarvestModal()">+ Harvest Log</button>
-            <button class="danger sm" onclick="openSprayModal()">+ Spray REI/PHI</button>
-            <button class="danger sm" onclick="openVetModal()">+ Vet Lock</button>
-            <button class="sm" onclick="openMovePaddockModal()">+ Paddock Move</button>
-            <button class="sm" onclick="openDairyModal()">+ Dairy Vat</button>
-            <button class="sm" onclick="openCteModal()">+ FSMA 204 CTE</button>
-            <button class="sm" onclick="openTrailModal()">+ ADA Trail</button>
-            <button class="sm" onclick="openNoteModal()">+ Field Note</button>
+            <button type="button" class="primary sm" onclick="openHarvestModal()">+ Harvest Log</button>
+            <button type="button" class="danger sm" onclick="openSprayModal()">+ Spray REI/PHI</button>
+            <button type="button" class="danger sm" onclick="openVetModal()">+ Vet Lock</button>
+            <button type="button" class="sm" onclick="openWeightModal()">+ Animal Weight</button>
+            <button type="button" class="sm" onclick="openMovePaddockModal()">+ Paddock Move</button>
+            <button type="button" class="sm" onclick="openFlushModal()">+ Mushroom Flush</button>
+            <button type="button" class="danger sm" onclick="openContamModal()">+ Contamination</button>
+            <button type="button" class="sm" onclick="openCsaSaleModal()">+ CSA Sale</button>
+            <button type="button" class="sm" onclick="openTourSlotModal()">+ Tour Slot</button>
+            <button type="button" class="sm" onclick="openStructurePlanModal()">+ Structure Plan</button>
+            <button type="button" class="sm" onclick="openDairyModal()">+ Dairy Vat</button>
+            <button type="button" class="sm" onclick="openCteModal()">+ FSMA 204 CTE</button>
+            <button type="button" class="sm" onclick="openTrailModal()">+ ADA Trail</button>
+            <button type="button" class="sm" onclick="openNoteModal()">+ Field Note</button>
           </div>
         </div>
 
@@ -616,10 +646,76 @@ priv fn html_body_shell_part2() -> str {
     </div>
   </div>
 </div>
+
+<!-- Mobile Thumb-Zone Chrome: Bottom Nav, Floating Quick-Log FAB, More Drawer & Floating Toast -->
+<nav id="bottomNav" class="bottom-nav" aria-label="Primary Mobile Navigation">
+  <button type="button" class="bottom-nav-btn bnav-btn active" data-bview="dashboard" onclick="setView('dashboard')">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+    <span>Dashboard</span>
+    <span id="bnavBadgeLockouts" class="bnav-badge warn" style="display:none"></span>
+  </button>
+  <button type="button" class="bottom-nav-btn bnav-btn" data-bview="map" onclick="setView('map')">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+    <span>Map</span>
+  </button>
+  <button type="button" class="bottom-nav-btn bnav-btn" data-bview="logs" onclick="setView('logs')">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
+    <span>Logs</span>
+  </button>
+  <button type="button" class="bottom-nav-btn bnav-btn" data-bview="agent" onclick="setView('agent')">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span>Agent</span>
+  </button>
+  <button type="button" id="bnavMoreBtn" class="bottom-nav-btn bnav-btn" data-bview="more" onclick="toggleMoreDrawer()">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    <span>More</span>
+    <span id="bnavBadgeMore" class="bnav-badge" style="display:none"></span>
+  </button>
+</nav>
+
+<button type="button" id="fabQuickLog" class="fab-quicklog quick-fab" onclick="openQuickLogMenu()" aria-label="Quick Log">+ Log</button>
+
+<div id="moreBackdrop" class="more-backdrop" onclick="toggleMoreDrawer(false)"></div>
+<div id="moreDrawer" class="more-drawer bnav-more-sheet" aria-hidden="true">
+  <div class="sheet-handle"></div>
+  <div class="card-head">
+    <h3>Workspaces &amp; Field Controls</h3>
+    <button type="button" class="sm" onclick="toggleMoreDrawer(false)">Close</button>
+  </div>
+  <div class="more-section-title">Workspaces</div>
+  <div class="more-grid">
+    <button type="button" class="more-item" data-view="plans" onclick="setView('plans')"><span>Plans &amp; Pipelines</span></button>
+    <button type="button" class="more-item" data-view="assets" onclick="setView('assets')"><span>Asset Registry</span></button>
+    <button type="button" class="more-item" data-view="commerce" onclick="setView('commerce')"><span>Commerce &amp; Tours</span><span id="moreBadgeHolds" class="badge" style="margin-left:auto">0</span></button>
+    <button type="button" class="more-item" data-view="compliance" onclick="setView('compliance')"><span>Compliance &amp; Sync</span><span id="moreBadgeConflicts" class="badge" style="margin-left:auto">0</span></button>
+  </div>
+  <hr style="border:none;border-top:1px solid var(--border);margin:12px 0" />
+  <div class="form-field">
+    <label>Active Farm Mode</label>
+    <div class="mode-pill-switch mode-seg">
+      <button type="button" id="moreBtnProd" class="mode-btn active-prod" onclick="setMode('production')">Production</button>
+      <button type="button" id="moreBtnAgri" class="mode-btn" onclick="setMode('agritourism')">Agritourism</button>
+    </div>
+  </div>
+  <div class="form-field">
+    <label>Display Theme (Outdoor Sunlight / AMOLED)</label>
+    <div class="preset-row preset-chips">
+      <button type="button" id="moreThemeDay" class="preset-chip" onclick="setTheme('daylight')">Daylight</button>
+      <button type="button" id="moreThemeSun" class="preset-chip" onclick="setTheme('sunlight')">Sunlight High-Contrast</button>
+      <button type="button" id="moreThemeAmoled" class="preset-chip" onclick="setTheme('amoled')">AMOLED Dark</button>
+    </div>
+  </div>
+  <div class="row mt8">
+    <button type="button" class="primary" style="flex:1" onclick="toggleMoreDrawer(false);openQuickLogMenu()">+ Open 11 Quick Forms</button>
+    <button type="button" onclick="toggleMoreDrawer(false);generatePairCode('Operator')">Pair Android</button>
+  </div>
+</div>
+
+<div id="toastHost" class="toast-host toast-stack" aria-live="polite"></div>
 """
 }
 
-test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, and valid JS backslash escaping" {
+test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, WS1 mobile shell, and valid JS backslash escaping" {
     let html = web_dashboard_page()
     assert html.contains("filthy fucking apple user")
     assert html.contains("Offline-First Agricultural OS")
@@ -631,6 +727,14 @@ test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, and valid JS b
     assert html.contains("view-commerce")
     assert html.contains("view-agent")
     assert html.contains("view-compliance")
+    assert html.contains("bottomNav")
+    assert html.contains("fabQuickLog")
+    assert html.contains("moreDrawer")
+    assert html.contains("toastHost")
+    assert html.contains("dashStatusBar")
+    assert html.contains("dashLockoutDeck")
+    assert html.contains("dashFieldQueue")
+    assert html.contains("dashQuickDeck")
     assert html.contains("/api/gis/gpkg/download")
     assert html.contains("/api/beds/delete")
     assert html.contains("/api/animals/move")
@@ -644,5 +748,11 @@ test "web_ui FarmOS dashboard preserves Apple roast, all 8 views, and valid JS b
     // Verify that emitted JS keeps backslash before escaped single-quote inside single-quoted JS strings!
     let js = web_app_js()
     assert js.contains("inspectItem(\\'lockout\\'")
+    assert js.contains("cycleTheme")
+    assert js.contains("openContamModal")
+    assert js.contains("openCsaSaleModal")
+    assert js.contains("openTourSlotModal")
+    assert js.contains("openStructurePlanModal")
+    assert js.contains("showToast")
 }
 

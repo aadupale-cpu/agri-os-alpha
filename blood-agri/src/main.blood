@@ -3,6 +3,28 @@ namespace app
 @derive(Copy, Eq, std.Json)
 pub enum Tab { Ops, Dag, Map3D, Csa, Agent, Config }
 
+@derive(Copy, Eq, std.Json)
+pub enum ThemeMode { Daylight, Sunlight, AmoledDark }
+
+@derive(Copy, Eq, std.Json)
+pub enum QuickAction {
+    None
+    Spray
+    Harvest
+    Weight
+    PaddockMove
+    VetTreatment
+    Flush
+    Contamination
+    FieldNote
+    CsaSale
+    TourSlot
+    StructurePlan
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum QaCategory { All, Field, Livestock, Myco, Commerce }
+
 @derive(std.Json)
 pub struct State {
     pub ready: bool = false
@@ -105,6 +127,57 @@ pub struct State {
     pub sql_sync_seq: u64 = 0
     pub sql_info_seq: u64 = 1
     pub sql_info_json: str = "Querying SQLite info..."
+
+    // Workspace 1 Outdoor Theme, Dashboard & 11 Quick-Form Bottom Sheets
+    pub sunlight: bool = false
+    pub qa_category: QaCategory = .All
+    pub active_qf: QuickAction = .None
+    pub show_advanced_ops: bool = false
+
+    // Quick-Form 1: Spray
+    pub qf_spray_bed: str = "bed-1"
+    pub qf_spray_product: str = "Organic Spinosad"
+    pub qf_spray_rei_days: i64 = 2
+    pub qf_spray_phi_days: i64 = 7
+    pub qf_spray_notes: str = "Field foliar spray"
+
+    // Quick-Form 2: Harvest
+    pub qf_harvest_bed: str = "bed-1"
+    pub qf_harvest_crop: str = "Sungold Tomato"
+    pub qf_harvest_date: str = "2026-06-01"
+    pub qf_harvest_qty: str = "18.5"
+
+    // Quick-Form 3/4/5: Livestock (Weight, PaddockMove, VetTreatment)
+    pub qf_animal_id: str = "steer-104"
+    pub qf_weight_kg: str = "305.0"
+    pub qf_weight_days: i64 = 14
+    pub qf_paddock_to: str = "South Meadow"
+    pub qf_vet_med: str = "Oxytetracycline"
+    pub qf_vet_batch: str = "BATCH-2026"
+    pub qf_vet_days: i64 = 14
+
+    // Quick-Form 6/7: Myco (Flush, Contamination)
+    pub qf_lot_id: str = "blk-1"
+    pub qf_flush_kg: str = "0.35"
+
+    // Quick-Form 8: Field Note
+    pub qf_note_tag: str = "[OBS]"
+    pub qf_note_text: str = ""
+
+    // Quick-Form 9: CSA Sale
+    pub qf_csa_id: str = "csa-veg"
+    pub qf_csa_member: str = "Walk-In Member"
+    pub qf_csa_qty: u64 = 1
+
+    // Quick-Form 10: Tour Slot (Book Guest OR Create New Tour Slot)
+    pub qf_tour_create: bool = false
+    pub qf_tour_id: str = "tour-sat"
+    pub qf_tour_guest: str = "Walk-In Guest"
+    pub qf_tour_guests: u64 = 2
+    pub qf_tour_new_title: str = "Sat Orchard Tour"
+    pub qf_tour_new_cap: u64 = 16
+    pub qf_tour_new_price: u64 = 25
+    pub qf_tour_new_cutoff: str = "2026-06-08"
 }
 
 @derive(std.Json)
@@ -272,6 +345,91 @@ pub enum Msg {
     AskResetDemo
     ConfirmResetDemo
     CancelDialog
+
+    // Workspace 1 Theme, Dashboard & 11 Quick-Form Actions
+    CycleTheme
+    SetTheme(ThemeMode)
+    SetQaCategory(QaCategory)
+    ToggleAdvancedOps
+    OpenQuickForm(QuickAction)
+    OpenHarvestForBed(str)
+    OpenVetForAnimal(str)
+    OpenFlushForLot(str)
+    OpenCsaForItem(str)
+    OpenTourForItem(str)
+    InspectLotOnDag(str)
+    CloseQuickForm
+
+    // QF1: Spray
+    QfSetSprayBed(str)
+    QfSetSprayProduct(str)
+    QfSetSprayReiDays(i64)
+    QfSetSprayPhiDays(i64)
+    QfSetSprayNotes(str)
+    SubmitQfSpray
+
+    // QF2: Harvest
+    QfSetHarvestBed(str)
+    QfSetHarvestCrop(str)
+    QfSetHarvestDate(str)
+    QfSetHarvestQty(str)
+    QfStepHarvestQty(f64)
+    SubmitQfHarvest
+
+    // QF3: Weight
+    QfSetAnimal(str)
+    QfSetWeightKg(str)
+    QfStepWeightKg(f64)
+    QfSetWeightDays(i64)
+    SubmitQfWeight
+
+    // QF4: Paddock Move
+    QfSetPaddockTo(str)
+    SubmitQfPaddockMove
+
+    // QF5: Vet Treatment (HITL)
+    QfSetVetMed(str)
+    QfSetVetBatch(str)
+    QfSetVetDays(i64)
+    AskSubmitQfVet
+    ConfirmSubmitQfVet
+
+    // QF6: Flush
+    QfSetLot(str)
+    QfSetFlushKg(str)
+    QfStepFlushKg(f64)
+    SubmitQfFlush
+
+    // QF7: Contamination (HITL)
+    AskSubmitQfContamination
+    ConfirmSubmitQfContamination
+
+    // QF8: Field Note
+    QfSetNoteTag(str)
+    QfSetNoteText(str)
+    SubmitQfFieldNote
+
+    // QF9: CSA Sale
+    QfSetCsaItem(str)
+    QfSetCsaMember(str)
+    QfStepCsaQty(i64)
+    SubmitQfCsaSale
+
+    // QF10: Tour Slot
+    QfSetTourCreate(bool)
+    QfSetTourItem(str)
+    QfSetTourGuest(str)
+    QfStepTourGuests(i64)
+    QfSetTourNewTitle(str)
+    QfSetTourNewCap(u64)
+    QfSetTourNewPrice(u64)
+    QfSetTourNewCutoff(str)
+    SubmitQfTourSlot
+
+    // QF11: Structure Plan
+    QfSetStructPreset(str)
+    QfSetStructAdaGrade(str)
+    SubmitQfStructurePlan
 }
 
 priv fn pad2(n: i64) -> str {
@@ -280,6 +438,253 @@ priv fn pad2(n: i64) -> str {
 
 priv fn format_iso_date(clk: native.Clock) -> str {
     "${clk.year}-${pad2(clk.month)}-${pad2(clk.day)}"
+}
+
+pub fn active_theme(s: State) -> ThemeMode {
+    if s.dark { .AmoledDark } else if s.sunlight { .Sunlight } else { .Daylight }
+}
+
+pub fn add_iso_days(iso_date: str, delta_days: i64) -> str {
+    match agri_core.parse_iso_day(iso_date) {
+        .Ok(days) => {
+            let target_ms = (days + delta_days) * 86_400_000i64
+            format_iso_date(native.Clock.at(target_ms, 0))
+        }
+        .Err(_) => iso_date.clone()
+    }
+}
+
+pub fn iso_days_between(from_iso: str, to_iso: str) -> i64 {
+    let a = match agri_core.parse_iso_day(from_iso) {
+        .Ok(d) => d
+        .Err(_) => return 0
+    }
+    let b = match agri_core.parse_iso_day(to_iso) {
+        .Ok(d) => d
+        .Err(_) => return 0
+    }
+    b - a
+}
+
+priv fn fmt_dec1(v: f64) -> str {
+    let scaled = (v * 10.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    let neg = scaled < 0
+    let abs_s = if neg { -scaled } else { scaled }
+    let whole = abs_s / 10
+    let frac = abs_s % 10
+    if neg { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+priv fn fmt_dec2(v: f64) -> str {
+    let scaled = (v * 100.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).to_i64()
+    let neg = scaled < 0
+    let abs_s = if neg { -scaled } else { scaled }
+    let whole = abs_s / 100
+    let frac = abs_s % 100
+    let f_str = if frac < 10 { "0$frac" } else { "$frac" }
+    if neg { "-$whole.$f_str" } else { "$whole.$f_str" }
+}
+
+priv fn fmt_usd(cents: u64) -> str {
+    let dollars = cents / 100
+    let rem = cents % 100
+    if rem == 0 { "$$$dollars" } else if rem < 10 { "$$$dollars.0$rem" } else { "$$$dollars.$rem" }
+}
+
+priv fn crop_for_bed(ledger: agri_core.FarmLedger, bed_id: str) -> str {
+    for cp in ledger.crops {
+        if cp.bed_id == bed_id {
+            return cp.variety.clone()
+        }
+    }
+    "Mixed Harvest"
+}
+
+priv fn prepare_quick_form(mut s: State, qa: QuickAction) {
+    s.active_qf = qa
+    s.error_banner = ""
+    match qa {
+        .None => ()
+        .Spray => {
+            let found = false
+            for b in s.ledger.beds {
+                if b.id == s.qf_spray_bed { found = true }
+            }
+            if !found && !s.ledger.beds.is_empty() {
+                s.qf_spray_bed = s.ledger.beds[0].id.clone()
+            }
+            if s.qf_spray_rei_days < 1 { s.qf_spray_rei_days = 2 }
+            if s.qf_spray_phi_days < 1 { s.qf_spray_phi_days = 7 }
+        }
+        .Harvest => {
+            let found = false
+            for b in s.ledger.beds {
+                if b.id == s.qf_harvest_bed { found = true }
+            }
+            if !found && !s.ledger.beds.is_empty() {
+                s.qf_harvest_bed = s.ledger.beds[0].id.clone()
+            }
+            s.qf_harvest_crop = crop_for_bed(s.ledger, s.qf_harvest_bed)
+            s.qf_harvest_date = s.ledger.today.clone()
+        }
+        .Weight => {
+            let found = false
+            for a in s.ledger.animals {
+                if a.id == s.qf_animal_id {
+                    found = true
+                    s.qf_weight_kg = fmt_dec1(a.weight2_kg)
+                }
+            }
+            if !found && !s.ledger.animals.is_empty() {
+                s.qf_animal_id = s.ledger.animals[0].id.clone()
+                s.qf_weight_kg = fmt_dec1(s.ledger.animals[0].weight2_kg)
+            }
+            if s.qf_weight_days < 1 { s.qf_weight_days = 14 }
+        }
+        .PaddockMove => {
+            let cur_pad = ""
+            let found = false
+            for a in s.ledger.animals {
+                if a.id == s.qf_animal_id {
+                    found = true
+                    cur_pad = a.paddock.clone()
+                }
+            }
+            if !found && !s.ledger.animals.is_empty() {
+                s.qf_animal_id = s.ledger.animals[0].id.clone()
+                cur_pad = s.ledger.animals[0].paddock.clone()
+            }
+            if s.qf_paddock_to.trim().len() == 0 || s.qf_paddock_to == cur_pad {
+                s.qf_paddock_to = if cur_pad == "South Meadow" { "North Pasture A" } else { "South Meadow" }
+            }
+        }
+        .VetTreatment => {
+            let found = false
+            for a in s.ledger.animals {
+                if a.id == s.qf_animal_id { found = true }
+            }
+            if !found && !s.ledger.animals.is_empty() {
+                s.qf_animal_id = s.ledger.animals[0].id.clone()
+            }
+            if s.qf_vet_days < 1 { s.qf_vet_days = 14 }
+            if s.qf_vet_batch.trim().len() == 0 { s.qf_vet_batch = "BATCH-2026" }
+        }
+        .Flush => {
+            let found_mush = false
+            for l in s.ledger.lots {
+                if l.id == s.qf_lot_id && l.domain == "mushroom" { found_mush = true }
+            }
+            if !found_mush {
+                let picked = ""
+                for l in s.ledger.lots {
+                    if l.domain == "mushroom" && l.stage == "FRUITING" && l.health == "clean" && picked.len() == 0 {
+                        picked = l.id.clone()
+                    }
+                }
+                if picked.len() == 0 {
+                    for l in s.ledger.lots {
+                        if l.domain == "mushroom" && picked.len() == 0 { picked = l.id.clone() }
+                    }
+                }
+                if picked.len() > 0 { s.qf_lot_id = move picked }
+            }
+        }
+        .Contamination => {
+            let found = false
+            for l in s.ledger.lots {
+                if l.id == s.qf_lot_id { found = true }
+            }
+            if !found && !s.ledger.lots.is_empty() {
+                s.qf_lot_id = s.selected_lot_id.clone()
+            }
+        }
+        .FieldNote => {
+            if s.qf_note_tag.trim().len() == 0 { s.qf_note_tag = "[OBS]" }
+        }
+        .CsaSale => {
+            let found = false
+            for item in s.ledger.csa {
+                if item.id == s.qf_csa_id { found = true }
+            }
+            if !found && !s.ledger.csa.is_empty() {
+                s.qf_csa_id = s.ledger.csa[0].id.clone()
+            }
+            if s.qf_csa_qty < 1 { s.qf_csa_qty = 1 }
+        }
+        .TourSlot => {
+            let found_tour = false
+            for item in s.ledger.csa {
+                if item.id == s.qf_tour_id && (item.item_type == "tour_slot" || item.item_type == "upick_slot") {
+                    found_tour = true
+                }
+            }
+            if !found_tour {
+                for item in s.ledger.csa {
+                    if item.item_type == "tour_slot" || item.item_type == "upick_slot" {
+                        s.qf_tour_id = item.id.clone()
+                        found_tour = true
+                        break
+                    }
+                }
+            }
+            if !found_tour && !s.ledger.csa.is_empty() {
+                s.qf_tour_id = s.ledger.csa[0].id.clone()
+            }
+            if s.qf_tour_guests < 1 { s.qf_tour_guests = 1 }
+            s.qf_tour_new_cutoff = add_iso_days(s.ledger.today, 7)
+        }
+        .StructurePlan => {
+            if s.struct_prompt.trim().len() < 4 {
+                s.struct_prompt = if s.mode is .Agritourism {
+                    "Place an 8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests"
+                } else {
+                    "Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"
+                }
+            }
+        }
+    }
+}
+
+priv fn count_active_phi_rei(s: State) -> u64 {
+    let n: u64 = 0
+    for lk in s.ledger.lockouts {
+        if iso_days_between(s.ledger.today, lk.phi_until) > 0 || iso_days_between(s.ledger.today, lk.rei_until) > 0 {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn count_active_vet_locks(s: State) -> u64 {
+    let n: u64 = 0
+    for vt in s.ledger.vets {
+        if iso_days_between(s.ledger.today, vt.withdrawal_end_date) >= 0 {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn count_flagged_lots(s: State) -> u64 {
+    let n: u64 = 0
+    for l in s.ledger.lots {
+        if l.health != "clean" { n += 1 }
+    }
+    n
+}
+
+priv fn count_total_lockouts(s: State) -> u64 {
+    count_active_phi_rei(s) + count_active_vet_locks(s) + count_flagged_lots(s)
+}
+
+priv fn count_low_csa(s: State) -> u64 {
+    let n: u64 = 0
+    for item in s.ledger.csa {
+        if item.qty_available <= 5 || item.qty_available * 4 <= item.qty_total {
+            n += 1
+        }
+    }
+    n
 }
 
 priv fn apply_wall_clock(mut s: State, now_ms: i64, iso_date: str) {
@@ -734,7 +1139,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.status_banner = if m is .Agritourism { "AGRITOURISM mode (shared 21-table SQLite)" } else { "PRODUCTION mode (shared 21-table SQLite)" }
             cmds.haptic(.Select)
         }
-        .ToggleDark(d) => { s.dark = d; cmds.haptic(.Select) }
+        .ToggleDark(d) => {
+            s.dark = d
+            if d { s.sunlight = false }
+            cmds.haptic(.Select)
+        }
         .SetTab(t) => { s.tab = t; s.error_banner = ""; cmds.haptic(.Select) }
 
         // --- OPS ---
@@ -809,7 +1218,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .LogSafeHarvest => {
             match agri_core.log_harvest_checked(mut s.ledger, "bed-1", "2026-06-10", "Sungold Tomato", 18.5) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.field_logs.is_empty() {
+                        let fl = s.ledger.field_logs[s.ledger.field_logs.len() - 1].clone()
+                        record_outbox_mutation(mut s, "field_logs", fl.id.clone(), "upsert", std.json.encode(fl))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
             }
         }
@@ -848,7 +1263,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .EditPaddock(t) => { s.new_paddock = move t }
         .MoveSteerPaddock => {
             match agri_core.log_paddock_move(mut s.ledger, "steer-104", s.new_paddock) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.paddock_moves.is_empty() {
+                        let pm = s.ledger.paddock_moves[s.ledger.paddock_moves.len() - 1].clone()
+                        record_outbox_mutation(mut s, "paddock_moves", pm.id.clone(), "upsert", std.json.encode(pm))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e }
             }
         }
@@ -856,7 +1277,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .LogSteerWeight => {
             let w = std.num.parse_f64(s.new_weight_str) catch { _ => 310.0 }
             match agri_core.log_animal_weight(mut s.ledger, "steer-104", w, 10.0) {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    for a in s.ledger.animals {
+                        if a.id == "steer-104" {
+                            record_outbox_mutation(mut s, "animals", a.id.clone(), "upsert", std.json.encode(a))
+                            break
+                        }
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e }
             }
         }
@@ -940,10 +1369,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .LogSelectedFlush => {
             for i in 0..s.ledger.lots.len() {
                 if s.ledger.lots[i].id == s.selected_lot_id {
+                    let h = s.ledger.lots[i].health.clone()
+                    if h == "contaminated" || h == "quarantined" {
+                        s.error_banner = "FLUSH BLOCKED: Lot ${s.ledger.lots[i].tlc} is $h — cannot harvest flush"
+                        cmds.haptic(.Error)
+                        return
+                    }
                     s.ledger.lots[i].fresh_harvest_kg += 0.35
                     s.ledger.lots[i].flushes += 1
-                    let be = agri_core.compute_be_pct(s.ledger.lots[i].fresh_harvest_kg, s.ledger.lots[i].dry_substrate_kg)
-                    s.status_banner = "Flush +0.35kg on ${s.ledger.lots[i].tlc} -> BE=${be}%"
+                    let updated = s.ledger.lots[i].clone()
+                    let be = agri_core.compute_be_pct(updated.fresh_harvest_kg, updated.dry_substrate_kg)
+                    record_outbox_mutation(mut s, "lots", updated.id.clone(), "upsert", std.json.encode(updated))
+                    s.status_banner = "Flush +0.35kg on ${updated.tlc} -> BE=${fmt_dec1(be)}%"
                     s.error_banner = ""
                     persist_all(mut s, mut cmds)
                     cmds.haptic(.Success)
@@ -960,6 +1397,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .ConfirmContaminateSelected => {
             let rep = agri_core.flag_contamination(mut s.ledger, s.selected_lot_id)
             let _ = agri_core.append_audit_event(mut s.ledger, "operator", "flag_contamination", s.selected_lot_id, rep)
+            for l in s.ledger.lots {
+                if l.id == s.selected_lot_id {
+                    record_outbox_mutation(mut s, "lots", l.id.clone(), "upsert", std.json.encode(l))
+                    break
+                }
+            }
             s.error_banner = move rep
             persist_all(mut s, mut cmds)
             cmds.haptic(.Warning)
@@ -1107,9 +1550,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             if move pending is .Some(st) {
                 let nm = st.name.clone()
                 let sid = st.id.clone()
+                let st_json = std.json.encode(st)
                 s.ledger.structures.push(move st)
-                s.selected_structure_id = move sid
+                s.selected_structure_id = sid.clone()
+                record_outbox_mutation(mut s, "structures", sid, "upsert", st_json)
                 s.status_banner = "HITL Approved: Committed $nm to relational SQLite & GIS"
+                s.error_banner = ""
                 persist_all(mut s, mut cmds)
                 cmds.haptic(.Success)
             }
@@ -1169,7 +1615,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .AddCsaSku => {
             let kind = if s.mode is .Agritourism { "tour_slot" } else { "csa_share" }
             match agri_core.add_csa_item(mut s.ledger, s.new_sku_title, kind, s.mode, 15, 2200, "2026-06-07") {
-                .Ok(m) => { s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success) }
+                .Ok(m) => {
+                    if !s.ledger.csa.is_empty() {
+                        let it = s.ledger.csa[s.ledger.csa.len() - 1].clone()
+                        record_outbox_mutation(mut s, "csa_items", it.id.clone(), "upsert", std.json.encode(it))
+                    }
+                    s.status_banner = move m; s.error_banner = ""; persist_all(mut s, mut cmds); cmds.haptic(.Success)
+                }
                 .Err(e) => { s.error_banner = move e }
             }
         }
@@ -1452,6 +1904,466 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             cmds.haptic(.Success)
         }
         .CancelDialog => ()
+
+        // --- WORKSPACE 1 THEME, DASHBOARD & 11 QUICK-FORM ACTIONS ---
+        .CycleTheme => {
+            if !s.dark && !s.sunlight {
+                s.sunlight = true
+                s.dark = false
+                s.status_banner = "Theme: Sunlight High-Contrast (Outdoor Field)"
+            } else if !s.dark && s.sunlight {
+                s.sunlight = false
+                s.dark = true
+                s.status_banner = "Theme: AMOLED Dark (#000000 Battery Saver)"
+            } else {
+                s.dark = false
+                s.sunlight = false
+                s.status_banner = "Theme: Daylight"
+            }
+            cmds.haptic(.Select)
+        }
+        .SetTheme(tm) => {
+            match tm {
+                .Daylight => { s.dark = false; s.sunlight = false }
+                .Sunlight => { s.dark = false; s.sunlight = true }
+                .AmoledDark => { s.dark = true; s.sunlight = false }
+            }
+            cmds.haptic(.Select)
+        }
+        .SetQaCategory(cat) => {
+            s.qa_category = cat
+            cmds.haptic(.Select)
+        }
+        .ToggleAdvancedOps => {
+            s.show_advanced_ops = !s.show_advanced_ops
+            cmds.haptic(.Select)
+        }
+        .OpenQuickForm(qa) => {
+            prepare_quick_form(mut s, qa)
+            cmds.haptic(.Select)
+        }
+        .OpenHarvestForBed(bed_id) => {
+            s.qf_harvest_bed = move bed_id
+            prepare_quick_form(mut s, .Harvest)
+            cmds.haptic(.Select)
+        }
+        .OpenVetForAnimal(animal_id) => {
+            s.qf_animal_id = move animal_id
+            prepare_quick_form(mut s, .VetTreatment)
+            cmds.haptic(.Select)
+        }
+        .OpenFlushForLot(lot_id) => {
+            s.qf_lot_id = lot_id.clone()
+            s.selected_lot_id = move lot_id
+            prepare_quick_form(mut s, .Flush)
+            cmds.haptic(.Select)
+        }
+        .OpenCsaForItem(item_id) => {
+            s.qf_csa_id = move item_id
+            prepare_quick_form(mut s, .CsaSale)
+            cmds.haptic(.Select)
+        }
+        .OpenTourForItem(item_id) => {
+            s.qf_tour_id = move item_id
+            s.qf_tour_create = false
+            prepare_quick_form(mut s, .TourSlot)
+            cmds.haptic(.Select)
+        }
+        .InspectLotOnDag(lot_id) => {
+            s.selected_lot_id = move lot_id
+            s.tab = .Dag
+            s.active_qf = .None
+            cmds.haptic(.Select)
+        }
+        .CloseQuickForm => {
+            s.active_qf = .None
+            cmds.blur()
+            cmds.haptic(.Select)
+        }
+
+        // QF1: Spray
+        .QfSetSprayBed(id) => { s.qf_spray_bed = move id; cmds.haptic(.Select) }
+        .QfSetSprayProduct(p) => { s.qf_spray_product = move p }
+        .QfSetSprayReiDays(d) => { s.qf_spray_rei_days = if d < 1 { 1 } else { d }; cmds.haptic(.Select) }
+        .QfSetSprayPhiDays(d) => { s.qf_spray_phi_days = if d < 1 { 1 } else { d }; cmds.haptic(.Select) }
+        .QfSetSprayNotes(n) => { s.qf_spray_notes = move n }
+        .SubmitQfSpray => {
+            let rei_until = add_iso_days(s.ledger.today, s.qf_spray_rei_days)
+            let phi_until = add_iso_days(s.ledger.today, s.qf_spray_phi_days)
+            let lat = s.cursor_lat
+            let lon = s.cursor_lon
+            for b in s.ledger.beds {
+                if b.id == s.qf_spray_bed {
+                    lat = b.lat
+                    lon = b.lon
+                    break
+                }
+            }
+            match agri_core.log_spray_lockout(mut s.ledger, s.qf_spray_bed, s.qf_spray_product, rei_until, phi_until, lat, lon, s.qf_spray_notes) {
+                .Ok(m) => {
+                    if !s.ledger.lockouts.is_empty() {
+                        let lk = s.ledger.lockouts[s.ledger.lockouts.len() - 1].clone()
+                        record_outbox_mutation(mut s, "spray_lockouts", lk.id.clone(), "upsert", std.json.encode(lk))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Warning)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF2: Harvest
+        .QfSetHarvestBed(id) => {
+            s.qf_harvest_bed = id.clone()
+            s.qf_harvest_crop = crop_for_bed(s.ledger, id)
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .QfSetHarvestCrop(c) => { s.qf_harvest_crop = move c }
+        .QfSetHarvestDate(d) => { s.qf_harvest_date = move d; s.error_banner = "" }
+        .QfSetHarvestQty(q) => { s.qf_harvest_qty = move q }
+        .QfStepHarvestQty(delta) => {
+            let cur = std.num.parse_f64(s.qf_harvest_qty) catch { _ => 10.0 }
+            let next = cur + delta
+            let clamped = if next < 0.5 { 0.5 } else { next }
+            s.qf_harvest_qty = fmt_dec1(clamped)
+            cmds.haptic(.Select)
+        }
+        .SubmitQfHarvest => {
+            let qty = std.num.parse_f64(s.qf_harvest_qty) catch { _ => 0.0 }
+            if qty <= 0.0 {
+                s.error_banner = "ERR: harvest quantity must be > 0 kg"
+                cmds.haptic(.Error)
+                return
+            }
+            match agri_core.log_harvest_checked(mut s.ledger, s.qf_harvest_bed, s.qf_harvest_date, s.qf_harvest_crop, qty) {
+                .Ok(m) => {
+                    if !s.ledger.field_logs.is_empty() {
+                        let fl = s.ledger.field_logs[s.ledger.field_logs.len() - 1].clone()
+                        record_outbox_mutation(mut s, "field_logs", fl.id.clone(), "upsert", std.json.encode(fl))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF3: Weight
+        .QfSetAnimal(id) => {
+            s.qf_animal_id = id.clone()
+            for a in s.ledger.animals {
+                if a.id == id {
+                    s.qf_weight_kg = fmt_dec1(a.weight2_kg)
+                    break
+                }
+            }
+            cmds.haptic(.Select)
+        }
+        .QfSetWeightKg(w) => { s.qf_weight_kg = move w }
+        .QfStepWeightKg(delta) => {
+            let cur = std.num.parse_f64(s.qf_weight_kg) catch { _ => 250.0 }
+            let next = cur + delta
+            let clamped = if next < 0.5 { 0.5 } else { next }
+            s.qf_weight_kg = fmt_dec1(clamped)
+            cmds.haptic(.Select)
+        }
+        .QfSetWeightDays(d) => { s.qf_weight_days = if d < 1 { 1 } else { d }; cmds.haptic(.Select) }
+        .SubmitQfWeight => {
+            let w = std.num.parse_f64(s.qf_weight_kg) catch { _ => 0.0 }
+            let days = s.qf_weight_days.to_f64()
+            match agri_core.log_animal_weight(mut s.ledger, s.qf_animal_id, w, days) {
+                .Ok(m) => {
+                    for a in s.ledger.animals {
+                        if a.id == s.qf_animal_id {
+                            record_outbox_mutation(mut s, "animals", a.id.clone(), "upsert", std.json.encode(a))
+                            break
+                        }
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF4: Paddock Move
+        .QfSetPaddockTo(p) => { s.qf_paddock_to = move p }
+        .SubmitQfPaddockMove => {
+            if s.qf_paddock_to.trim().len() == 0 {
+                s.error_banner = "ERR: target paddock name is required"
+                cmds.haptic(.Error)
+                return
+            }
+            match agri_core.log_paddock_move(mut s.ledger, s.qf_animal_id, s.qf_paddock_to.trim()) {
+                .Ok(m) => {
+                    if !s.ledger.paddock_moves.is_empty() {
+                        let pm = s.ledger.paddock_moves[s.ledger.paddock_moves.len() - 1].clone()
+                        record_outbox_mutation(mut s, "paddock_moves", pm.id.clone(), "upsert", std.json.encode(pm))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF5: Vet Treatment (HITL)
+        .QfSetVetMed(m) => { s.qf_vet_med = move m }
+        .QfSetVetBatch(b) => { s.qf_vet_batch = move b }
+        .QfSetVetDays(d) => { s.qf_vet_days = if d < 1 { 1 } else { d }; cmds.haptic(.Select) }
+        .AskSubmitQfVet => {
+            let end_date = add_iso_days(s.ledger.today, s.qf_vet_days)
+            let aname = s.qf_animal_id.clone()
+            for a in s.ledger.animals {
+                if a.id == s.qf_animal_id { aname = a.name.clone(); break }
+            }
+            cmds.ask("HITL: Vet Treatment", "Record ${s.qf_vet_med} (batch ${s.qf_vet_batch}) on $aname with ${s.qf_vet_days}d withdrawal lock until after $end_date?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Approve Write", msg: .ConfirmSubmitQfVet, danger: true }
+            ])
+        }
+        .ConfirmSubmitQfVet => {
+            let end_date = add_iso_days(s.ledger.today, s.qf_vet_days)
+            let wdays = if s.qf_vet_days > 0 { s.qf_vet_days.to_u64() } else { 1u64 }
+            match agri_core.record_vet_treatment(mut s.ledger, s.qf_animal_id, s.qf_vet_med, s.qf_vet_batch, wdays, end_date) {
+                .Ok(m) => {
+                    let _ = agri_core.append_audit_event(mut s.ledger, "operator", "record_vet_treatment", s.qf_animal_id, m)
+                    if !s.ledger.vets.is_empty() {
+                        let vt = s.ledger.vets[s.ledger.vets.len() - 1].clone()
+                        record_outbox_mutation(mut s, "vet_treatments", vt.id.clone(), "upsert", std.json.encode(vt))
+                    }
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF6: Flush
+        .QfSetLot(id) => {
+            s.qf_lot_id = id.clone()
+            s.selected_lot_id = move id
+            s.error_banner = ""
+            cmds.haptic(.Select)
+        }
+        .QfSetFlushKg(k) => { s.qf_flush_kg = move k }
+        .QfStepFlushKg(delta) => {
+            let cur = std.num.parse_f64(s.qf_flush_kg) catch { _ => 0.35 }
+            let next = cur + delta
+            let clamped = if next < 0.05 { 0.05 } else { next }
+            s.qf_flush_kg = fmt_dec2(clamped)
+            cmds.haptic(.Select)
+        }
+        .SubmitQfFlush => {
+            let kg = std.num.parse_f64(s.qf_flush_kg) catch { _ => 0.0 }
+            if kg <= 0.0 {
+                s.error_banner = "ERR: flush harvest weight must be > 0 kg"
+                cmds.haptic(.Error)
+                return
+            }
+            for i in 0..s.ledger.lots.len() {
+                if s.ledger.lots[i].id == s.qf_lot_id {
+                    let h = s.ledger.lots[i].health.clone()
+                    if h == "contaminated" || h == "quarantined" {
+                        s.error_banner = "FLUSH BLOCKED: Lot ${s.ledger.lots[i].tlc} is $h — cannot harvest flush"
+                        cmds.haptic(.Error)
+                        return
+                    }
+                    s.ledger.lots[i].fresh_harvest_kg += kg
+                    s.ledger.lots[i].flushes += 1
+                    let updated = s.ledger.lots[i].clone()
+                    let be = agri_core.compute_be_pct(updated.fresh_harvest_kg, updated.dry_substrate_kg)
+                    record_outbox_mutation(mut s, "lots", updated.id.clone(), "upsert", std.json.encode(updated))
+                    s.status_banner = "Flush +${fmt_dec2(kg)}kg on ${updated.tlc} -> BE=${fmt_dec1(be)}%"
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                    return
+                }
+            }
+            s.error_banner = "ERR: lot ${s.qf_lot_id} not found"
+            cmds.haptic(.Error)
+        }
+
+        // QF7: Contamination (HITL)
+        .AskSubmitQfContamination => {
+            let tlc = s.qf_lot_id.clone()
+            for l in s.ledger.lots {
+                if l.id == s.qf_lot_id { tlc = l.tlc.clone(); break }
+            }
+            cmds.ask("HITL: Flag Contamination", "Mark $tlc (${s.qf_lot_id}) contaminated, quarantine downstream lots, and flag siblings suspect?", [
+                native.Choice<Msg> { label: "Cancel", msg: .CancelDialog, cancel: true }
+                native.Choice<Msg> { label: "Flag & Trace", msg: .ConfirmSubmitQfContamination, danger: true }
+            ])
+        }
+        .ConfirmSubmitQfContamination => {
+            let rep = agri_core.flag_contamination(mut s.ledger, s.qf_lot_id)
+            let _ = agri_core.append_audit_event(mut s.ledger, "operator", "flag_contamination", s.qf_lot_id, rep)
+            for l in s.ledger.lots {
+                if l.id == s.qf_lot_id {
+                    record_outbox_mutation(mut s, "lots", l.id.clone(), "upsert", std.json.encode(l))
+                    break
+                }
+            }
+            s.selected_lot_id = s.qf_lot_id.clone()
+            s.error_banner = move rep
+            s.active_qf = .None
+            cmds.blur()
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Warning)
+        }
+
+        // QF8: Field Note
+        .QfSetNoteTag(tag) => { s.qf_note_tag = move tag; cmds.haptic(.Select) }
+        .QfSetNoteText(t) => { s.qf_note_text = move t }
+        .SubmitQfFieldNote => {
+            let body = s.qf_note_text.trim().clone()
+            if body.len() == 0 {
+                s.error_banner = "ERR: enter field note text before saving"
+                cmds.haptic(.Error)
+                return
+            }
+            let full_note = if s.qf_note_tag.trim().len() > 0 { "${s.qf_note_tag.trim()} $body" } else { move body }
+            let fl_id = agri_core.next_uuid_v7(mut s.ledger, "fl")
+            let fl = agri_core.FieldLog { id: fl_id.clone(), mode: s.mode, created_at: s.ledger.today.clone(), note: move full_note }
+            let fl_json = std.json.encode(fl)
+            s.ledger.field_logs.push(move fl)
+            record_outbox_mutation(mut s, "field_logs", fl_id, "upsert", fl_json)
+            s.qf_note_text = ""
+            s.status_banner = "Field note saved & queued for sync"
+            s.error_banner = ""
+            s.active_qf = .None
+            cmds.blur()
+            persist_all(mut s, mut cmds)
+            cmds.haptic(.Success)
+        }
+
+        // QF9: CSA Sale
+        .QfSetCsaItem(id) => { s.qf_csa_id = move id; s.error_banner = ""; cmds.haptic(.Select) }
+        .QfSetCsaMember(m) => { s.qf_csa_member = move m }
+        .QfStepCsaQty(delta) => {
+            let cur = s.qf_csa_qty.to_i64() + delta
+            s.qf_csa_qty = if cur < 1 { 1u64 } else { cur.to_u64() }
+            cmds.haptic(.Select)
+        }
+        .SubmitQfCsaSale => {
+            sync_wall_clock(mut s, cmds)
+            let member = if s.qf_csa_member.trim().len() > 0 { s.qf_csa_member.trim().clone() } else { "Walk-In Member" }
+            let qty = if s.qf_csa_qty < 1 { 1u64 } else { s.qf_csa_qty }
+            match agri_core.reserve_csa_with_hold(mut s.ledger, s.qf_csa_id.clone(), member.clone(), qty) {
+                .Ok(m) => {
+                    let sync_payload = agri_core.CsaReserveSyncPayload { item_id: s.qf_csa_id.clone(), member, qty }
+                    record_outbox_mutation(mut s, "csa_reserve", s.qf_csa_id.clone(), "upsert", std.json.encode(sync_payload))
+                    s.status_banner = move m
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    persist_all(mut s, mut cmds)
+                    cmds.haptic(.Success)
+                }
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+            }
+        }
+
+        // QF10: Tour Slot (Book Guest OR Create New Tour Slot)
+        .QfSetTourCreate(v) => { s.qf_tour_create = v; s.error_banner = ""; cmds.haptic(.Select) }
+        .QfSetTourItem(id) => { s.qf_tour_id = move id; s.error_banner = ""; cmds.haptic(.Select) }
+        .QfSetTourGuest(g) => { s.qf_tour_guest = move g }
+        .QfStepTourGuests(delta) => {
+            let cur = s.qf_tour_guests.to_i64() + delta
+            s.qf_tour_guests = if cur < 1 { 1u64 } else { cur.to_u64() }
+            cmds.haptic(.Select)
+        }
+        .QfSetTourNewTitle(t) => { s.qf_tour_new_title = move t }
+        .QfSetTourNewCap(c) => { s.qf_tour_new_cap = if c < 1 { 1u64 } else { c }; cmds.haptic(.Select) }
+        .QfSetTourNewPrice(p) => { s.qf_tour_new_price = p; cmds.haptic(.Select) }
+        .QfSetTourNewCutoff(d) => { s.qf_tour_new_cutoff = move d }
+        .SubmitQfTourSlot => {
+            if !s.qf_tour_create {
+                sync_wall_clock(mut s, cmds)
+                let guest = if s.qf_tour_guest.trim().len() > 0 { s.qf_tour_guest.trim().clone() } else { "Walk-In Guest" }
+                let qty = if s.qf_tour_guests < 1 { 1u64 } else { s.qf_tour_guests }
+                match agri_core.reserve_csa_with_hold(mut s.ledger, s.qf_tour_id.clone(), guest.clone(), qty) {
+                    .Ok(m) => {
+                        let sync_payload = agri_core.CsaReserveSyncPayload { item_id: s.qf_tour_id.clone(), member: guest, qty }
+                        record_outbox_mutation(mut s, "csa_reserve", s.qf_tour_id.clone(), "upsert", std.json.encode(sync_payload))
+                        s.status_banner = move m
+                        s.error_banner = ""
+                        s.active_qf = .None
+                        cmds.blur()
+                        persist_all(mut s, mut cmds)
+                        cmds.haptic(.Success)
+                    }
+                    .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                }
+            } else {
+                let price_cents = s.qf_tour_new_price * 100u64
+                match agri_core.add_csa_item(mut s.ledger, s.qf_tour_new_title, "tour_slot", .Agritourism, s.qf_tour_new_cap, price_cents, s.qf_tour_new_cutoff) {
+                    .Ok(m) => {
+                        if !s.ledger.csa.is_empty() {
+                            let it = s.ledger.csa[s.ledger.csa.len() - 1].clone()
+                            s.qf_tour_id = it.id.clone()
+                            record_outbox_mutation(mut s, "csa_items", it.id.clone(), "upsert", std.json.encode(it))
+                        }
+                        s.status_banner = move m
+                        s.error_banner = ""
+                        s.active_qf = .None
+                        cmds.blur()
+                        persist_all(mut s, mut cmds)
+                        cmds.haptic(.Success)
+                    }
+                    .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                }
+            }
+        }
+
+        // QF11: Structure Plan (HITL -> ConfirmCommitStructure)
+        .QfSetStructPreset(p) => { s.struct_prompt = move p; s.error_banner = ""; cmds.haptic(.Select) }
+        .QfSetStructAdaGrade(g) => { s.struct_ada_grade = move g; s.error_banner = ""; cmds.haptic(.Select) }
+        .SubmitQfStructurePlan => {
+            match agri_core.check_biosecurity_buffers(s.ledger, s.mode, s.cursor_lat, s.cursor_lon) {
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error); return }
+                .Ok(_) => ()
+            }
+            let grade = std.num.parse_f64(s.struct_ada_grade) catch { _ => 4.8 }
+            match agri_core.plan_structure_checked(s.ledger, s.struct_prompt, s.mode, s.cursor_lat, s.cursor_lon, grade) {
+                .Err(e) => { s.error_banner = move e; cmds.haptic(.Error) }
+                .Ok(prop) => {
+                    let sum = "${prop.name} (${prop.length_m}m x ${prop.width_m}m = ${prop.footprint_m2}m2, ${prop.rainwater_l_yr} L/yr rain) at (${s.cursor_lat}, ${s.cursor_lon}). Commit to SQLite?"
+                    s.pending_structure = .Some(move prop)
+                    s.error_banner = ""
+                    s.active_qf = .None
+                    cmds.blur()
+                    cmds.ask("HITL: Approve Structure", sum, [
+                        native.Choice<Msg> { label: "Reject", msg: .RejectCommitStructure, cancel: true }
+                        native.Choice<Msg> { label: "Approve Placement", msg: .ConfirmCommitStructure }
+                    ])
+                }
+            }
+        }
     }
 }
 
@@ -1468,32 +2380,115 @@ struct Palette {
     accent: native.Color
     danger: native.Color
     warn: native.Color
+    ok: native.Color
+    border_w: f32
 }
 
 priv fn palette(s: State) -> Palette {
-    let accent = if s.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
     if s.dark {
-        Palette { bg: native.rgb(0x000000), card: native.rgb(0x0d120f), card_alt: native.rgb(0x162019), ink: native.rgb(0xf1f8f2), muted: native.rgb(0x9eb3a3), border: native.rgb(0x26352a), accent, danger: native.rgb(0xef5350), warn: native.rgb(0xf59e0b) }
+        let accent = if s.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x2e7d32) }
+        Palette {
+            bg: native.rgb(0x000000),
+            card: native.rgb(0x0d120f),
+            card_alt: native.rgb(0x162019),
+            ink: native.rgb(0xf1f8f2),
+            muted: native.rgb(0x9eb3a3),
+            border: native.rgb(0x26352a),
+            accent,
+            danger: native.rgb(0xef5350),
+            warn: native.rgb(0xf59e0b),
+            ok: native.rgb(0x22c55e),
+            border_w: 1.0
+        }
+    } else if s.sunlight {
+        let accent = if s.mode is .Agritourism { native.rgb(0x9a3412) } else { native.rgb(0x004d00) }
+        Palette {
+            bg: native.rgb(0xffffff),
+            card: native.rgb(0xffffff),
+            card_alt: native.rgb(0xf0f4f0),
+            ink: native.rgb(0x000000),
+            muted: native.rgb(0x1a1a1a),
+            border: native.rgb(0x000000),
+            accent,
+            danger: native.rgb(0xb71c1c),
+            warn: native.rgb(0xb45309),
+            ok: native.rgb(0x004d00),
+            border_w: 2.0
+        }
     } else {
-        Palette { bg: native.rgb(0xf4f6f4), card: native.rgb(0xffffff), card_alt: native.rgb(0xebf0ec), ink: native.rgb(0x111b13), muted: native.rgb(0x455a4a), border: native.rgb(0xc8d6cb), accent, danger: native.rgb(0xb71c1c), warn: native.rgb(0xb45309) }
+        let accent = if s.mode is .Agritourism { native.rgb(0xd97706) } else { native.rgb(0x1b5e20) }
+        Palette {
+            bg: native.rgb(0xf4f6f4),
+            card: native.rgb(0xffffff),
+            card_alt: native.rgb(0xebf0ec),
+            ink: native.rgb(0x111b13),
+            muted: native.rgb(0x455a4a),
+            border: native.rgb(0xc8d6cb),
+            accent,
+            danger: native.rgb(0xb71c1c),
+            warn: native.rgb(0xb45309),
+            ok: native.rgb(0x1b5e20),
+            border_w: 1.0
+        }
     }
 }
 
 priv fn draw_card(mut v: native.View<Msg>, id: str, pal: Palette, body: |mut native.View<Msg>|) {
-    v.col(id, native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, radius: 12.0, padding: 12.0, gap: 8.0 }, body)
+    v.col(id, native.Style { background: pal.card, border_color: pal.border, border_width: pal.border_w, radius: 14.0, padding: 12.0, gap: 8.0 }, body)
 }
 
 priv fn draw_button(mut v: native.View<Msg>, id: str, label: str, bg: native.Color, fg: native.Color, move msg: Msg) {
-    v.button(id, label, move msg, native.Style { background: bg, color: fg, font_size: 12.0, weight: .Bold, radius: 9.0, padding_x: 10.0, padding_y: 8.0, min_height: 44.0 })
+    v.button(id, label, move msg, native.Style {
+        background: bg,
+        color: fg,
+        font_size: 13.5,
+        weight: .Bold,
+        radius: 10.0,
+        padding_x: 12.0,
+        padding_y: 10.0,
+        min_height: 48.0,
+        press_opacity: 0.78,
+        press_scale: 0.98,
+        press_area: 4.0
+    })
+}
+
+priv fn draw_chip(mut v: native.View<Msg>, id: str, label: str, selected: bool, pal: Palette, move msg: Msg) {
+    let bg = if selected { pal.accent } else { pal.card_alt }
+    let fg = if selected { native.WHITE } else { pal.ink }
+    v.button(id, label, move msg, native.Style {
+        background: bg,
+        color: fg,
+        border_color: if selected { pal.accent } else { pal.border },
+        border_width: pal.border_w,
+        font_size: 13.0,
+        weight: .Bold,
+        radius: 22.0,
+        padding_x: 14.0,
+        padding_y: 10.0,
+        min_height: 48.0,
+        press_opacity: 0.78,
+        press_scale: 0.97,
+        press_area: 4.0
+    })
 }
 
 priv fn draw_input(mut v: native.View<Msg>, id: str, value: str, placeholder: str, pal: Palette, width_fixed: f32, send: |move str| -> Msg) {
     let st = if width_fixed > 0.0 {
-        native.Style { width: width_fixed, background: pal.card_alt, color: pal.ink, radius: 8.0, padding: 8.0, min_height: 44.0, font_size: 13.0 }
+        native.Style { width: width_fixed, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, min_height: 48.0, font_size: 14.0 }
     } else {
-        native.Style { flex: 1.0, background: pal.card_alt, color: pal.ink, radius: 8.0, padding: 8.0, min_height: 44.0, font_size: 13.0 }
+        native.Style { flex: 1.0, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, min_height: 48.0, font_size: 14.0 }
     }
-    v.field(id, value, native.Field { placeholder: placeholder.clone() }, st, send)
+    v.field(id, value, native.Field { placeholder: placeholder.clone(), return_key: .Done }, st, send)
+}
+
+priv fn draw_num_input(mut v: native.View<Msg>, id: str, value: str, placeholder: str, pal: Palette, width_fixed: f32, send: |move str| -> Msg) {
+    let st = if width_fixed > 0.0 {
+        native.Style { width: width_fixed, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, min_height: 48.0, font_size: 15.0, weight: .Bold, tabular: true, text_align: .Center }
+    } else {
+        native.Style { flex: 1.0, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, min_height: 48.0, font_size: 15.0, weight: .Bold, tabular: true, text_align: .Center }
+    }
+    v.field(id, value, native.Field { placeholder: placeholder.clone(), keyboard: .Decimal, return_key: .Done }, st, send)
 }
 
 priv fn draw_dag_svg(mut v: native.View<Msg>, s: State, pal: Palette) {
@@ -1578,13 +2573,13 @@ priv fn draw_interactive_map_svg(mut v: native.View<Msg>, s: State, pal: Palette
 // ---------- ADAPTIVE VIEW COMPONENTS ----------
 
 priv fn draw_header(mut r: native.View<Msg>, s: State, pal: Palette) {
-    r.col("header", native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, padding_x: 12.0, padding_y: 8.0, gap: 6.0 }) { mut h =>
+    r.col("header", native.Style { background: pal.card, border_color: pal.border, border_width: pal.border_w, padding_x: 12.0, padding_y: 8.0, gap: 6.0 }) { mut h =>
         h.row("top", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut tr =>
             tr.col("brand", native.Style { flex: 1.0, gap: 2.0 }) { mut br =>
-                br.text("t", "AgriOS Blood Native", native.Style { color: pal.ink, font_size: 15.0, weight: .Bold })
-                let db_tag = if s.sql_ready { "28-Table SQLite LIVE" } else { "Booting SQLite..." }
-                let llm_tag = if s.llama_loaded { "ARM64 GGUF ON" } else { "BYOK/Offline" }
-                br.text("sub", "$db_tag · $llm_tag · ${s.ledger.today}", native.Style { color: pal.muted, font_size: 10.5 })
+                br.text("t", "AgriOS Field OS", native.Style { color: pal.ink, font_size: 16.0, weight: .Bold })
+                let db_tag = if s.sql_ready { "SQLite LIVE" } else { "Booting DB..." }
+                let llm_tag = if s.llama_loaded { "GGUF ON" } else { "Offline" }
+                br.text("sub", "$db_tag · $llm_tag · ${s.ledger.today}", native.Style { color: pal.muted, font_size: 11.5 })
             }
             tr.row("toggles", native.Style { gap: 4.0, align: .Center }) { mut tg =>
                 let p_bg = if s.mode is .Production { pal.accent } else { pal.card_alt }
@@ -1593,51 +2588,110 @@ priv fn draw_header(mut r: native.View<Msg>, s: State, pal: Palette) {
                 let a_fg = if s.mode is .Agritourism { native.WHITE } else { pal.ink }
                 draw_button(mut tg, "m_p", "Prod", p_bg, p_fg, .SetMode(.Production))
                 draw_button(mut tg, "m_a", "Agri", a_bg, a_fg, .SetMode(.Agritourism))
-                draw_button(mut tg, "dk", if s.dark { "Day" } else { "Dark" }, pal.card_alt, pal.ink, .ToggleDark(!s.dark))
+                let th_lbl = match active_theme(s) {
+                    .Daylight => "Day"
+                    .Sunlight => "Sun HC"
+                    .AmoledDark => "AMOLED"
+                }
+                draw_button(mut tg, "dk", th_lbl, pal.card_alt, pal.ink, .CycleTheme)
             }
         }
-        if s.error_banner.len() > 0 {
-            h.row("eb", native.Style { background: pal.danger, radius: 8.0, padding: 7.0 }) { mut b =>
-                b.text("t", s.error_banner, native.Style { color: native.WHITE, font_size: 11.0, weight: .Bold })
+        if s.error_banner.len() > 0 && s.active_qf is .None {
+            h.row("eb", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut b =>
+                b.text("t", s.error_banner, native.Style { color: native.WHITE, font_size: 12.5, weight: .Bold })
             }
         } else if s.status_banner.len() > 0 {
-            h.row("sb", native.Style { background: pal.card_alt, border_color: pal.accent, border_width: 1.0, radius: 8.0, padding: 7.0 }) { mut b =>
-                b.text("t", s.status_banner, native.Style { color: pal.ink, font_size: 11.0 })
+            h.row("sb", native.Style { background: pal.card_alt, border_left: 4.0, border_color: pal.accent, radius: 10.0, padding: 9.0 }) { mut b =>
+                b.text("t", s.status_banner, native.Style { color: pal.ink, font_size: 12.5, weight: .Medium })
             }
         }
     }
 }
 
 priv fn draw_nav_bar(mut r: native.View<Msg>, s: State, pal: Palette) {
-    r.row("nav", native.Style { background: pal.card, border_color: pal.border, border_width: 1.0, padding_x: 6.0, padding_y: 6.0, gap: 4.0 }) { mut nav =>
+    let lock_cnt = count_total_lockouts(s)
+    let out_cnt = s.ledger.outbox.len()
+    let home_lbl = if lock_cnt > 0 { "Home ($lock_cnt)" } else { "Home" }
+    let sync_lbl = if out_cnt > 0 { "Sync ($out_cnt)" } else { "Sync" }
+    r.row("nav", native.Style { background: pal.card, border_top: pal.border_w, border_color: pal.border, padding_x: 6.0, padding_y: 6.0, gap: 4.0 }) { mut nav =>
         let tabs: Vec<(str, str, Tab)> = [
-            ("ops", "Ops", .Ops)
+            ("ops", home_lbl.clone(), .Ops)
             ("dag", "DAG", .Dag)
             ("map", "3D/GIS", .Map3D)
             ("csa", "CSA", .Csa)
             ("ag", "Agent", .Agent)
-            ("cfg", "Sync/Cfg", .Config)
+            ("cfg", sync_lbl.clone(), .Config)
         ]
         for item in tabs {
             let active = s.tab == item.2
-            nav.button(item.0, item.1, .SetTab(item.2), native.Style { flex: 1.0, min_height: 44.0, background: if active { pal.accent } else { pal.card_alt }, color: if active { native.WHITE } else { pal.ink }, font_size: 11.0, weight: .Bold, radius: 8.0, padding_y: 9.0 })
+            let alert_border = if !active && item.2 == .Ops && lock_cnt > 0 {
+                pal.danger
+            } else if !active && item.2 == .Config && out_cnt > 0 {
+                pal.warn
+            } else if active {
+                pal.accent
+            } else {
+                pal.border
+            }
+            let bw = if !active && ((item.2 == .Ops && lock_cnt > 0) || (item.2 == .Config && out_cnt > 0)) { 2.0 } else { pal.border_w }
+            nav.button(item.0, item.1, .SetTab(item.2), native.Style {
+                flex: 1.0,
+                min_height: 52.0,
+                background: if active { pal.accent } else { pal.card_alt },
+                color: if active { native.WHITE } else { pal.ink },
+                border_color: alert_border,
+                border_width: bw,
+                font_size: 11.5,
+                weight: .Bold,
+                radius: 10.0,
+                padding_y: 10.0,
+                press_opacity: 0.78,
+                press_area: 4.0
+            })
         }
     }
 }
 
 priv fn draw_nav_rail(mut r: native.View<Msg>, s: State, pal: Palette) {
-    r.col("rail", native.Style { width: 74.0, background: pal.card, border_color: pal.border, border_width: 1.0, padding_x: 5.0, padding_y: 8.0, gap: 6.0 }) { mut rail =>
+    let lock_cnt = count_total_lockouts(s)
+    let out_cnt = s.ledger.outbox.len()
+    let home_lbl = if lock_cnt > 0 { "Home($lock_cnt)" } else { "Home" }
+    let sync_lbl = if out_cnt > 0 { "Sync($out_cnt)" } else { "Sync" }
+    r.col("rail", native.Style { width: 84.0, background: pal.card, border_right: pal.border_w, border_color: pal.border, padding_x: 6.0, padding_y: 8.0, gap: 6.0 }) { mut rail =>
         let tabs: Vec<(str, str, Tab)> = [
-            ("ops", "Ops", .Ops)
+            ("ops", home_lbl.clone(), .Ops)
             ("dag", "DAG", .Dag)
             ("map", "3D/GIS", .Map3D)
             ("csa", "CSA", .Csa)
             ("ag", "Agent", .Agent)
-            ("cfg", "Sync", .Config)
+            ("cfg", sync_lbl.clone(), .Config)
         ]
         for item in tabs {
             let active = s.tab == item.2
-            rail.button(item.0, item.1, .SetTab(item.2), native.Style { width_pct: 100.0, min_height: 44.0, background: if active { pal.accent } else { pal.card_alt }, color: if active { native.WHITE } else { pal.ink }, font_size: 11.0, weight: .Bold, radius: 8.0, padding_y: 8.0 })
+            let alert_border = if !active && item.2 == .Ops && lock_cnt > 0 {
+                pal.danger
+            } else if !active && item.2 == .Config && out_cnt > 0 {
+                pal.warn
+            } else if active {
+                pal.accent
+            } else {
+                pal.border
+            }
+            let bw = if !active && ((item.2 == .Ops && lock_cnt > 0) || (item.2 == .Config && out_cnt > 0)) { 2.0 } else { pal.border_w }
+            rail.button(item.0, item.1, .SetTab(item.2), native.Style {
+                width_pct: 100.0,
+                min_height: 48.0,
+                background: if active { pal.accent } else { pal.card_alt },
+                color: if active { native.WHITE } else { pal.ink },
+                border_color: alert_border,
+                border_width: bw,
+                font_size: 11.5,
+                weight: .Bold,
+                radius: 10.0,
+                padding_y: 8.0,
+                press_opacity: 0.78,
+                press_area: 4.0
+            })
         }
     }
 }
@@ -1781,116 +2835,961 @@ priv fn draw_agent_messages_card(mut sc: native.View<Msg>, s: State, pal: Palett
     }
 }
 
+// ---------- WORKSPACE 1: PHONE-FIRST FIELD DASHBOARD ----------
+
+priv fn draw_ops_status_bar(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    let mode_lbl = if s.mode is .Agritourism { "AGRITOURISM" } else { "PRODUCTION" }
+    let th_lbl = match active_theme(s) {
+        .Daylight => "Daylight"
+        .Sunlight => "Sunlight HC"
+        .AmoledDark => "AMOLED"
+    }
+    let out_n = s.ledger.outbox.len()
+    let conf_n = s.ledger.conflicts.len()
+    sc.row("ops_stat", native.Style { background: pal.card, border_color: pal.border, border_width: pal.border_w, radius: 12.0, padding_x: 12.0, padding_y: 8.0, justify: .Between, align: .Center, gap: 8.0 }) { mut rw =>
+        rw.col("st_info", native.Style { flex: 1.0, gap: 2.0 }) { mut col =>
+            col.text("m", "$mode_lbl · $th_lbl", native.Style { color: pal.accent, font_size: 12.5, weight: .Bold })
+            let sync_txt = if conf_n > 0 { "$out_n queued · $conf_n conflict(s)" } else if out_n > 0 { "$out_n delta(s) queued offline" } else { "SQLite synced · 0 pending" }
+            col.text("sy", sync_txt, native.Style { color: pal.muted, font_size: 11.5 })
+        }
+        if out_n > 0 || conf_n > 0 {
+            draw_button(mut rw, "st_sync", "Sync ($out_n)", pal.warn, native.WHITE, .SetTab(.Config))
+        } else {
+            draw_button(mut rw, "st_ql", "+ Quick Log", pal.accent, native.WHITE, .OpenQuickForm(.FieldNote))
+        }
+    }
+}
+
+priv fn draw_ops_lockout_deck(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    let total_locks = count_total_lockouts(s)
+    let low_csa = count_low_csa(s)
+    let holds_n = s.ledger.holds.len()
+    let conf_n = s.ledger.conflicts.len()
+    let bio_n: u64 = 0
+    for b in s.ledger.beds {
+        if b.biosecurity_restricted { bio_n += 1 }
+    }
+    let show_bio = s.mode is .Agritourism && bio_n > 0
+
+    draw_card(mut sc, "ops_locks", pal) { mut c =>
+        c.row("lh", native.Style { justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+            let h_col = if total_locks > 0 { pal.danger } else if low_csa > 0 || holds_n > 0 || conf_n > 0 || show_bio { pal.warn } else { pal.ok }
+            rw.text("t", "Compliance & Safety Lockouts ($total_locks)", native.Style { color: h_col, font_size: 14.5, weight: .Bold })
+            if total_locks > 0 {
+                rw.text("b", "ACTION REQ", native.Style { color: pal.danger, font_size: 11.0, weight: .Bold })
+            }
+        }
+
+        if total_locks == 0 && low_csa == 0 && holds_n == 0 && conf_n == 0 && !show_bio {
+            c.col("lk_clear", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pal.ok, radius: 10.0, padding: 12.0, gap: 3.0 }) { mut okc =>
+                okc.text("t", "ALL CLEAR — 0 active lockouts", native.Style { color: pal.ok, font_size: 14.0, weight: .Bold })
+                okc.text("s", "No active Spray PHI/REI, Vet Withdrawals, or Contaminated Lots.", native.Style { color: pal.muted, font_size: 12.0 })
+            }
+        }
+
+        // 1. Active Spray PHI / REI Lockouts (BOTH Production & Agritourism)
+        for lk in s.ledger.lockouts {
+            let phi_d = iso_days_between(s.ledger.today, lk.phi_until)
+            let rei_d = iso_days_between(s.ledger.today, lk.rei_until)
+            if phi_d > 0 || rei_d > 0 {
+                let rei_txt = if rei_d > 0 { "REI ${rei_d}d left (${lk.rei_until})" } else { "REI cleared" }
+                let phi_txt = if phi_d > 0 { "PHI LOCK · ${phi_d}d left" } else { "REI LOCK · ${rei_d}d left" }
+                let bid = lk.asset_id.clone()
+                c.col("lk_card_${lk.id}", native.Style {
+                    background: pal.card_alt,
+                    border_left: 5.0,
+                    border_color: pal.danger,
+                    radius: 10.0,
+                    padding: 11.0,
+                    gap: 3.0,
+                    min_height: 54.0,
+                    press_opacity: 0.78,
+                    press_scale: 0.99
+                }) { mut card =>
+                    card.on_press(.OpenHarvestForBed(bid.clone()))
+                    card.text("t", "[$phi_txt] ${lk.asset_name} (${lk.product})", native.Style { color: pal.danger, font_size: 13.5, weight: .Bold })
+                    card.text("s", "$rei_txt · PHI until ${lk.phi_until} · Tap to test harvest guard", native.Style { color: pal.ink, font_size: 12.0 })
+                }
+            }
+        }
+
+        // 2. Active Vet Withdrawal Lockouts (previously hidden!)
+        for vt in s.ledger.vets {
+            let wd_d = iso_days_between(s.ledger.today, vt.withdrawal_end_date)
+            if wd_d >= 0 {
+                let aid = vt.asset_id.clone()
+                c.col("vet_card_${vt.id}", native.Style {
+                    background: pal.card_alt,
+                    border_left: 5.0,
+                    border_color: pal.danger,
+                    radius: 10.0,
+                    padding: 11.0,
+                    gap: 3.0,
+                    min_height: 54.0,
+                    press_opacity: 0.78,
+                    press_scale: 0.99
+                }) { mut card =>
+                    card.on_press(.OpenVetForAnimal(aid.clone()))
+                    card.text("t", "[VET LOCK · ${wd_d}d left] ${vt.asset_name} (${vt.medicine})", native.Style { color: pal.danger, font_size: 13.5, weight: .Bold })
+                    card.text("s", "Sale/slaughter/merge blocked until after ${vt.withdrawal_end_date} · Batch ${vt.batch_id}", native.Style { color: pal.ink, font_size: 12.0 })
+                }
+            }
+        }
+
+        // 3. Contaminated / Quarantined / Suspect Lots
+        for lot in s.ledger.lots {
+            if lot.health != "clean" {
+                let lid = lot.id.clone()
+                let is_contam = lot.health == "contaminated"
+                let col = if is_contam { pal.danger } else { pal.warn }
+                c.col("lot_alert_${lot.id}", native.Style {
+                    background: pal.card_alt,
+                    border_left: 5.0,
+                    border_color: col,
+                    radius: 10.0,
+                    padding: 11.0,
+                    gap: 3.0,
+                    min_height: 52.0,
+                    press_opacity: 0.78
+                }) { mut card =>
+                    card.on_press(.InspectLotOnDag(lid.clone()))
+                    card.text("t", "[LOT ${lot.health}] ${lot.tlc} (${lot.stage})", native.Style { color: col, font_size: 13.5, weight: .Bold })
+                    card.text("s", "${lot.taxon} · Tap to trace upstream/downstream in DAG", native.Style { color: pal.ink, font_size: 12.0 })
+                }
+            }
+        }
+
+        // 4. Biosecurity 30m Exclusion Zones (highlighted in Agritourism)
+        if show_bio {
+            for b in s.ledger.beds {
+                if b.biosecurity_restricted {
+                    c.col("bio_alert_${b.id}", native.Style {
+                        background: pal.card_alt,
+                        border_left: 5.0,
+                        border_color: pal.warn,
+                        radius: 10.0,
+                        padding: 10.0,
+                        gap: 2.0,
+                        min_height: 48.0,
+                        press_opacity: 0.78
+                    }) { mut card =>
+                        card.on_press(.SetTab(.Map3D))
+                        card.text("t", "[BIOSECURITY 30m] ${b.name} (${b.id})", native.Style { color: pal.warn, font_size: 13.0, weight: .Bold })
+                        card.text("s", "Visitor & Agritourism structures blocked within 30m · Tap for GIS", native.Style { color: pal.ink, font_size: 12.0 })
+                    }
+                }
+            }
+        }
+
+        // 5. Low CSA / Tour Stock & Expiring Holds
+        for item in s.ledger.csa {
+            if item.qty_available <= 5 || item.qty_available * 4 <= item.qty_total {
+                c.col("csa_low_${item.id}", native.Style {
+                    background: pal.card_alt,
+                    border_left: 5.0,
+                    border_color: pal.warn,
+                    radius: 10.0,
+                    padding: 10.0,
+                    gap: 2.0,
+                    min_height: 48.0,
+                    press_opacity: 0.78
+                }) { mut card =>
+                    card.on_press(.SetTab(.Csa))
+                    card.text("t", "[LOW STOCK] ${item.title}: ${item.qty_available}/${item.qty_total} left", native.Style { color: pal.warn, font_size: 13.0, weight: .Bold })
+                    card.text("s", "Cutoff ${item.cutoff_date} · ${fmt_usd(item.price_cents)} · Tap to manage CSA", native.Style { color: pal.ink, font_size: 12.0 })
+                }
+            }
+        }
+        if holds_n > 0 {
+            c.row("holds_alert", native.Style {
+                background: pal.card_alt,
+                border_left: 5.0,
+                border_color: pal.warn,
+                radius: 10.0,
+                padding: 10.0,
+                justify: .Between,
+                align: .Center,
+                gap: 8.0
+            }) { mut rw =>
+                rw.col("hl_t", native.Style { flex: 1.0, gap: 2.0 }) { mut col =>
+                    col.text("t", "[ACTIVE HOLDS] $holds_n checkout hold(s)", native.Style { color: pal.warn, font_size: 13.0, weight: .Bold })
+                    col.text("s", "15-min atomic reservations pending confirmation", native.Style { color: pal.ink, font_size: 11.5 })
+                }
+                draw_button(mut rw, "hl_sw", "Sweep Holds", pal.warn, native.WHITE, .SweepHolds)
+            }
+        }
+
+        // 6. Sync Conflicts
+        if conf_n > 0 {
+            c.col("conf_alert", native.Style {
+                background: pal.card_alt,
+                border_left: 5.0,
+                border_color: pal.warn,
+                radius: 10.0,
+                padding: 10.0,
+                gap: 2.0,
+                min_height: 48.0,
+                press_opacity: 0.78
+            }) { mut card =>
+                card.on_press(.SetTab(.Config))
+                card.text("t", "[SYNC CONFLICTS] $conf_n HLC conflict(s) pending", native.Style { color: pal.warn, font_size: 13.0, weight: .Bold })
+                card.text("s", "Tap to open Sync & Diagnostics", native.Style { color: pal.ink, font_size: 12.0 })
+            }
+        }
+    }
+}
+
+priv fn draw_kpi_card(mut parent: native.View<Msg>, key: str, title: str, big_val: str, sub: str, accent: native.Color, pal: Palette, min_w: f32, move msg: Msg) {
+    parent.col(key, native.Style {
+        min_width: min_w,
+        min_height: 82.0,
+        background: pal.card,
+        border_color: pal.border,
+        border_width: pal.border_w,
+        border_top: 4.0,
+        radius: 12.0,
+        padding: 10.0,
+        gap: 3.0,
+        press_opacity: 0.78,
+        press_scale: 0.97,
+        press_area: 4.0
+    }) { mut kc =>
+        kc.on_press(msg.clone())
+        kc.text("l", title, native.Style { color: pal.muted, font_size: 11.5, weight: .Bold })
+        kc.text("v", big_val, native.Style { color: accent, font_size: 22.0, weight: .Bold, tabular: true })
+        kc.text("s", sub, native.Style { color: pal.ink, font_size: 11.0 })
+    }
+}
+
+priv fn draw_ops_kpi_strip(mut sc: native.View<Msg>, s: State, pal: Palette, landscape: bool) {
+    let lock_cnt = count_total_lockouts(s)
+    let lock_col = if lock_cnt > 0 { pal.danger } else { pal.ok }
+    let top_adg = if !s.ledger.animals.is_empty() {
+        agri_core.compute_adg(s.ledger.animals[0].weight1_kg, s.ledger.animals[0].weight2_kg, s.ledger.animals[0].days_between)
+    } else { 0.0 }
+    let max_be = 0.0
+    for l in s.ledger.lots {
+        if l.domain == "mushroom" {
+            let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+            if be > max_be { max_be = be }
+        }
+    }
+    let avail_sum: u64 = 0
+    for item in s.ledger.csa { avail_sum += item.qty_available }
+    let out_cnt = s.ledger.outbox.len()
+
+    if landscape {
+        sc.row("kpi_grid", native.Style { gap: 8.0, wrap: true }) { mut g =>
+            draw_kpi_card(mut g, "k_lk", "Lockouts", "$lock_cnt", "PHI/Vet/Lot", lock_col, pal, 118.0, .OpenQuickForm(.Spray))
+            draw_kpi_card(mut g, "k_bd", "Beds & Crops", "${s.ledger.beds.len()}/${s.ledger.crops.len()}", "Tap Harvest", pal.accent, pal, 118.0, .OpenQuickForm(.Harvest))
+            draw_kpi_card(mut g, "k_lv", "Livestock", "${s.ledger.animals.len()}", "${fmt_dec2(top_adg)}kg/d", pal.accent, pal, 118.0, .OpenQuickForm(.Weight))
+            draw_kpi_card(mut g, "k_my", "Myco Lots", "${s.ledger.lots.len()}", "Max BE ${fmt_dec1(max_be)}%", pal.accent, pal, 118.0, .SetTab(.Dag))
+            draw_kpi_card(mut g, "k_cs", "CSA & Tours", "$avail_sum", "${s.ledger.holds.len()} holds", pal.accent, pal, 118.0, .SetTab(.Csa))
+            draw_kpi_card(mut g, "k_sy", "Outbox Sync", "$out_cnt", "Queued HLC", if out_cnt > 0 { pal.warn } else { pal.ok }, pal, 118.0, .SetTab(.Config))
+        }
+    } else {
+        sc.strip("kpi_strip", native.Style { gap: 8.0, padding_y: 4.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_kpi_card(mut st, "k_lk", "Lockouts", "$lock_cnt", "PHI/Vet/Lot", lock_col, pal, 126.0, .OpenQuickForm(.Spray))
+            draw_kpi_card(mut st, "k_bd", "Beds & Crops", "${s.ledger.beds.len()}/${s.ledger.crops.len()}", "Tap Harvest", pal.accent, pal, 126.0, .OpenQuickForm(.Harvest))
+            draw_kpi_card(mut st, "k_lv", "Livestock", "${s.ledger.animals.len()}", "${fmt_dec2(top_adg)}kg/d", pal.accent, pal, 126.0, .OpenQuickForm(.Weight))
+            draw_kpi_card(mut st, "k_my", "Myco Lots", "${s.ledger.lots.len()}", "Max BE ${fmt_dec1(max_be)}%", pal.accent, pal, 126.0, .SetTab(.Dag))
+            draw_kpi_card(mut st, "k_cs", "CSA & Tours", "$avail_sum", "${s.ledger.holds.len()} holds", pal.accent, pal, 126.0, .SetTab(.Csa))
+            draw_kpi_card(mut st, "k_sy", "Outbox Sync", "$out_cnt", "Queued HLC", if out_cnt > 0 { pal.warn } else { pal.ok }, pal, 126.0, .SetTab(.Config))
+        }
+    }
+}
+
+priv fn draw_qa_tile(mut rw: native.View<Msg>, key: str, title: str, sub: str, badge_col: native.Color, pal: Palette, qa: QuickAction) {
+    rw.col(key, native.Style {
+        min_width: 148.0,
+        flex: 1.0,
+        min_height: 60.0,
+        background: pal.card_alt,
+        border_color: pal.border,
+        border_width: pal.border_w,
+        border_left: 5.0,
+        radius: 12.0,
+        padding: 10.0,
+        gap: 2.0,
+        press_opacity: 0.78,
+        press_scale: 0.97,
+        press_area: 4.0
+    }) { mut t =>
+        t.on_press(.OpenQuickForm(qa))
+        t.text("h", title, native.Style { color: badge_col, font_size: 14.0, weight: .Bold })
+        t.text("s", sub, native.Style { color: pal.muted, font_size: 11.5 })
+    }
+}
+
+priv fn draw_ops_quick_launchers(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    draw_card(mut sc, "ops_qa", pal) { mut c =>
+        c.text("h", "11 Field Quick Actions (Offline + HLC Sync)", native.Style { color: pal.ink, font_size: 14.5, weight: .Bold })
+        c.strip("qa_cats", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut st =>
+            draw_chip(mut st, "cat_all", "All (11)", s.qa_category == .All, pal, .SetQaCategory(.All))
+            draw_chip(mut st, "cat_fld", "Field (3)", s.qa_category == .Field, pal, .SetQaCategory(.Field))
+            draw_chip(mut st, "cat_lv", "Livestock (3)", s.qa_category == .Livestock, pal, .SetQaCategory(.Livestock))
+            draw_chip(mut st, "cat_my", "Myco (2)", s.qa_category == .Myco, pal, .SetQaCategory(.Myco))
+            draw_chip(mut st, "cat_cm", "Sales/Site (3)", s.qa_category == .Commerce, pal, .SetQaCategory(.Commerce))
+        }
+        c.row("qa_grid", native.Style { gap: 8.0, wrap: true }) { mut g =>
+            let show_field = s.qa_category == .All || s.qa_category == .Field
+            let show_lv = s.qa_category == .All || s.qa_category == .Livestock
+            let show_my = s.qa_category == .All || s.qa_category == .Myco
+            let show_cm = s.qa_category == .All || s.qa_category == .Commerce
+            if show_field {
+                draw_qa_tile(mut g, "qa_spray", "Spray Lock", "Log REI/PHI buffer", pal.warn, pal, .Spray)
+                draw_qa_tile(mut g, "qa_harv", "Log Harvest", "PHI-guarded yield", pal.accent, pal, .Harvest)
+                draw_qa_tile(mut g, "qa_note", "Field Note", "Tagged log entry", pal.ink, pal, .FieldNote)
+            }
+            if show_lv {
+                draw_qa_tile(mut g, "qa_wt", "Log Weight", "Update ADG kg/d", pal.accent, pal, .Weight)
+                draw_qa_tile(mut g, "qa_pad", "Paddock Move", "Rotate pasture", pal.ink, pal, .PaddockMove)
+                draw_qa_tile(mut g, "qa_vet", "Vet Treatment", "HITL withdrawal", pal.danger, pal, .VetTreatment)
+            }
+            if show_my {
+                draw_qa_tile(mut g, "qa_fl", "Log Flush", "Guarded BE% kg", pal.accent, pal, .Flush)
+                draw_qa_tile(mut g, "qa_ct", "Flag Contam", "HITL DAG trace", pal.danger, pal, .Contamination)
+            }
+            if show_cm {
+                draw_qa_tile(mut g, "qa_csa", "CSA Sale", "15m atomic hold", pal.accent, pal, .CsaSale)
+                draw_qa_tile(mut g, "qa_tour", "Tour Slot", "Book or +New slot", pal.warn, pal, .TourSlot)
+                draw_qa_tile(mut g, "qa_st", "Structure Plan", "30m REI + HITL", pal.accent, pal, .StructurePlan)
+            }
+        }
+    }
+}
+
+priv fn draw_ops_today_summary(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    draw_card(mut sc, "ops_today", pal) { mut c =>
+        c.text("h", "Today's Field Queue (${s.ledger.today})", native.Style { color: pal.ink, font_size: 14.5, weight: .Bold })
+
+        // Active crops in season
+        c.text("sh_cp", "Active Crops in Season", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        let shown_cp: u64 = 0
+        for cp in s.ledger.crops {
+            let started = iso_days_between(cp.start_date, s.ledger.today) >= 0
+            let not_ended = iso_days_between(s.ledger.today, cp.end_date) >= 0
+            if started && not_ended {
+                shown_cp += 1
+                let phi_err = agri_core.check_phi_harvest(s.ledger.lockouts, cp.bed_id, s.ledger.today)
+                let locked = phi_err.len() > 0
+                let bid = cp.bed_id.clone()
+                c.row("tq_cp_${cp.id}", native.Style { background: pal.card_alt, border_left: 4.0, border_color: if locked { pal.danger } else { pal.ok }, radius: 10.0, padding: 9.0, justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                    rw.col("info", native.Style { flex: 1.0, gap: 2.0 }) { mut col =>
+                        let tag = if locked { " [PHI LOCK]" } else { "" }
+                        col.text("t", "${cp.variety} · ${cp.bed_name}$tag", native.Style { color: if locked { pal.danger } else { pal.ink }, font_size: 13.0, weight: .Bold })
+                        col.text("s", "${cp.family} · ${cp.start_date}..${cp.end_date}", native.Style { color: pal.muted, font_size: 11.5 })
+                    }
+                    draw_button(mut rw, "hb_${cp.id}", if locked { "Check PHI" } else { "Harvest" }, if locked { pal.danger } else { pal.accent }, native.WHITE, .OpenHarvestForBed(bid.clone()))
+                }
+            }
+        }
+        if shown_cp == 0 {
+            c.text("tq_cp_none", "No crops currently in active harvest window.", native.Style { color: pal.muted, font_size: 12.0 })
+        }
+
+        // Clean fruiting mushroom blocks ready to flush
+        c.text("sh_my", "Fruiting Blocks Ready to Flush", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        let shown_my: u64 = 0
+        for l in s.ledger.lots {
+            if l.domain == "mushroom" && l.stage == "FRUITING" && l.health == "clean" {
+                shown_my += 1
+                let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+                let lid = l.id.clone()
+                c.row("tq_lot_${l.id}", native.Style { background: pal.card_alt, border_left: 4.0, border_color: pal.accent, radius: 10.0, padding: 9.0, justify: .Between, align: .Center, gap: 6.0 }) { mut rw =>
+                    rw.col("info", native.Style { flex: 1.0, gap: 2.0 }) { mut col =>
+                        col.text("t", "${l.tlc} · Flush #${l.flushes + 1}", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                        col.text("s", "Harvested ${fmt_dec2(l.fresh_harvest_kg)}kg · BE ${fmt_dec1(be)}%", native.Style { color: pal.muted, font_size: 11.5 })
+                    }
+                    draw_button(mut rw, "flb_${l.id}", "+ Flush", pal.accent, native.WHITE, .OpenFlushForLot(lid.clone()))
+                }
+            }
+        }
+        if shown_my == 0 {
+            c.text("tq_my_none", "No clean fruiting blocks queued.", native.Style { color: pal.muted, font_size: 12.0 })
+        }
+
+        // Upcoming CSA & Tour items
+        c.text("sh_csa", "CSA Shares & Agritourism Slots", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        for item in s.ledger.csa {
+            let is_tour = item.item_type == "tour_slot" || item.item_type == "upick_slot"
+            let item_id = item.id.clone()
+            c.row("tq_csa_${item.id}", native.Style { background: pal.card_alt, radius: 10.0, padding: 10.0, min_height: 48.0, justify: .Between, align: .Center, gap: 6.0, press_opacity: 0.78 }) { mut rw =>
+                if is_tour {
+                    rw.on_press(.OpenTourForItem(item_id.clone()))
+                } else {
+                    rw.on_press(.OpenCsaForItem(item_id.clone()))
+                }
+                rw.col("info", native.Style { flex: 1.0, gap: 2.0 }) { mut col =>
+                    col.text("t", "${item.title} (${item.qty_available}/${item.qty_total})", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                    col.text("s", "${fmt_usd(item.price_cents)} · Cutoff ${item.cutoff_date}", native.Style { color: pal.muted, font_size: 11.5 })
+                }
+                rw.text("act", if is_tour { "Book >" } else { "Sell >" }, native.Style { color: pal.accent, font_size: 12.5, weight: .Bold })
+            }
+        }
+
+        // Recent Field Logs (last 3, newest first)
+        c.text("sh_fl", "Recent Field Notes (${s.ledger.field_logs.len()})", native.Style { color: pal.muted, font_size: 12.0, weight: .Bold })
+        if s.ledger.field_logs.is_empty() {
+            c.text("tq_fl_none", "No field notes yet. Tap + Quick Log to record.", native.Style { color: pal.muted, font_size: 12.0 })
+        } else {
+            let idx = s.ledger.field_logs.len()
+            let shown: u64 = 0
+            while idx > 0 && shown < 3 {
+                idx -= 1
+                let fl = s.ledger.field_logs[idx]
+                c.text("tq_fl_${fl.id}", "• ${fl.created_at}: ${fl.note}", native.Style { color: pal.ink, font_size: 12.0 })
+                shown += 1
+            }
+        }
+    }
+}
+
+priv fn draw_ops_advanced_tools(mut sc: native.View<Msg>, s: State, pal: Palette) {
+    draw_card(mut sc, "ops_adv", pal) { mut c =>
+        let adv_lbl = if s.show_advanced_ops { "Hide Advanced Domain Tools" } else { "Advanced Domain Tools (Beds, Nursery, Fiber, Dairy, Trails)" }
+        draw_button(mut c, "adv_tog", adv_lbl, pal.card_alt, pal.ink, .ToggleAdvancedOps)
+        if s.show_advanced_ops {
+            if s.mode is .Production {
+                c.text("h_cp", "Beds & Crop Rotation (${s.ledger.beds.len()} beds, ${s.ledger.crops.len()} plans)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                c.row("bed_add", native.Style { gap: 6.0 }) { mut rw =>
+                    draw_input(mut rw, "bi", s.new_bed_name, "New Bed Name", pal, 0.0, { move t => Msg.EditBedName(move t) })
+                    draw_button(mut rw, "ba", "+ Bed", pal.accent, native.WHITE, .AddBed)
+                }
+                c.row("cp_in", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_button(mut rw, "cb", s.new_crop_bed, pal.card_alt, pal.ink, .CycleCropBed)
+                    draw_input(mut rw, "cv", s.new_crop_variety, "Variety", pal, 0.0, { move t => Msg.EditCropVariety(move t) })
+                    draw_button(mut rw, "ic", if s.new_crop_intercrop { "Inter:ON" } else { "Inter:OFF" }, pal.card_alt, pal.ink, .ToggleCropIntercrop(!s.new_crop_intercrop))
+                }
+                c.row("cp_ac", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_button(mut rw, "add", "+ Crop Plan", pal.accent, native.WHITE, .AddCropPlan)
+                    draw_button(mut rw, "phi", "Test PHI Block", pal.danger, native.WHITE, .TestPhiHarvestBlock)
+                    draw_button(mut rw, "harv", "Safe Harvest", pal.card_alt, pal.ink, .LogSafeHarvest)
+                }
+                c.text("h_nf", "Nursery Peak Benches & Bast Fiber (5-Stage + DAG)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                c.row("nb", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_button(mut rw, "a1", "+2000cm2 Bench", pal.accent, native.WHITE, .AddBenchAlloc)
+                    draw_button(mut rw, "a2", "Test Overflow", pal.danger, native.WHITE, .TestBenchOverflow)
+                    draw_button(mut rw, "cf", "Cut-Flowers", pal.card_alt, pal.ink, .ReconcileFlowers)
+                }
+                c.row("fb", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_input(mut rw, "fm", s.new_fiber_moist, "Moisture %", pal, 0.0, { move t => Msg.EditFiberMoist(move t) })
+                    draw_button(mut rw, "fb1", "Test >14%", pal.danger, native.WHITE, .TestFiberMoistureBlock)
+                    draw_button(mut rw, "fb2", "Decorticate->DAG", pal.accent, native.WHITE, .AdvanceFiberDecorticate)
+                }
+                c.text("h_dy", "Dairy Vat (${s.ledger.dairy_batches.len()}) & FSMA 204 Egg Merge", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                c.row("dy", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_input(mut rw, "dv", s.new_dairy_vat, "Dairy Vat Code", pal, 0.0, { move t => Msg.EditDairyVat(move t) })
+                    draw_button(mut rw, "db", "Log Dairy Vat", pal.accent, native.WHITE, .LogDairyVat)
+                    draw_button(mut rw, "fsma", "FSMA Egg Merge", pal.card_alt, pal.ink, .MergeCoopEggsFsma)
+                }
+            } else {
+                c.text("h_tr", "Agritourism ADA Trails (<= 8.0% Grade)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+                c.row("ti", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                    draw_input(mut rw, "tn", s.new_trail_name, "Trail Name", pal, 0.0, { move t => Msg.EditTrailName(move t) })
+                    draw_input(mut rw, "tg", s.new_trail_grade, "Grade %", pal, 84.0, { move t => Msg.EditTrailGrade(move t) })
+                    draw_button(mut rw, "ta", "+ Trail", pal.accent, native.WHITE, .AddAdaTrail)
+                }
+                for tr in s.ledger.trails {
+                    c.text("tr_${tr.id}", "• ${tr.name}: ${tr.length_m}m @ ${tr.grade_pct}% (ADA PASS)", native.Style { color: pal.ink, font_size: 12.0 })
+                }
+            }
+            c.text("h_fn", "Quick Inline Note", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
+            c.row("fnr", native.Style { gap: 6.0 }) { mut rw =>
+                draw_input(mut rw, "fni", s.field_note, "Log persistent field note...", pal, 0.0, { move t => Msg.EditFieldNote(move t) })
+                draw_button(mut rw, "fns", "Save", pal.accent, native.WHITE, .SaveFieldNote)
+            }
+        }
+    }
+}
+
+// ---------- 11 QUICK-FORM BOTTOM SHEET OVERLAY ----------
+
+priv fn qf_title(qa: QuickAction) -> str {
+    match qa {
+        .None => ""
+        .Spray => "1. Spray REI / PHI Lockout"
+        .Harvest => "2. Log Harvest (PHI Guarded)"
+        .Weight => "3. Livestock Weight -> ADG"
+        .PaddockMove => "4. Paddock Rotation Move"
+        .VetTreatment => "5. Vet Treatment (HITL Lock)"
+        .Flush => "6. Mushroom Flush -> BE%"
+        .Contamination => "7. Flag Contamination (HITL)"
+        .FieldNote => "8. Field Note"
+        .CsaSale => "9. CSA Share / Addon Sale"
+        .TourSlot => "10. Tour / U-Pick Slot"
+        .StructurePlan => "11. Structure Plan (30m REI + HITL)"
+    }
+}
+
+priv fn draw_quick_form_sheet(mut r: native.View<Msg>, s: State, pal: Palette, kb_pad: f32, pad_left: f32, pad_right: f32, sheet_h: f32) {
+    // 1. Dimmed backdrop
+    r.col("qf_dim", native.Style {
+        position: .Absolute,
+        top: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        right: 0.0,
+        z: 40.0,
+        background: native.BLACK.fade(0.55)
+    }) { mut d =>
+        d.on_press(.CloseQuickForm)
+    }
+
+    // 2. Bottom-docked keyboard-safe sheet
+    r.col("qf_sheet", native.Style {
+        position: .Absolute,
+        bottom: kb_pad,
+        left: pad_left,
+        right: pad_right,
+        max_height: sheet_h,
+        z: 50.0,
+        background: pal.card,
+        border_top: 2.0,
+        border_color: pal.accent,
+        radius_top_left: 20.0,
+        radius_top_right: 20.0,
+        padding: 14.0,
+        gap: 10.0
+    }) { mut sh =>
+        sh.row("qf_hdr", native.Style { justify: .Between, align: .Center, gap: 8.0 }) { mut hr =>
+            hr.text("t", qf_title(s.active_qf), native.Style { flex: 1.0, color: pal.ink, font_size: 15.5, weight: .Bold })
+            draw_button(mut hr, "qf_x", "Close", pal.card_alt, pal.ink, .CloseQuickForm)
+        }
+
+        // Quick-switch strip across all 11 Quick Actions
+        sh.strip("qf_switch", native.Style { gap: 6.0, padding_y: 2.0 }, native.ScrollOptions { bars: false }) { mut sw =>
+            draw_chip(mut sw, "qfs_sp", "Spray", s.active_qf == .Spray, pal, .OpenQuickForm(.Spray))
+            draw_chip(mut sw, "qfs_hv", "Harvest", s.active_qf == .Harvest, pal, .OpenQuickForm(.Harvest))
+            draw_chip(mut sw, "qfs_wt", "Weight", s.active_qf == .Weight, pal, .OpenQuickForm(.Weight))
+            draw_chip(mut sw, "qfs_pm", "Paddock", s.active_qf == .PaddockMove, pal, .OpenQuickForm(.PaddockMove))
+            draw_chip(mut sw, "qfs_vt", "Vet", s.active_qf == .VetTreatment, pal, .OpenQuickForm(.VetTreatment))
+            draw_chip(mut sw, "qfs_fl", "Flush", s.active_qf == .Flush, pal, .OpenQuickForm(.Flush))
+            draw_chip(mut sw, "qfs_ct", "Contam", s.active_qf == .Contamination, pal, .OpenQuickForm(.Contamination))
+            draw_chip(mut sw, "qfs_fn", "Note", s.active_qf == .FieldNote, pal, .OpenQuickForm(.FieldNote))
+            draw_chip(mut sw, "qfs_cs", "CSA", s.active_qf == .CsaSale, pal, .OpenQuickForm(.CsaSale))
+            draw_chip(mut sw, "qfs_tr", "Tour", s.active_qf == .TourSlot, pal, .OpenQuickForm(.TourSlot))
+            draw_chip(mut sw, "qfs_st", "Struct", s.active_qf == .StructurePlan, pal, .OpenQuickForm(.StructurePlan))
+        }
+
+        if s.error_banner.len() > 0 {
+            sh.row("qf_err", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut eb =>
+                eb.text("t", s.error_banner, native.Style { color: native.WHITE, font_size: 12.5, weight: .Bold })
+            }
+        }
+
+        sh.scroll("qf_body", native.Style { flex: 1.0, gap: 10.0, padding_bottom: 8.0 }) { mut bd =>
+            match s.active_qf {
+                .None => ()
+                .Spray => {
+                    bd.text("l1", "Select Bed / Asset", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_sp_beds", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for b in s.ledger.beds {
+                            draw_chip(mut st, "qfc_bed_${b.id}", b.name, s.qf_spray_bed == b.id, pal, .QfSetSprayBed(b.id.clone()))
+                        }
+                    }
+                    bd.text("l2", "Product Preset or Custom", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_sp_prod", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        draw_chip(mut st, "sp_p1", "Organic Spinosad", s.qf_spray_product == "Organic Spinosad", pal, .QfSetSprayProduct("Organic Spinosad"))
+                        draw_chip(mut st, "sp_p2", "Neem Oil", s.qf_spray_product == "Neem Oil", pal, .QfSetSprayProduct("Neem Oil"))
+                        draw_chip(mut st, "sp_p3", "Copper Soap", s.qf_spray_product == "Copper Soap", pal, .QfSetSprayProduct("Copper Soap"))
+                        draw_chip(mut st, "sp_p4", "Bt Kurstaki", s.qf_spray_product == "Bt Kurstaki", pal, .QfSetSprayProduct("Bt Kurstaki"))
+                    }
+                    draw_input(mut bd, "qf_sp_in", s.qf_spray_product, "Spray product name", pal, 0.0, { move t => Msg.QfSetSprayProduct(move t) })
+                    let rei_end = add_iso_days(s.ledger.today, s.qf_spray_rei_days)
+                    let phi_end = add_iso_days(s.ledger.today, s.qf_spray_phi_days)
+                    bd.text("l3", "REI Days: ${s.qf_spray_rei_days}d -> Until $rei_end", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                    bd.row("qf_rei_r", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        draw_chip(mut rw, "rei_1", "1d", s.qf_spray_rei_days == 1, pal, .QfSetSprayReiDays(1))
+                        draw_chip(mut rw, "rei_2", "2d", s.qf_spray_rei_days == 2, pal, .QfSetSprayReiDays(2))
+                        draw_chip(mut rw, "rei_3", "3d", s.qf_spray_rei_days == 3, pal, .QfSetSprayReiDays(3))
+                        draw_chip(mut rw, "rei_5", "5d", s.qf_spray_rei_days == 5, pal, .QfSetSprayReiDays(5))
+                    }
+                    bd.text("l4", "PHI Days: ${s.qf_spray_phi_days}d -> Until $phi_end", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                    bd.row("qf_phi_r", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        draw_chip(mut rw, "phi_3", "3d", s.qf_spray_phi_days == 3, pal, .QfSetSprayPhiDays(3))
+                        draw_chip(mut rw, "phi_7", "7d", s.qf_spray_phi_days == 7, pal, .QfSetSprayPhiDays(7))
+                        draw_chip(mut rw, "phi_14", "14d", s.qf_spray_phi_days == 14, pal, .QfSetSprayPhiDays(14))
+                        draw_chip(mut rw, "phi_21", "21d", s.qf_spray_phi_days == 21, pal, .QfSetSprayPhiDays(21))
+                    }
+                    draw_input(mut bd, "qf_sp_nt", s.qf_spray_notes, "Application notes", pal, 0.0, { move t => Msg.QfSetSprayNotes(move t) })
+                    draw_button(mut bd, "qf_sp_sub", "Record Spray Lockout & Queue Sync", pal.warn, native.WHITE, .SubmitQfSpray)
+                }
+                .Harvest => {
+                    bd.text("l1", "Select Bed", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_hv_beds", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for b in s.ledger.beds {
+                            let locked = agri_core.check_phi_harvest(s.ledger.lockouts, b.id, s.qf_harvest_date).len() > 0
+                            let lbl = if locked { "${b.name} [PHI!]" } else { b.name.clone() }
+                            draw_chip(mut st, "qfc_hb_${b.id}", lbl, s.qf_harvest_bed == b.id, pal, .QfSetHarvestBed(b.id.clone()))
+                        }
+                    }
+                    let live_phi = agri_core.check_phi_harvest(s.ledger.lockouts, s.qf_harvest_bed, s.qf_harvest_date)
+                    if live_phi.len() > 0 {
+                        bd.col("qf_hv_phi", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut wb =>
+                            wb.text("t", live_phi, native.Style { color: native.WHITE, font_size: 12.5, weight: .Bold })
+                        }
+                    } else {
+                        bd.col("qf_hv_ok", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pal.ok, radius: 10.0, padding: 9.0 }) { mut okb =>
+                            okb.text("t", "PHI CLEAR for ${s.qf_harvest_bed} on ${s.qf_harvest_date}", native.Style { color: pal.ok, font_size: 12.5, weight: .Bold })
+                        }
+                    }
+                    draw_input(mut bd, "qf_hv_cr", s.qf_harvest_crop, "Crop variety / label", pal, 0.0, { move t => Msg.QfSetHarvestCrop(move t) })
+                    bd.row("qf_hv_dt", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        let d0 = s.ledger.today.clone()
+                        let d7 = add_iso_days(s.ledger.today, 7)
+                        draw_chip(mut rw, "hvd_0", "Today ($d0)", s.qf_harvest_date == d0, pal, .QfSetHarvestDate(d0))
+                        draw_chip(mut rw, "hvd_7", "+7d ($d7)", s.qf_harvest_date == d7, pal, .QfSetHarvestDate(d7))
+                    }
+                    draw_input(mut bd, "qf_hv_di", s.qf_harvest_date, "YYYY-MM-DD", pal, 0.0, { move t => Msg.QfSetHarvestDate(move t) })
+                    bd.text("l2", "Harvest Qty (kg)", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.row("qf_hv_st", native.Style { gap: 4.0 }) { mut rw =>
+                        draw_button(mut rw, "h_m5", "-5", pal.card_alt, pal.ink, .QfStepHarvestQty(-5.0))
+                        draw_button(mut rw, "h_m1", "-1", pal.card_alt, pal.ink, .QfStepHarvestQty(-1.0))
+                        draw_num_input(mut rw, "h_qi", s.qf_harvest_qty, "kg", pal, 0.0, { move t => Msg.QfSetHarvestQty(move t) })
+                        draw_button(mut rw, "h_p1", "+1", pal.card_alt, pal.ink, .QfStepHarvestQty(1.0))
+                        draw_button(mut rw, "h_p5", "+5", pal.card_alt, pal.ink, .QfStepHarvestQty(5.0))
+                    }
+                    bd.row("qf_hv_pr", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        draw_chip(mut rw, "hp_5", "5 kg", s.qf_harvest_qty == "5.0", pal, .QfSetHarvestQty("5.0"))
+                        draw_chip(mut rw, "hp_10", "10 kg", s.qf_harvest_qty == "10.0", pal, .QfSetHarvestQty("10.0"))
+                        draw_chip(mut rw, "hp_18", "18.5 kg", s.qf_harvest_qty == "18.5", pal, .QfSetHarvestQty("18.5"))
+                        draw_chip(mut rw, "hp_25", "25 kg", s.qf_harvest_qty == "25.0", pal, .QfSetHarvestQty("25.0"))
+                    }
+                    draw_button(mut bd, "qf_hv_sub", "Log Verified Harvest & Queue Sync", pal.accent, native.WHITE, .SubmitQfHarvest)
+                }
+                .Weight => {
+                    bd.text("l1", "Select Animal / Group", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    let prev_w = 0.0
+                    for a in s.ledger.animals {
+                        if a.id == s.qf_animal_id { prev_w = a.weight2_kg }
+                    }
+                    bd.strip("qf_wt_an", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for a in s.ledger.animals {
+                            draw_chip(mut st, "qfc_wa_${a.id}", "${a.name} (${fmt_dec1(a.weight2_kg)}kg)", s.qf_animal_id == a.id, pal, .QfSetAnimal(a.id.clone()))
+                        }
+                    }
+                    bd.text("l2", "New Weight (kg)", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.row("qf_wt_st", native.Style { gap: 4.0 }) { mut rw =>
+                        draw_button(mut rw, "w_m5", "-5", pal.card_alt, pal.ink, .QfStepWeightKg(-5.0))
+                        draw_button(mut rw, "w_m1", "-1", pal.card_alt, pal.ink, .QfStepWeightKg(-1.0))
+                        draw_num_input(mut rw, "w_in", s.qf_weight_kg, "kg", pal, 0.0, { move t => Msg.QfSetWeightKg(move t) })
+                        draw_button(mut rw, "w_p1", "+1", pal.card_alt, pal.ink, .QfStepWeightKg(1.0))
+                        draw_button(mut rw, "w_p5", "+5", pal.card_alt, pal.ink, .QfStepWeightKg(5.0))
+                    }
+                    bd.text("l3", "Days Since Last Weigh-In", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.row("qf_wt_d", native.Style { gap: 6.0 }) { mut rw =>
+                        draw_chip(mut rw, "wd_7", "7d", s.qf_weight_days == 7, pal, .QfSetWeightDays(7))
+                        draw_chip(mut rw, "wd_14", "14d", s.qf_weight_days == 14, pal, .QfSetWeightDays(14))
+                        draw_chip(mut rw, "wd_30", "30d", s.qf_weight_days == 30, pal, .QfSetWeightDays(30))
+                    }
+                    let new_w = std.num.parse_f64(s.qf_weight_kg) catch { _ => prev_w }
+                    let adg_prev = agri_core.compute_adg(prev_w, new_w, s.qf_weight_days.to_f64())
+                    bd.col("qf_wt_p", native.Style { background: pal.card_alt, border_left: 4.0, border_color: pal.accent, radius: 10.0, padding: 9.0 }) { mut pv =>
+                        pv.text("t", "Preview ADG: ${fmt_dec2(adg_prev)} kg/day (${fmt_dec1(prev_w)} -> ${fmt_dec1(new_w)} kg / ${s.qf_weight_days}d)", native.Style { color: pal.ink, font_size: 12.5, weight: .Bold, tabular: true })
+                    }
+                    draw_button(mut bd, "qf_wt_sub", "Save Weight & Queue Sync", pal.accent, native.WHITE, .SubmitQfWeight)
+                }
+                .PaddockMove => {
+                    bd.text("l1", "Select Animal / Group", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_pm_an", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for a in s.ledger.animals {
+                            draw_chip(mut st, "qfc_pa_${a.id}", "${a.name} (${a.paddock})", s.qf_animal_id == a.id, pal, .QfSetAnimal(a.id.clone()))
+                        }
+                    }
+                    bd.text("l2", "Target Paddock Presets", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_pm_pr", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        draw_chip(mut st, "pm_1", "North Pasture A", s.qf_paddock_to == "North Pasture A", pal, .QfSetPaddockTo("North Pasture A"))
+                        draw_chip(mut st, "pm_2", "North Pasture B", s.qf_paddock_to == "North Pasture B", pal, .QfSetPaddockTo("North Pasture B"))
+                        draw_chip(mut st, "pm_3", "South Meadow", s.qf_paddock_to == "South Meadow", pal, .QfSetPaddockTo("South Meadow"))
+                        draw_chip(mut st, "pm_4", "Orchard Strip 1", s.qf_paddock_to == "Orchard Strip 1", pal, .QfSetPaddockTo("Orchard Strip 1"))
+                        draw_chip(mut st, "pm_5", "Orchard Strip 2", s.qf_paddock_to == "Orchard Strip 2", pal, .QfSetPaddockTo("Orchard Strip 2"))
+                    }
+                    draw_input(mut bd, "qf_pm_in", s.qf_paddock_to, "Target paddock name", pal, 0.0, { move t => Msg.QfSetPaddockTo(move t) })
+                    draw_button(mut bd, "qf_pm_sub", "Move Paddock & Queue Sync", pal.accent, native.WHITE, .SubmitQfPaddockMove)
+                }
+                .VetTreatment => {
+                    bd.text("l1", "Select Animal / Group", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_vt_an", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for a in s.ledger.animals {
+                            let locked = agri_core.check_vet_withdrawal(s.ledger.vets, a.id, s.ledger.today).len() > 0
+                            let lbl = if locked { "${a.name} [LOCKED]" } else { a.name.clone() }
+                            draw_chip(mut st, "qfc_va_${a.id}", lbl, s.qf_animal_id == a.id, pal, .QfSetAnimal(a.id.clone()))
+                        }
+                    }
+                    let cur_lock = agri_core.check_vet_withdrawal(s.ledger.vets, s.qf_animal_id, s.ledger.today)
+                    if cur_lock.len() > 0 {
+                        bd.col("qf_vt_lk", native.Style { background: pal.danger, radius: 10.0, padding: 9.0 }) { mut wb =>
+                            wb.text("t", cur_lock, native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+                        }
+                    }
+                    bd.text("l2", "Medicine Presets", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_vt_md", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        draw_chip(mut st, "vm_1", "Oxytetracycline", s.qf_vet_med == "Oxytetracycline", pal, .QfSetVetMed("Oxytetracycline"))
+                        draw_chip(mut st, "vm_2", "Flunixin Meglumine", s.qf_vet_med == "Flunixin Meglumine", pal, .QfSetVetMed("Flunixin Meglumine"))
+                        draw_chip(mut st, "vm_3", "Ivermectin", s.qf_vet_med == "Ivermectin", pal, .QfSetVetMed("Ivermectin"))
+                        draw_chip(mut st, "vm_4", "Penicillin G", s.qf_vet_med == "Penicillin G", pal, .QfSetVetMed("Penicillin G"))
+                    }
+                    draw_input(mut bd, "qf_vt_mi", s.qf_vet_med, "Medicine name", pal, 0.0, { move t => Msg.QfSetVetMed(move t) })
+                    draw_input(mut bd, "qf_vt_bi", s.qf_vet_batch, "Batch / Lot ID", pal, 0.0, { move t => Msg.QfSetVetBatch(move t) })
+                    let wd_end = add_iso_days(s.ledger.today, s.qf_vet_days)
+                    bd.text("l3", "Withdrawal: ${s.qf_vet_days}d -> Locked until after $wd_end", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                    bd.row("qf_vt_d", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        draw_chip(mut rw, "vd_7", "7d", s.qf_vet_days == 7, pal, .QfSetVetDays(7))
+                        draw_chip(mut rw, "vd_14", "14d", s.qf_vet_days == 14, pal, .QfSetVetDays(14))
+                        draw_chip(mut rw, "vd_21", "21d", s.qf_vet_days == 21, pal, .QfSetVetDays(21))
+                        draw_chip(mut rw, "vd_28", "28d", s.qf_vet_days == 28, pal, .QfSetVetDays(28))
+                    }
+                    draw_button(mut bd, "qf_vt_sub", "HITL Approve Vet Treatment", pal.danger, native.WHITE, .AskSubmitQfVet)
+                }
+                .Flush => {
+                    bd.text("l1", "Select Mushroom Lot", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    let sel_health = "clean"
+                    for l in s.ledger.lots {
+                        if l.id == s.qf_lot_id { sel_health = l.health.clone() }
+                    }
+                    bd.strip("qf_fl_lt", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for l in s.ledger.lots {
+                            if l.domain == "mushroom" {
+                                let be = agri_core.compute_be_pct(l.fresh_harvest_kg, l.dry_substrate_kg)
+                                draw_chip(mut st, "qfc_fl_${l.id}", "${l.tlc} (${l.health} · ${fmt_dec1(be)}%)", s.qf_lot_id == l.id, pal, .QfSetLot(l.id.clone()))
+                            }
+                        }
+                    }
+                    if sel_health == "contaminated" || sel_health == "quarantined" {
+                        bd.col("qf_fl_blk", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut wb =>
+                            wb.text("t", "FLUSH BLOCKED: Selected lot is $sel_health!", native.Style { color: native.WHITE, font_size: 12.5, weight: .Bold })
+                        }
+                    }
+                    bd.text("l2", "Fresh Harvest Weight (kg)", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.row("qf_fl_st", native.Style { gap: 4.0 }) { mut rw =>
+                        draw_button(mut rw, "fl_m25", "-.25", pal.card_alt, pal.ink, .QfStepFlushKg(-0.25))
+                        draw_button(mut rw, "fl_m10", "-.1", pal.card_alt, pal.ink, .QfStepFlushKg(-0.10))
+                        draw_num_input(mut rw, "fl_in", s.qf_flush_kg, "kg", pal, 0.0, { move t => Msg.QfSetFlushKg(move t) })
+                        draw_button(mut rw, "fl_p10", "+.1", pal.card_alt, pal.ink, .QfStepFlushKg(0.10))
+                        draw_button(mut rw, "fl_p25", "+.25", pal.card_alt, pal.ink, .QfStepFlushKg(0.25))
+                    }
+                    bd.row("qf_fl_pr", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                        draw_chip(mut rw, "fp_25", "0.25kg", s.qf_flush_kg == "0.25", pal, .QfSetFlushKg("0.25"))
+                        draw_chip(mut rw, "fp_35", "0.35kg", s.qf_flush_kg == "0.35", pal, .QfSetFlushKg("0.35"))
+                        draw_chip(mut rw, "fp_50", "0.50kg", s.qf_flush_kg == "0.50", pal, .QfSetFlushKg("0.50"))
+                        draw_chip(mut rw, "fp_100", "1.00kg", s.qf_flush_kg == "1.00", pal, .QfSetFlushKg("1.00"))
+                    }
+                    draw_button(mut bd, "qf_fl_sub", "Record Flush & Queue Sync", pal.accent, native.WHITE, .SubmitQfFlush)
+                }
+                .Contamination => {
+                    bd.text("l1", "Select Lot to Flag Contaminated", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_ct_lt", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for l in s.ledger.lots {
+                            draw_chip(mut st, "qfc_ct_${l.id}", "${l.tlc} [${l.health}]", s.qf_lot_id == l.id, pal, .QfSetLot(l.id.clone()))
+                        }
+                    }
+                    let up_cnt = agri_core.trace_upstream_ids(s.ledger.edges, s.qf_lot_id).len()
+                    let child_cnt: u64 = 0
+                    for e in s.ledger.edges {
+                        if e.parent_id == s.qf_lot_id { child_cnt += 1 }
+                    }
+                    bd.col("qf_ct_tr", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pal.danger, radius: 10.0, padding: 10.0, gap: 2.0 }) { mut pv =>
+                        pv.text("t", "DAG Impact Preview: ${s.qf_lot_id}", native.Style { color: pal.danger, font_size: 13.0, weight: .Bold })
+                        pv.text("s", "Upstream ancestors: $up_cnt · Direct child edges: $child_cnt (siblings marked suspect, downstream quarantined)", native.Style { color: pal.ink, font_size: 12.0 })
+                    }
+                    draw_button(mut bd, "qf_ct_sub", "HITL Flag Contamination & Trace", pal.danger, native.WHITE, .AskSubmitQfContamination)
+                }
+                .FieldNote => {
+                    let mode_tag = if s.mode is .Agritourism { "Agritourism" } else { "Production" }
+                    bd.text("l1", "Category Tag ($mode_tag Mode)", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_fn_tg", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        draw_chip(mut st, "nt_1", "[OBS]", s.qf_note_tag == "[OBS]", pal, .QfSetNoteTag("[OBS]"))
+                        draw_chip(mut st, "nt_2", "[IRRIG]", s.qf_note_tag == "[IRRIG]", pal, .QfSetNoteTag("[IRRIG]"))
+                        draw_chip(mut st, "nt_3", "[PEST]", s.qf_note_tag == "[PEST]", pal, .QfSetNoteTag("[PEST]"))
+                        draw_chip(mut st, "nt_4", "[EQUIP]", s.qf_note_tag == "[EQUIP]", pal, .QfSetNoteTag("[EQUIP]"))
+                        draw_chip(mut st, "nt_5", "[WEATHER]", s.qf_note_tag == "[WEATHER]", pal, .QfSetNoteTag("[WEATHER]"))
+                    }
+                    bd.field("qf_fn_in", s.qf_note_text, native.Field { placeholder: "Describe field observation, irrigation check, or issue...", multiline: true }, native.Style { min_height: 92.0, background: pal.card_alt, color: pal.ink, border_color: pal.border, border_width: pal.border_w, radius: 10.0, padding: 10.0, font_size: 14.0 }, { move t => Msg.QfSetNoteText(move t) })
+                    draw_button(mut bd, "qf_fn_sub", "Save Field Note & Queue Sync", pal.accent, native.WHITE, .SubmitQfFieldNote)
+                }
+                .CsaSale => {
+                    bd.text("l1", "Select CSA Share / Add-On SKU", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    let unit_cents: u64 = 0
+                    for item in s.ledger.csa {
+                        if item.id == s.qf_csa_id { unit_cents = item.price_cents }
+                    }
+                    bd.strip("qf_cs_sk", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        for item in s.ledger.csa {
+                            draw_chip(mut st, "qfc_cs_${item.id}", "${item.title} (${item.qty_available}/${item.qty_total} · ${fmt_usd(item.price_cents)})", s.qf_csa_id == item.id, pal, .QfSetCsaItem(item.id.clone()))
+                        }
+                    }
+                    bd.text("l2", "Member Preset or Name", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                    bd.strip("qf_cs_mb", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                        draw_chip(mut st, "cm_1", "Walk-In Member", s.qf_csa_member == "Walk-In Member", pal, .QfSetCsaMember("Walk-In Member"))
+                        draw_chip(mut st, "cm_2", "Elena Morales", s.qf_csa_member == "Elena Morales", pal, .QfSetCsaMember("Elena Morales"))
+                        draw_chip(mut st, "cm_3", "Marcus Chen", s.qf_csa_member == "Marcus Chen", pal, .QfSetCsaMember("Marcus Chen"))
+                    }
+                    draw_input(mut bd, "qf_cs_mi", s.qf_csa_member, "Member name", pal, 0.0, { move t => Msg.QfSetCsaMember(move t) })
+                    bd.row("qf_cs_qt", native.Style { gap: 8.0, align: .Center, justify: .Between }) { mut rw =>
+                        draw_button(mut rw, "cq_m1", "-1", pal.card_alt, pal.ink, .QfStepCsaQty(-1))
+                        rw.text("q_lbl", "Qty: ${s.qf_csa_qty} · Total ${fmt_usd(unit_cents * s.qf_csa_qty)}", native.Style { flex: 1.0, color: pal.ink, font_size: 14.5, weight: .Bold, tabular: true, text_align: .Center })
+                        draw_button(mut rw, "cq_p1", "+1", pal.card_alt, pal.ink, .QfStepCsaQty(1))
+                    }
+                    draw_button(mut bd, "qf_cs_sub", "Reserve Atomic 15m Hold & Queue Sync", pal.accent, native.WHITE, .SubmitQfCsaSale)
+                }
+                .TourSlot => {
+                    let active_rei = count_active_phi_rei(s)
+                    if active_rei > 0 {
+                        bd.col("qf_tr_rei", native.Style { background: pal.warn, radius: 10.0, padding: 9.0 }) { mut wb =>
+                            wb.text("t", "ADVISORY: $active_rei active spray REI/PHI lockout(s) on farm — verify 30m visitor clearance!", native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+                        }
+                    }
+                    bd.row("qf_tr_mod", native.Style { gap: 6.0 }) { mut rw =>
+                        draw_chip(mut rw, "tm_book", "Book Guest", !s.qf_tour_create, pal, .QfSetTourCreate(false))
+                        draw_chip(mut rw, "tm_new", "+ New Tour Slot", s.qf_tour_create, pal, .QfSetTourCreate(true))
+                    }
+                    if !s.qf_tour_create {
+                        bd.text("l1", "Select Tour / U-Pick Slot", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                        bd.strip("qf_tr_sk", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                            let any_tour = false
+                            for item in s.ledger.csa {
+                                if item.item_type == "tour_slot" || item.item_type == "upick_slot" {
+                                    any_tour = true
+                                    draw_chip(mut st, "qfc_tr_${item.id}", "${item.title} (${item.qty_available}/${item.qty_total} · ${fmt_usd(item.price_cents)})", s.qf_tour_id == item.id, pal, .QfSetTourItem(item.id.clone()))
+                                }
+                            }
+                            if !any_tour {
+                                for item in s.ledger.csa {
+                                    draw_chip(mut st, "qfc_trf_${item.id}", "${item.title} (${item.qty_available}/${item.qty_total})", s.qf_tour_id == item.id, pal, .QfSetTourItem(item.id.clone()))
+                                }
+                            }
+                        }
+                        draw_input(mut bd, "qf_tr_gi", s.qf_tour_guest, "Guest name", pal, 0.0, { move t => Msg.QfSetTourGuest(move t) })
+                        bd.row("qf_tr_qt", native.Style { gap: 8.0, align: .Center, justify: .Between }) { mut rw =>
+                            draw_button(mut rw, "tq_m1", "-1", pal.card_alt, pal.ink, .QfStepTourGuests(-1))
+                            rw.text("g_lbl", "Guests: ${s.qf_tour_guests}", native.Style { flex: 1.0, color: pal.ink, font_size: 15.0, weight: .Bold, tabular: true, text_align: .Center })
+                            draw_button(mut rw, "tq_p1", "+1", pal.card_alt, pal.ink, .QfStepTourGuests(1))
+                        }
+                        draw_button(mut bd, "qf_tr_sub", "Book Tour Guests & Queue Sync", pal.accent, native.WHITE, .SubmitQfTourSlot)
+                    } else {
+                        bd.text("l2", "Tour Title Presets", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+                        bd.strip("qf_tr_tp", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+                            draw_chip(mut st, "tp_1", "Sat Orchard Tour", s.qf_tour_new_title == "Sat Orchard Tour", pal, .QfSetTourNewTitle("Sat Orchard Tour"))
+                            draw_chip(mut st, "tp_2", "Sun Berry U-Pick", s.qf_tour_new_title == "Sun Berry U-Pick", pal, .QfSetTourNewTitle("Sun Berry U-Pick"))
+                            draw_chip(mut st, "tp_3", "Farm Tasting Walk", s.qf_tour_new_title == "Farm Tasting Walk", pal, .QfSetTourNewTitle("Farm Tasting Walk"))
+                        }
+                        draw_input(mut bd, "qf_tr_ti", s.qf_tour_new_title, "Tour slot title", pal, 0.0, { move t => Msg.QfSetTourNewTitle(move t) })
+                        bd.text("l3", "Guest Capacity: ${s.qf_tour_new_cap}", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                        bd.row("qf_tr_cp", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_chip(mut rw, "tc_8", "8", s.qf_tour_new_cap == 8, pal, .QfSetTourNewCap(8))
+                            draw_chip(mut rw, "tc_12", "12", s.qf_tour_new_cap == 12, pal, .QfSetTourNewCap(12))
+                            draw_chip(mut rw, "tc_20", "20", s.qf_tour_new_cap == 20, pal, .QfSetTourNewCap(20))
+                            draw_chip(mut rw, "tc_24", "24", s.qf_tour_new_cap == 24, pal, .QfSetTourNewCap(24))
+                        }
+                        bd.text("l4", "Ticket Price: $$${s.qf_tour_new_price}", native.Style { color: pal.ink, font_size: 13.0, weight: .Bold })
+                        bd.row("qf_tr_pr", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+                            draw_chip(mut rw, "pr_15", "$$15", s.qf_tour_new_price == 15, pal, .QfSetTourNewPrice(15))
+                            draw_chip(mut rw, "pr_20", "$$20", s.qf_tour_new_price == 20, pal, .QfSetTourNewPrice(20))
+                            draw_chip(mut rw, "pr_25", "$$25", s.qf_tour_new_price == 25, pal, .QfSetTourNewPrice(25))
+                            draw_chip(mut rw, "pr_35", "$$35", s.qf_tour_new_price == 35, pal, .QfSetTourNewPrice(35))
+                        }
+                        draw_input(mut bd, "qf_tr_co", s.qf_tour_new_cutoff, "Cutoff YYYY-MM-DD", pal, 0.0, { move t => Msg.QfSetTourNewCutoff(move t) })
+                        draw_button(mut bd, "qf_tr_new", "Create Tour Slot & Queue Sync", pal.accent, native.WHITE, .SubmitQfTourSlot)
+                    }
+                }
+                .StructurePlan => {
+                    draw_qf_structure_plan(mut bd, s, pal)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_qf_structure_plan(mut bd: native.View<Msg>, s: State, pal: Palette) {
+    let bio_ok = true
+    let bio_msg = ""
+    match agri_core.check_biosecurity_buffers(s.ledger, s.mode, s.cursor_lat, s.cursor_lon) {
+        .Ok(dist_m) => {
+            let dm = dist_m.to_u64()
+            bio_msg = "30m REI / Biosecurity CLEAR (${dm}m clearance at ${s.cursor_lat}, ${s.cursor_lon})"
+        }
+        .Err(e) => {
+            bio_ok = false
+            bio_msg = move e
+        }
+    }
+    if bio_ok {
+        bd.col("qf_st_ok", native.Style { background: pal.card_alt, border_left: 5.0, border_color: pal.ok, radius: 10.0, padding: 9.0 }) { mut okb =>
+            okb.text("t", bio_msg, native.Style { color: pal.ok, font_size: 12.5, weight: .Bold })
+        }
+    } else {
+        bd.col("qf_st_blk", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut wb =>
+            wb.text("t", bio_msg, native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+        }
+    }
+    let ada_g = std.num.parse_f64(s.struct_ada_grade) catch { _ => 4.8 }
+    if s.mode is .Agritourism && ada_g > 8.0 {
+        bd.col("qf_st_ada_blk", native.Style { background: pal.danger, radius: 10.0, padding: 10.0 }) { mut ab =>
+            ab.text("t", "ADA GRADE BLOCKED: ${s.struct_ada_grade}% exceeds 8.0% ADA maximum for Agritourism guest paths!", native.Style { color: native.WHITE, font_size: 12.0, weight: .Bold })
+        }
+    }
+    let is_gh = s.struct_prompt.contains("greenhouse")
+    let is_pav = s.struct_prompt.contains("pavilion")
+    let is_barn = s.struct_prompt.contains("barn")
+    bd.text("l1", "Archetype Presets", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+    bd.strip("qf_st_pr", native.Style { gap: 6.0 }, native.ScrollOptions { bars: false }) { mut st =>
+        draw_chip(mut st, "st_p1", "12x6m Greenhouse", is_gh, pal, .QfSetStructPreset("12m x 6m gothic-arch greenhouse with 3m eaves and 4 nursery benches"))
+        draw_chip(mut st, "st_p2", "8x6m Pavilion", is_pav, pal, .QfSetStructPreset("8m x 6m open timber tasting pavilion with shade deck, ADA path, seating 32 guests"))
+        draw_chip(mut st, "st_p3", "14x8m Farm Barn", is_barn, pal, .QfSetStructPreset("14m x 8m timber farm barn with 3.6m eaves"))
+    }
+    draw_input(mut bd, "qf_st_in", s.struct_prompt, "Describe structure dimensions & type...", pal, 0.0, { move t => Msg.EditStructPrompt(move t) })
+    bd.text("l2", "ADA Path Grade (<= 8.0% max in Agritourism)", native.Style { color: pal.muted, font_size: 12.5, weight: .Bold })
+    bd.row("qf_st_ada", native.Style { gap: 6.0, wrap: true }) { mut rw =>
+        draw_chip(mut rw, "ada_40", "4.0%", s.struct_ada_grade == "4.0", pal, .QfSetStructAdaGrade("4.0"))
+        draw_chip(mut rw, "ada_48", "4.8%", s.struct_ada_grade == "4.8", pal, .QfSetStructAdaGrade("4.8"))
+        draw_chip(mut rw, "ada_60", "6.0%", s.struct_ada_grade == "6.0", pal, .QfSetStructAdaGrade("6.0"))
+        draw_chip(mut rw, "ada_80", "8.0%", s.struct_ada_grade == "8.0", pal, .QfSetStructAdaGrade("8.0"))
+    }
+    draw_num_input(mut bd, "qf_st_ag", s.struct_ada_grade, "ADA Grade %", pal, 0.0, { move t => Msg.EditAdaGrade(move t) })
+    draw_button(mut bd, "qf_st_sub", "Synthesize & HITL Approve Structure", pal.accent, native.WHITE, .SubmitQfStructurePlan)
+}
+
 priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bool) {
     r.col("body", native.Style { flex: 1.0 }) { mut body =>
         match s.tab {
             .Ops => {
-                body.scroll("ops_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
-                    if s.mode is .Production {
-                        draw_card(mut sc, "crops_c", pal) { mut c =>
-                            c.text("h", "Crops, Beds, Rotation & Spray PHI (${s.ledger.beds.len()} beds, ${s.ledger.crops.len()} plans)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
-                            c.row("bed_add", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "bi", s.new_bed_name, "New Bed Name", pal, 0.0, { move t => Msg.EditBedName(move t) })
-                                draw_button(mut rw, "ba", "+ Bed", pal.accent, native.WHITE, .AddBed)
-                            }
-                            c.row("cp_in", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_button(mut rw, "cb", s.new_crop_bed, pal.card_alt, pal.ink, .CycleCropBed)
-                                draw_input(mut rw, "cv", s.new_crop_variety, "Variety", pal, 0.0, { move t => Msg.EditCropVariety(move t) })
-                                draw_button(mut rw, "ic", if s.new_crop_intercrop { "Inter:ON" } else { "Inter:OFF" }, pal.card_alt, pal.ink, .ToggleCropIntercrop(!s.new_crop_intercrop))
-                            }
-                            c.row("cp_ac", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_button(mut rw, "add", "+ Crop Plan", pal.accent, native.WHITE, .AddCropPlan)
-                                draw_button(mut rw, "phi", "Test PHI Block", pal.danger, native.WHITE, .TestPhiHarvestBlock)
-                                draw_button(mut rw, "harv", "Safe Harvest", pal.card_alt, pal.ink, .LogSafeHarvest)
-                            }
-                            c.row("sp_in", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "sp", s.new_spray_product, "Spray Product", pal, 0.0, { move t => Msg.EditSprayProduct(move t) })
-                                draw_button(mut rw, "sb", "Log Spray REI/PHI", pal.warn, native.WHITE, .LogSprayLockout)
-                            }
+                if landscape {
+                    body.row("ops_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
+                        sp.scroll("ops_left", native.Style { flex: 1.05, gap: 10.0, padding_bottom: 76.0 }) { mut l =>
+                            draw_ops_status_bar(mut l, s, pal)
+                            draw_ops_lockout_deck(mut l, s, pal)
+                            draw_ops_kpi_strip(mut l, s, pal, true)
+                            draw_ops_today_summary(mut l, s, pal)
                         }
-                        draw_card(mut sc, "nf_c", pal) { mut c =>
-                            c.text("h", "Nursery Peak Benches & Bast Fiber (5-Stage + DAG)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
-                            c.row("nb", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_button(mut rw, "a1", "+2000cm2 Bench", pal.accent, native.WHITE, .AddBenchAlloc)
-                                draw_button(mut rw, "a2", "Test Overflow", pal.danger, native.WHITE, .TestBenchOverflow)
-                                draw_button(mut rw, "cf", "Cut-Flowers", pal.card_alt, pal.ink, .ReconcileFlowers)
-                            }
-                            c.row("fb", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "fm", s.new_fiber_moist, "Moisture %", pal, 0.0, { move t => Msg.EditFiberMoist(move t) })
-                                draw_button(mut rw, "fb1", "Test >14%", pal.danger, native.WHITE, .TestFiberMoistureBlock)
-                                draw_button(mut rw, "fb2", "Decorticate->DAG", pal.accent, native.WHITE, .AdvanceFiberDecorticate)
-                            }
-                        }
-                        draw_card(mut sc, "lv_c", pal) { mut c =>
-                            let adg = if !s.ledger.animals.is_empty() { agri_core.compute_adg(s.ledger.animals[0].weight1_kg, s.ledger.animals[0].weight2_kg, s.ledger.animals[0].days_between) } else { 0.0 }
-                            c.text("h", "Livestock ADG (${adg}kg/d), Vet Lock, Dairy (${s.ledger.dairy_batches.len()}) & FSMA 204", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
-                            c.row("lp", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "pd", s.new_paddock, "Paddock", pal, 0.0, { move t => Msg.EditPaddock(move t) })
-                                draw_button(mut rw, "mv", "Move Paddock", pal.card_alt, pal.ink, .MoveSteerPaddock)
-                            }
-                            c.row("lw", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "wt", s.new_weight_str, "Weight kg", pal, 0.0, { move t => Msg.EditWeight(move t) })
-                                draw_button(mut rw, "wb", "Log Weight->ADG", pal.accent, native.WHITE, .LogSteerWeight)
-                                draw_button(mut rw, "fsma", "FSMA Egg Merge", pal.card_alt, pal.ink, .MergeCoopEggsFsma)
-                            }
-                            c.row("vt", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "vm", s.new_vet_med, "Medicine", pal, 0.0, { move t => Msg.EditVetMed(move t) })
-                                draw_button(mut rw, "vr", "HITL Vet Lock", pal.warn, native.WHITE, .AskRecordVet)
-                                draw_button(mut rw, "vs", "Test Sale Block", pal.danger, native.WHITE, .TestVetSaleBlock)
-                            }
-                            c.row("dy", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "dv", s.new_dairy_vat, "Dairy Vat Code", pal, 0.0, { move t => Msg.EditDairyVat(move t) })
-                                draw_button(mut rw, "db", "Log Dairy Vat", pal.accent, native.WHITE, .LogDairyVat)
-                            }
-                        }
-                    } else {
-                        draw_card(mut sc, "ag_tr", pal) { mut c =>
-                            c.text("h", "Agritourism ADA Trails (<= 8.0% Grade) & Tours", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
-                            c.row("ti", native.Style { gap: 6.0 }) { mut rw =>
-                                draw_input(mut rw, "tn", s.new_trail_name, "Trail Name", pal, 0.0, { move t => Msg.EditTrailName(move t) })
-                                draw_input(mut rw, "tg", s.new_trail_grade, "Grade %", pal, 78.0, { move t => Msg.EditTrailGrade(move t) })
-                                draw_button(mut rw, "ta", "+ Trail", pal.accent, native.WHITE, .AddAdaTrail)
-                            }
-                            for tr in s.ledger.trails {
-                                c.text("tr_${tr.id}", "• ${tr.name}: ${tr.length_m}m @ ${tr.grade_pct}% (ADA PASS)", native.Style { color: pal.ink, font_size: 11.5 })
-                            }
-                        }
-                        draw_card(mut sc, "ag_rei", pal) { mut c =>
-                            c.text("h", "Live REI / Biosecurity Visitor Exclusions (${s.ledger.lockouts.len()})", native.Style { color: pal.danger, font_size: 13.5, weight: .Bold })
-                            for l in s.ledger.lockouts {
-                                c.text("lk_${l.id}", "BLOCKED 30m: ${l.asset_name} (${l.product}) REI->${l.rei_until}", native.Style { color: pal.ink, font_size: 11.5 })
-                            }
-                            for b in s.ledger.beds {
-                                if b.biosecurity_restricted {
-                                    c.text("bk_${b.id}", "BIOSECURITY 30m: ${b.name} (${b.id})", native.Style { color: pal.warn, font_size: 11.5 })
-                                }
-                            }
+                        sp.scroll("ops_right", native.Style { flex: 0.95, gap: 10.0, padding_bottom: 76.0 }) { mut rg =>
+                            draw_ops_quick_launchers(mut rg, s, pal)
+                            draw_ops_advanced_tools(mut rg, s, pal)
                         }
                     }
-                    draw_card(mut sc, "fn_c", pal) { mut c =>
-                        c.text("h", "SQLite Field Notes (${s.ledger.field_logs.len()})", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
-                        c.row("fnr", native.Style { gap: 6.0 }) { mut rw =>
-                            draw_input(mut rw, "fni", s.field_note, "Log persistent field note...", pal, 0.0, { move t => Msg.EditFieldNote(move t) })
-                            draw_button(mut rw, "fns", "Save", pal.accent, native.WHITE, .SaveFieldNote)
-                        }
-                        for fl in s.ledger.field_logs {
-                            c.text("fl_${fl.id}", "• ${fl.created_at}: ${fl.note}", native.Style { color: pal.muted, font_size: 11.0 })
-                        }
+                } else {
+                    body.scroll("ops_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 86.0, gap: 10.0 }) { mut sc =>
+                        draw_ops_status_bar(mut sc, s, pal)
+                        draw_ops_lockout_deck(mut sc, s, pal)
+                        draw_ops_kpi_strip(mut sc, s, pal, false)
+                        draw_ops_quick_launchers(mut sc, s, pal)
+                        draw_ops_today_summary(mut sc, s, pal)
+                        draw_ops_advanced_tools(mut sc, s, pal)
                     }
                 }
             }
             .Dag => {
                 if landscape {
                     body.row("dag_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
-                        sp.scroll("dag_left", native.Style { flex: 1.0, gap: 8.0 }) { mut l =>
+                        sp.scroll("dag_left", native.Style { flex: 1.0, gap: 8.0, padding_bottom: 84.0 }) { mut l =>
                             draw_dag_controls_card(mut l, s, pal)
                         }
-                        sp.scroll("dag_right", native.Style { flex: 1.0, gap: 8.0 }) { mut rg =>
+                        sp.scroll("dag_right", native.Style { flex: 1.0, gap: 8.0, padding_bottom: 84.0 }) { mut rg =>
                             draw_dag_list_card(mut rg, s, pal)
                         }
                     }
                 } else {
-                    body.scroll("dag_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                    body.scroll("dag_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                         draw_dag_controls_card(mut sc, s, pal)
                         draw_dag_list_card(mut sc, s, pal)
                     }
@@ -1899,22 +3798,22 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
             .Map3D => {
                 if landscape {
                     body.row("map_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
-                        sp.scroll("map_left", native.Style { flex: 1.1, gap: 8.0 }) { mut l =>
+                        sp.scroll("map_left", native.Style { flex: 1.1, gap: 8.0, padding_bottom: 84.0 }) { mut l =>
                             draw_map_viewport_card(mut l, s, pal)
                         }
-                        sp.scroll("map_right", native.Style { flex: 0.9, gap: 8.0 }) { mut rg =>
+                        sp.scroll("map_right", native.Style { flex: 0.9, gap: 8.0, padding_bottom: 84.0 }) { mut rg =>
                             draw_map_controls_and_list(mut rg, s, pal)
                         }
                     }
                 } else {
-                    body.scroll("map_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                    body.scroll("map_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                         draw_map_viewport_card(mut sc, s, pal)
                         draw_map_controls_and_list(mut sc, s, pal)
                     }
                 }
             }
             .Csa => {
-                body.scroll("csa_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                body.scroll("csa_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                     draw_card(mut sc, "cs_new", pal) { mut c =>
                         c.text("h", "Atomic CSA Shares, 15-Min Holds & Cutoff Swaps", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
                         c.row("sn", native.Style { gap: 6.0 }) { mut rw =>
@@ -1940,22 +3839,22 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
             .Agent => {
                 if landscape {
                     body.row("ag_split", native.Style { flex: 1.0, padding: 8.0, gap: 8.0, align: .Stretch }) { mut sp =>
-                        sp.scroll("ag_left", native.Style { flex: 0.9, gap: 8.0 }) { mut l =>
+                        sp.scroll("ag_left", native.Style { flex: 0.9, gap: 8.0, padding_bottom: 84.0 }) { mut l =>
                             draw_agent_controls_card(mut l, s, pal)
                         }
-                        sp.scroll("ag_right", native.Style { flex: 1.1, gap: 8.0 }) { mut rg =>
+                        sp.scroll("ag_right", native.Style { flex: 1.1, gap: 8.0, padding_bottom: 84.0 }) { mut rg =>
                             draw_agent_messages_card(mut rg, s, pal)
                         }
                     }
                 } else {
-                    body.scroll("ag_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                    body.scroll("ag_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                         draw_agent_controls_card(mut sc, s, pal)
                         draw_agent_messages_card(mut sc, s, pal)
                     }
                 }
             }
             .Config => {
-                body.scroll("cfg_sc", native.Style { flex: 1.0, padding: 10.0, gap: 10.0 }) { mut sc =>
+                body.scroll("cfg_sc", native.Style { flex: 1.0, padding: 10.0, padding_bottom: 84.0, gap: 10.0 }) { mut sc =>
                     draw_card(mut sc, "ll_c", pal) { mut c =>
                         c.text("h", "On-Device ARM64 llama.cpp (Zero-PC GGUF + Lazy-GBNF)", native.Style { color: pal.ink, font_size: 13.5, weight: .Bold })
                         c.text("st", s.llama_status, native.Style { color: pal.muted, font_size: 11.0 })
@@ -2021,6 +3920,7 @@ priv fn draw_body(mut r: native.View<Msg>, s: State, pal: Palette, landscape: bo
 
 pub fn draw(s: State, mut v: native.View<Msg>) {
     let pal = palette(s)
+    v.status_bar(if s.dark { .Light } else { .Dark })
 
     // Lifecycle native side-effects
     let now_ms = v.time()
@@ -2170,26 +4070,60 @@ pub fn draw(s: State, mut v: native.View<Msg>) {
         }
     }
 
-    // Dynamic safe area insets + adaptive portrait <-> landscape orientation
+    // Dynamic safe area insets + keyboard inset + adaptive portrait <-> landscape orientation
     let pad_top = if v.env.top > 0.0 { v.env.top } else { 24.0 }
     let pad_bot = if v.env.bottom > 0.0 { v.env.bottom } else { 10.0 }
     let pad_left = if v.env.left > 0.0 { v.env.left } else { 0.0 }
     let pad_right = if v.env.right > 0.0 { v.env.right } else { 0.0 }
     let landscape = v.env.width > v.env.height && v.env.width > 0.0
+    let kb_open = v.env.keyboard > 0.0
+    let kb_pad = if kb_open { v.env.keyboard } else { pad_bot }
+    let win_h = if v.env.height > 0.0 { v.env.height } else { 844.0 }
+    let avail_h = win_h - pad_top - kb_pad - 24.0
+    let sheet_h = if avail_h < 220.0 { 220.0 } else if avail_h > 620.0 { 620.0 } else { avail_h }
+    let fab_bottom = if landscape { pad_bot + 16.0 } else { pad_bot + 72.0 }
 
-    if landscape {
-        v.row("root_land", native.Style { flex: 1.0, align: .Stretch, background: pal.bg, padding_top: pad_top, padding_bottom: pad_bot, padding_left: pad_left, padding_right: pad_right }) { mut r =>
-            draw_nav_rail(mut r, s, pal)
-            r.col("main", native.Style { flex: 1.0 }) { mut m =>
-                draw_header(mut m, s, pal)
-                draw_body(mut m, s, pal, true)
+    v.col("app_root", native.Style { flex: 1.0, background: pal.bg }) { mut ar =>
+        if landscape {
+            ar.row("root_land", native.Style { flex: 1.0, align: .Stretch, background: pal.bg, padding_top: pad_top, padding_bottom: pad_bot, padding_left: pad_left, padding_right: pad_right }) { mut r =>
+                draw_nav_rail(mut r, s, pal)
+                r.col("main", native.Style { flex: 1.0 }) { mut m =>
+                    draw_header(mut m, s, pal)
+                    draw_body(mut m, s, pal, true)
+                }
+            }
+        } else {
+            ar.col("root_port", native.Style { flex: 1.0, background: pal.bg, padding_top: pad_top, padding_bottom: pad_bot, padding_left: pad_left, padding_right: pad_right }) { mut r =>
+                draw_header(mut r, s, pal)
+                draw_body(mut r, s, pal, false)
+                draw_nav_bar(mut r, s, pal)
             }
         }
-    } else {
-        v.col("root_port", native.Style { flex: 1.0, background: pal.bg, padding_top: pad_top, padding_bottom: pad_bot, padding_left: pad_left, padding_right: pad_right }) { mut r =>
-            draw_header(mut r, s, pal)
-            draw_body(mut r, s, pal, false)
-            draw_nav_bar(mut r, s, pal)
+
+        if s.active_qf is .None && !kb_open {
+            ar.button("fab_ql", "+ Quick Log", .OpenQuickForm(.FieldNote), native.Style {
+                position: .Absolute,
+                right: pad_right + 14.0,
+                bottom: fab_bottom,
+                z: 30.0,
+                min_height: 54.0,
+                padding_x: 18.0,
+                radius: 27.0,
+                background: pal.accent,
+                color: native.WHITE,
+                font_size: 14.0,
+                weight: .Bold,
+                shadow_y: 4.0,
+                shadow_blur: 10.0,
+                shadow_color: native.BLACK.fade(0.35),
+                press_scale: 0.96,
+                press_opacity: 0.85,
+                press_area: 4.0
+            })
+        }
+
+        if !(s.active_qf is .None) {
+            draw_quick_form_sheet(mut ar, s, pal, kb_pad, pad_left, pad_right, sheet_h)
         }
     }
 }

@@ -36,9 +36,17 @@ let pinLat = 38.5447, pinLon = -121.7403;
 let yaw = 0.62, pitch = 0.54, camZoom = 1.0, dragging = false, dragMoved = false, lastX = 0, lastY = 0;
 let pendingHitl = null;
 let localThreads = {};
+let currentTheme = 'daylight';
+let lastSyncAt = '';
+let lockoutCollapsed = false;
+let qfCategory = 'all';
+let qfNoteMode = 'production';
+let qfCsaFulfill = 'hold';
+let qfTourMode = 'book';
+let qfStructMode = 'production';
 
 const VIEW_META = {
-  dashboard: ['Farm Dashboard', 'Live KPIs, active safety lockouts, farm mini-map, and quick actions'],
+  dashboard: ['Farm Dashboard', 'Live status, safety lockouts, field queue, and 11 thumb-first quick forms'],
   map: ['Map & 3D Planner', '2D parcel/REI/trail GIS map, 3D orbit extrusion, BOM, CAD & GeoPackage exports'],
   assets: ['Asset Registry', 'Land & beds, plantings, animals & herds, structures, lots, fiber & FSMA GLNs'],
   logs: ['Logs & Quick Forms', 'Unified farmOS event journal: harvests, sprays, vet locks, dairy, FSMA CTEs & notes'],
@@ -65,6 +73,115 @@ function modeLabel(m) {
   return String(m || '').toLowerCase() === 'agritourism' ? 'Agritourism' : 'Production';
 }
 
+function todayIso() {
+  return (state && state.today) || '2026-06-01';
+}
+
+function parseIsoDayNum(s) {
+  const d = Date.parse(String(s || '') + 'T00:00:00Z');
+  return isNaN(d) ? Date.parse('2026-06-01T00:00:00Z') / 86400000 : d / 86400000;
+}
+
+function addDaysIso(isoDate, deltaDays) {
+  const baseMs = Date.parse(String(isoDate || todayIso()) + 'T00:00:00Z');
+  const ms = (isNaN(baseMs) ? Date.parse('2026-06-01T00:00:00Z') : baseMs) + (Number(deltaDays) || 0) * 86400000;
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return y + '-' + m + '-' + day;
+}
+
+function daysUntilIso(targetIso) {
+  return Math.round(parseIsoDayNum(targetIso) - parseIsoDayNum(todayIso()));
+}
+
+function formatCountdown(days) {
+  if (days < 0) return 'Cleared ' + Math.abs(days) + 'd ago';
+  if (days === 0) return 'Ends today (<24h)';
+  if (days <= 2) return days + 'd (' + (days * 24) + 'h) left';
+  return days + 'd left';
+}
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const toRad = x => (Number(x) || 0) * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function stepInput(id, delta, minVal, maxVal, decimals, cbName) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const cur = parseFloat(el.value);
+  let next = (isNaN(cur) ? 0 : cur) + delta;
+  if (typeof minVal === 'number') next = Math.max(minVal, next);
+  if (typeof maxVal === 'number') next = Math.min(maxVal, next);
+  el.value = decimals > 0 ? next.toFixed(decimals) : String(Math.round(next));
+  if (cbName && typeof window[cbName] === 'function') window[cbName]();
+}
+
+function setFieldVal(id, val, cbName) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.value = String(val);
+  if (cbName && typeof window[cbName] === 'function') window[cbName]();
+}
+
+function renderStepper(id, val, step, minVal, maxVal, decimals, cbName, unitText) {
+  const cbArg = cbName ? (',\\'' + cbName + '\\'') : ',\\'\\'';
+  const onIn = cbName ? (' oninput="' + cbName + '()"') : '';
+  return '<div class="stepper-ctrl stepper-row">' +
+    '<button type="button" class="step-btn stepper-btn" aria-label="Decrease" onclick="stepInput(\\'' + id + '\\',' + (-step) + ',' + minVal + ',' + maxVal + ',' + decimals + cbArg + ')">&minus;</button>' +
+    '<input id="' + id + '" type="number" step="' + step + '" min="' + minVal + '" max="' + maxVal + '" value="' + esc(val) + '"' + onIn + ' />' +
+    '<button type="button" class="step-btn stepper-btn" aria-label="Increase" onclick="stepInput(\\'' + id + '\\',' + step + ',' + minVal + ',' + maxVal + ',' + decimals + cbArg + ')">+</button>' +
+    (unitText ? '<span class="muted" style="font-weight:700;padding:0 4px">' + esc(unitText) + '</span>' : '') +
+  '</div>';
+}
+
+function renderPresetChips(targetId, items, cbName, activeVal) {
+  return '<div class="preset-row preset-chips">' + items.map(it => {
+    const label = typeof it === 'object' ? it.label : String(it);
+    const val = typeof it === 'object' ? it.val : String(it);
+    const isAct = activeVal != null && String(activeVal) === String(val);
+    return '<button type="button" class="preset-chip' + (isAct ? ' active' : '') + '" data-target="' + esc(targetId) + '" data-val="' + esc(val) + '" data-cb="' + esc(cbName || '') + '" onclick="setFieldVal(this.dataset.target,this.dataset.val,this.dataset.cb)">' + esc(label) + '</button>';
+  }).join('') + '</div>';
+}
+
+function getRecentQf() {
+  try {
+    const arr = JSON.parse(localStorage.getItem('agrios_recent_qf') || '[]');
+    return Array.isArray(arr) ? arr.slice(0, 4) : [];
+  } catch (e) { return []; }
+}
+
+function recordRecentQf(key) {
+  if (!key) return;
+  const arr = getRecentQf().filter(k => k !== key);
+  arr.unshift(key);
+  try { localStorage.setItem('agrios_recent_qf', JSON.stringify(arr.slice(0, 4))); } catch (e) {}
+  if (activeView === 'dashboard') renderQuickDeck();
+}
+
+function getPinnedQf() {
+  try {
+    const arr = JSON.parse(localStorage.getItem('agrios_pinned_qf') || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function togglePinQf(key, evt) {
+  if (evt) evt.stopPropagation();
+  const arr = getPinnedQf();
+  const idx = arr.indexOf(key);
+  if (idx >= 0) arr.splice(idx, 1);
+  else arr.unshift(key);
+  try { localStorage.setItem('agrios_pinned_qf', JSON.stringify(arr.slice(0, 6))); } catch (e) {}
+  renderQuickDeck();
+}
+
 function getAuthHeaders(extra) {
   const h = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
   const tok = localStorage.getItem('agrios_bearer_token') || '';
@@ -72,12 +189,25 @@ function getAuthHeaders(extra) {
   return h;
 }
 
+function showToast(msg, isErr) {
+  const host = document.getElementById('toastHost');
+  if (!host) return;
+  while (host.children.length >= 3) host.removeChild(host.firstChild);
+  const el = document.createElement('div');
+  el.className = 'toast ' + (isErr ? 'err' : 'ok');
+  el.innerHTML = '<span>' + esc(String(msg || '')) + '</span><button type="button" class="banner-close" onclick="this.parentNode&&this.parentNode.remove()">&times;</button>';
+  host.appendChild(el);
+  setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, isErr ? 5600 : 3800);
+}
+
 function banner(msg, isErr) {
   const b = document.getElementById('banner');
   const txt = document.getElementById('bannerText');
-  if (!b || !txt) return;
-  txt.textContent = String(msg || '');
-  b.className = 'banner show ' + (isErr ? 'err' : 'ok');
+  if (b && txt) {
+    txt.textContent = String(msg || '');
+    b.className = 'banner show ' + (isErr ? 'err' : 'ok');
+  }
+  showToast(msg, isErr);
 }
 
 function closeBanner() {
@@ -85,14 +215,46 @@ function closeBanner() {
   if (b) b.className = 'banner';
 }
 
-function toggleAmoled() {
-  document.body.classList.toggle('amoled');
-  const on = document.body.classList.contains('amoled');
-  localStorage.setItem('agrios_theme', on ? 'amoled' : 'daylight');
+function setTheme(theme, silent) {
+  const t = (theme === 'sunlight' || theme === 'amoled') ? theme : 'daylight';
+  currentTheme = t;
+  document.body.classList.toggle('sunlight', t === 'sunlight');
+  document.body.classList.toggle('amoled', t === 'amoled');
+  try { localStorage.setItem('agrios_theme', t); } catch (e) {}
+  const labels = { daylight: 'Theme: Daylight', sunlight: 'Theme: Sunlight Max', amoled: 'Theme: AMOLED #000' };
   const lbl = document.getElementById('themeBtnLabel');
-  if (lbl) lbl.textContent = on ? 'Daylight Theme' : 'AMOLED #000 Dark';
-  if (activeView === 'plans') renderPlansView();
-  if (activeView === 'map' && mapMode === '3d') draw3dCanvas();
+  if (lbl) lbl.textContent = labels[t];
+  const dBtn = document.getElementById('moreThemeDay');
+  const sBtn = document.getElementById('moreThemeSun');
+  const aBtn = document.getElementById('moreThemeAmoled');
+  if (dBtn) dBtn.classList.toggle('active', t === 'daylight');
+  if (sBtn) sBtn.classList.toggle('active', t === 'sunlight');
+  if (aBtn) aBtn.classList.toggle('active', t === 'amoled');
+  if (!silent) {
+    if (activeView === 'dashboard') renderDashStatusBar();
+    if (activeView === 'plans') renderPlansView();
+    if (activeView === 'map' && mapMode === '3d') draw3dCanvas();
+    showToast('Display theme: ' + (t === 'sunlight' ? 'Outdoor Sunlight High-Contrast' : (t === 'amoled' ? 'AMOLED #000 Dark' : 'Daylight')), false);
+  }
+}
+
+function cycleTheme() {
+  const next = currentTheme === 'daylight' ? 'sunlight' : (currentTheme === 'sunlight' ? 'amoled' : 'daylight');
+  setTheme(next, false);
+}
+
+function toggleAmoled() {
+  cycleTheme();
+}
+
+function toggleMoreDrawer(force) {
+  const dr = document.getElementById('moreDrawer');
+  const bd = document.getElementById('moreBackdrop');
+  if (!dr || !bd) return;
+  const open = typeof force === 'boolean' ? force : !dr.classList.contains('open');
+  dr.classList.toggle('open', open);
+  bd.classList.toggle('open', open);
+  dr.setAttribute('aria-hidden', open ? 'false' : 'true');
 }
 
 function toggleSidebar(force) {
@@ -111,6 +273,10 @@ function setMode(m) {
   const ba = document.getElementById('btnAgri');
   if (bp) bp.className = 'mode-btn ' + (mode === 'production' ? 'active-prod' : '');
   if (ba) ba.className = 'mode-btn ' + (mode === 'agritourism' ? 'active-agri' : '');
+  const mbp = document.getElementById('moreBtnProd');
+  const mba = document.getElementById('moreBtnAgri');
+  if (mbp) mbp.className = 'mode-btn ' + (mode === 'production' ? 'active-prod' : '');
+  if (mba) mba.className = 'mode-btn ' + (mode === 'agritourism' ? 'active-agri' : '');
   const sp = document.getElementById('structPrompt');
   if (sp) {
     sp.value = mode === 'agritourism'
@@ -127,11 +293,15 @@ function setView(v) {
   activeView = v;
   document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + v));
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.view === v));
+  const secondaryViews = ['assets', 'plans', 'commerce', 'compliance'];
+  const activeBnav = secondaryViews.indexOf(v) >= 0 ? 'more' : v;
+  document.querySelectorAll('.bottom-nav-btn').forEach(el => el.classList.toggle('active', el.dataset.bview === activeBnav));
   const titleEl = document.getElementById('viewTitle');
   const subEl = document.getElementById('viewSub');
   if (titleEl) titleEl.textContent = VIEW_META[v][0];
   if (subEl) subEl.textContent = VIEW_META[v][1];
   toggleSidebar(false);
+  toggleMoreDrawer(false);
   renderActiveView();
   if (v === 'agent') { loadSkills(true); loadMemory(''); }
   if (v === 'compliance') { loadMetrics(); checkAudit(true); }
@@ -176,7 +346,7 @@ async function postJson(url, body, extraHeaders) {
       return data;
     }
     banner(data.message || 'Saved in Blood SQLite', false);
-    await refresh();
+    await refreshAll();
     return data;
   } catch (e) {
     banner('Request error: ' + e.message, true);
@@ -188,6 +358,8 @@ async function refresh() {
   try {
     const r = await fetch('/api/state', { headers: getAuthHeaders() });
     state = await r.json();
+    const now = new Date();
+    lastSyncAt = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0') + ':' + String(now.getSeconds()).padStart(2, '0');
     if (!selectedInspect && state.structures && state.structures.length) {
       selectedInspect = { kind: 'structure', id: state.structures[0].id };
     }
@@ -195,7 +367,12 @@ async function refresh() {
     checkAudit(true);
   } catch (e) {
     banner('Failed to load /api/state: ' + e.message, true);
+    if (activeView === 'dashboard') renderDashStatusBar();
   }
+}
+
+async function refreshAll() {
+  return refresh();
 }
 
 async function checkAudit(silent) {
@@ -246,14 +423,20 @@ function updateBadges() {
     badge.textContent = conflicts + ' sync conflict' + (conflicts === 1 ? '' : 's');
     badge.className = 'status-pill ' + (conflicts > 0 ? 'err' : '');
   }
-  const lockCount = (state.lockouts || []).length + (state.vets || []).length;
+  const badLots = (state.lots || []).filter(l => l.health && l.health !== 'clean').length;
+  const holdsCount = (state.holds || []).filter(h => !h.confirmed).length;
+  const lockCount = (state.lockouts || []).length + (state.vets || []).length + badLots;
   const nbDash = document.getElementById('navBadgeLockouts');
   if (nbDash) {
     nbDash.textContent = lockCount > 0 ? String(lockCount) : '';
     nbDash.className = 'nav-badge ' + (lockCount > 0 ? 'warn' : '');
     nbDash.style.display = lockCount > 0 ? 'inline-block' : 'none';
   }
-  const holdsCount = (state.holds || []).filter(h => !h.confirmed).length;
+  const bnavLock = document.getElementById('bnavBadgeLockouts');
+  if (bnavLock) {
+    bnavLock.textContent = lockCount > 0 ? String(lockCount) : '';
+    bnavLock.style.display = lockCount > 0 ? 'inline-flex' : 'none';
+  }
   const nbCom = document.getElementById('navBadgeHolds');
   if (nbCom) {
     nbCom.textContent = holdsCount > 0 ? String(holdsCount) : '';
@@ -264,6 +447,22 @@ function updateBadges() {
     nbSync.textContent = conflicts > 0 ? String(conflicts) : '';
     nbSync.className = 'nav-badge ' + (conflicts > 0 ? 'warn' : '');
     nbSync.style.display = conflicts > 0 ? 'inline-block' : 'none';
+  }
+  const moreAlerts = holdsCount + conflicts;
+  const bnavMore = document.getElementById('bnavBadgeMore');
+  if (bnavMore) {
+    bnavMore.textContent = moreAlerts > 0 ? String(moreAlerts) : '';
+    bnavMore.style.display = moreAlerts > 0 ? 'inline-flex' : 'none';
+  }
+  const mh = document.getElementById('moreBadgeHolds');
+  if (mh) {
+    mh.textContent = holdsCount + ' hold' + (holdsCount === 1 ? '' : 's');
+    mh.className = 'badge ' + (holdsCount > 0 ? 'warn' : '');
+  }
+  const mc = document.getElementById('moreBadgeConflicts');
+  if (mc) {
+    mc.textContent = conflicts + ' conflict' + (conflicts === 1 ? '' : 's');
+    mc.className = 'badge ' + (conflicts > 0 ? 'err' : 'ok');
   }
 }
 
@@ -340,6 +539,43 @@ function renderActiveView() {
 
 priv fn js_dashboard_and_map() -> str {
     """
+const QF_CATS = [
+  ['all', 'All (11)'],
+  ['field', 'Field'],
+  ['livestock', 'Livestock'],
+  ['myco', 'Mycology & Fiber'],
+  ['commerce', 'Commerce & Site']
+];
+
+const QUICK_FORMS = [
+  { key: 'spray', cat: 'field', title: 'Spray Lockout', hint: 'REI / PHI + 30m buffer', badge: 'REI/PHI', danger: true, kw: 'spray chemical organic spinosad neem rei phi lockout', fn: 'openSprayModal' },
+  { key: 'harvest', cat: 'field', title: 'Harvest Log', hint: 'Live PHI interlock check', badge: 'PHI SAFE', danger: false, kw: 'harvest pick crop bed yield kg phi', fn: 'openHarvestModal' },
+  { key: 'note', cat: 'field', title: 'Field Note', hint: 'Mode + 1-tap tags', badge: 'OBS', danger: false, kw: 'note observation irrigation pest weather equip biosecurity guest', fn: 'openNoteModal' },
+  { key: 'weight', cat: 'livestock', title: 'Animal Weight', hint: 'Auto weight + live ADG', badge: 'ADG', danger: false, kw: 'weight animal steer cattle flock adg gain kg', fn: 'openWeightModal' },
+  { key: 'move', cat: 'livestock', title: 'Paddock Move', hint: 'Pasture chips + vet pill', badge: 'ROTATE', danger: false, kw: 'paddock move rotation pasture graze animal', fn: 'openMovePaddockModal' },
+  { key: 'vet', cat: 'livestock', title: 'Vet Treatment', hint: 'Withdrawal hard-lock', badge: 'VET LOCK', danger: true, kw: 'vet veterinary medicine withdrawal lock treatment', fn: 'openVetModal' },
+  { key: 'flush', cat: 'myco', title: 'Mushroom Flush', hint: 'Live BE% + clean guard', badge: 'BE%', danger: false, kw: 'flush mushroom fruiting block harvest be yield myco', fn: 'openFlushModal' },
+  { key: 'contam', cat: 'myco', title: 'Contamination', hint: 'Lineage blast preview', badge: 'FSMA', danger: true, kw: 'contamination quarantine suspect dag lineage mold recall', fn: 'openContamModal' },
+  { key: 'csa_sale', cat: 'commerce', title: 'CSA Sale', hint: 'Hold or direct reconcile', badge: 'CSA', danger: false, kw: 'csa sale reserve hold reconcile order share addon box', fn: 'openCsaSaleModal' },
+  { key: 'tour_slot', cat: 'commerce', title: 'Tour / U-Pick', hint: 'Book guest or add slot', badge: 'TOUR', danger: false, kw: 'tour upick guest book slot agritourism visitor', fn: 'openTourSlotModal' },
+  { key: 'structure', cat: 'commerce', title: 'Structure Plan', hint: '30m REI + ADA preview', badge: '3D/GIS', danger: false, kw: 'structure plan greenhouse barn pavilion ada rei 3d cad', fn: 'openStructurePlanModal' }
+];
+
+function openQuickFormByKey(key) {
+  const qf = QUICK_FORMS.find(x => x.key === key);
+  if (qf && typeof window[qf.fn] === 'function') window[qf.fn]();
+}
+
+function setQfCategory(cat) {
+  qfCategory = cat || 'all';
+  renderQuickDeck();
+}
+
+function toggleLockoutCollapse() {
+  lockoutCollapsed = !lockoutCollapsed;
+  renderDashboard();
+}
+
 function computeAvgBe() {
   if (!state) return 0;
   const fLots = (state.lots || []).filter(l => l.domain === 'mushroom' && l.stage === 'FRUITING' && l.dry_substrate_kg > 0);
@@ -348,43 +584,330 @@ function computeAvgBe() {
   return sum / fLots.length;
 }
 
+function renderDashStatusBar() {
+  const el = document.getElementById('dashStatusBar');
+  if (!el) return;
+  const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  const outboxCount = (state && state.outbox ? state.outbox.length : 0);
+  const conflictCount = (state && state.conflicts ? state.conflicts.length : 0);
+  const syncDotCls = !online ? 'err' : (conflictCount > 0 ? 'warn' : 'ok');
+  const themeLabel = currentTheme === 'sunlight' ? 'Sun Max' : (currentTheme === 'amoled' ? 'AMOLED' : 'Daylight');
+  el.innerHTML =
+    '<div class="row" style="gap:8px">' +
+      '<span class="sync-pill"><span class="sync-dot ' + syncDotCls + '"></span><strong>' + (online ? 'Online' : 'Offline') + '</strong></span>' +
+      '<span class="muted mono">' + esc(todayIso()) + (lastSyncAt ? (' · Sync ' + esc(lastSyncAt)) : '') + '</span>' +
+      (outboxCount > 0 || conflictCount > 0
+        ? '<button type="button" class="sm ' + (conflictCount > 0 ? 'danger' : '') + '" onclick="setView(\\'compliance\\')">' + esc(outboxCount) + ' queued · ' + esc(conflictCount) + ' conflicts</button>'
+        : '') +
+    '</div>' +
+    '<div class="row" style="gap:8px;margin-left:auto">' +
+      '<div class="mode-pill-switch mode-seg" role="group" aria-label="Farm Mode">' +
+        '<button type="button" class="mode-btn ' + (mode === 'production' ? 'active-prod' : '') + '" onclick="setMode(\\'production\\')">Production</button>' +
+        '<button type="button" class="mode-btn ' + (mode === 'agritourism' ? 'active-agri' : '') + '" onclick="setMode(\\'agritourism\\')">Agritourism</button>' +
+      '</div>' +
+      '<button type="button" class="sm theme-cycle-btn" onclick="cycleTheme()" title="Cycle Daylight / Outdoor Sunlight / AMOLED Dark">Theme: ' + esc(themeLabel) + '</button>' +
+    '</div>';
+}
+
+function jumpKpi(target) {
+  if (target === 'lockouts') {
+    const deck = document.getElementById('dashLockoutDeck');
+    if (lockoutCollapsed) { lockoutCollapsed = false; renderDashboard(); }
+    if (deck && deck.scrollIntoView) deck.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (target === 'plans') { setView('plans'); return; }
+  if (target === 'livestock') { assetTab = 'animals'; setView('assets'); return; }
+  if (target === 'myco') {
+    setView('plans');
+    setTimeout(() => {
+      const dag = document.getElementById('dagSvgWrap');
+      if (dag && dag.scrollIntoView) dag.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return;
+  }
+  if (target === 'commerce') { setView('commerce'); return; }
+  if (target === 'map') { setView('map'); return; }
+  if (target === 'compliance') { setView('compliance'); return; }
+  setView('logs');
+}
+
+function renderQuickDeck() {
+  const catsEl = document.getElementById('qfCats');
+  if (catsEl) {
+    catsEl.innerHTML = QF_CATS.map(c =>
+      '<button type="button" class="preset-chip' + (qfCategory === c[0] ? ' active' : '') + '" onclick="setQfCategory(\\'' + c[0] + '\\')">' + esc(c[1]) + '</button>'
+    ).join('');
+  }
+
+  const recEl = document.getElementById('qfRecents');
+  if (recEl) {
+    const pinned = getPinnedQf();
+    const recents = getRecentQf();
+    const combined = [];
+    pinned.concat(recents).forEach(k => { if (combined.indexOf(k) < 0) combined.push(k); });
+    const qfs = combined.map(k => QUICK_FORMS.find(x => x.key === k)).filter(Boolean).slice(0, 5);
+    if (qfs.length) {
+      recEl.style.display = 'flex';
+      recEl.innerHTML = '<span class="muted" style="font-weight:700;align-self:center;margin-right:4px">Pinned / Recent:</span>' +
+        qfs.map(q =>
+          '<button type="button" class="quick-chip" data-key="' + esc(q.key) + '" onclick="openQuickFormByKey(this.dataset.key)">' +
+          (pinned.indexOf(q.key) >= 0 ? '&#9733; ' : '') + esc(q.title) + '</button>'
+        ).join('');
+    } else {
+      recEl.style.display = 'none';
+      recEl.innerHTML = '';
+    }
+  }
+
+  const gridEl = document.getElementById('qfGrid');
+  if (gridEl) {
+    const q = ((document.getElementById('qfSearch') && document.getElementById('qfSearch').value) || '').trim().toLowerCase();
+    const pinned = getPinnedQf();
+    const list = QUICK_FORMS.filter(item => {
+      if (qfCategory !== 'all' && item.cat !== qfCategory) return false;
+      if (q && !(item.title + ' ' + item.hint + ' ' + item.kw).toLowerCase().includes(q)) return false;
+      return true;
+    });
+    gridEl.innerHTML = list.length
+      ? list.map(item => {
+          const isPin = pinned.indexOf(item.key) >= 0;
+          return '<div class="qf-tile' + (item.danger ? ' qf-danger' : '') + '" role="button" tabindex="0" data-key="' + esc(item.key) + '" onclick="openQuickFormByKey(this.dataset.key)" onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\'){event.preventDefault();openQuickFormByKey(this.dataset.key);}">' +
+            '<span class="qf-icon">' + esc(item.badge.slice(0, 3)) + '</span>' +
+            '<div class="qf-meta">' +
+              '<span class="qf-title">' + esc(item.title) + '</span>' +
+              '<span class="qf-hint">' + esc(item.hint) + '</span>' +
+            '</div>' +
+            '<button type="button" class="sm compact" style="margin-left:auto;min-height:28px;padding:2px 6px" title="' + (isPin ? 'Unpin' : 'Pin to top') + '" data-key="' + esc(item.key) + '" onclick="togglePinQf(this.dataset.key,event)">' + (isPin ? '&#9733;' : '&#9734;') + '</button>' +
+            (isPin ? '<span class="qf-pin-dot"></span>' : '') +
+          '</div>';
+        }).join('')
+      : '<div class="muted">No quick forms match your filter.</div>';
+  }
+}
+
+function renderFieldQueue() {
+  const body = document.getElementById('dashQueueBody');
+  const cnt = document.getElementById('dashQueueCount');
+  if (!body || !state) return;
+  const today = todayIso();
+  const rows = [];
+
+  // 1. Active crop plans (with live PHI lock awareness)
+  const activeCrops = (state.crops || []).filter(c => (c.start_date <= today && today <= c.end_date) || c.rotation_warning);
+  (activeCrops.length ? activeCrops : (state.crops || [])).slice(0, 3).forEach(c => {
+    const phiLock = (state.lockouts || []).find(l => l.asset_id === c.bed_id && today < l.phi_until);
+    rows.push(
+      '<div class="queue-item' + (phiLock ? ' q-crit' : '') + '">' +
+        '<div class="queue-main">' +
+          '<div class="queue-title"><span class="badge ' + (phiLock ? 'err' : 'ok') + '">CROP</span> ' + esc(c.variety) + ' <span class="muted">&middot; ' + esc(c.bed_name) + '</span></div>' +
+          '<div class="queue-meta">' + esc(c.start_date) + ' .. ' + esc(c.end_date) + (phiLock ? (' &middot; PHI locked until ' + esc(phiLock.phi_until)) : (c.rotation_warning ? (' &middot; ' + esc(c.rotation_warning)) : ' &middot; Ready for harvest check')) + '</div>' +
+        '</div>' +
+        '<div class="queue-actions">' +
+          '<button type="button" class="' + (phiLock ? 'danger' : 'primary') + ' sm" data-bed="' + esc(c.bed_id) + '" data-crop="' + esc(c.variety) + '" onclick="openHarvestModal(this.dataset.bed,this.dataset.crop)">' + (phiLock ? 'PHI Locked' : '+ Harvest') + '</button>' +
+        '</div>' +
+      '</div>'
+    );
+  });
+
+  // 2. Ready clean fruiting mushroom blocks
+  (state.lots || []).filter(l => l.domain === 'mushroom' && l.stage === 'FRUITING' && l.health === 'clean').slice(0, 3).forEach(l => {
+    const be = l.dry_substrate_kg > 0 ? ((l.fresh_harvest_kg / l.dry_substrate_kg) * 100).toFixed(1) + '%' : '-';
+    rows.push(
+      '<div class="queue-item q-info">' +
+        '<div class="queue-main">' +
+          '<div class="queue-title"><span class="badge info">MYCO</span> <span class="mono">' + esc(l.tlc) + '</span> <span class="badge ok">BE ' + esc(be) + '</span></div>' +
+          '<div class="queue-meta">' + esc(l.taxon) + ' &middot; Flushes: ' + esc(l.flushes) + ' (' + esc(l.fresh_harvest_kg.toFixed(2)) + ' kg) &middot; Clean</div>' +
+        '</div>' +
+        '<div class="queue-actions">' +
+          '<button type="button" class="primary sm" data-id="' + esc(l.id) + '" onclick="openFlushModal(this.dataset.id)">+ Log Flush</button>' +
+        '</div>' +
+      '</div>'
+    );
+  });
+
+  // 3. Low-stock CSA items
+  const csaNonTours = (state.csa || []).filter(i => i.item_type !== 'tour_slot' && i.item_type !== 'upick_slot');
+  const lowCsa = csaNonTours.filter(i => i.qty_total > 0 && (i.qty_available / i.qty_total) <= 0.65);
+  (lowCsa.length ? lowCsa : csaNonTours).slice(0, 2).forEach(i => {
+    const isLow = i.qty_total > 0 && (i.qty_available / i.qty_total) <= 0.4;
+    rows.push(
+      '<div class="queue-item' + (isLow ? ' q-warn' : '') + '">' +
+        '<div class="queue-main">' +
+          '<div class="queue-title"><span class="badge ' + (isLow ? 'warn' : 'ok') + '">CSA</span> ' + esc(i.title) + ' <span class="badge">' + esc(i.qty_available) + '/' + esc(i.qty_total) + ' left</span></div>' +
+          '<div class="queue-meta">' + esc(fmtMoney(i.price_cents)) + ' &middot; Cutoff ' + esc(i.cutoff_date) + '</div>' +
+        '</div>' +
+        '<div class="queue-actions">' +
+          '<button type="button" class="primary sm" data-id="' + esc(i.id) + '" onclick="openCsaSaleModal(this.dataset.id)">Sell / Hold</button>' +
+          '<button type="button" class="sm" data-id="' + esc(i.id) + '" onclick="postJson(\\'/api/csa/restock\\',{item_id:this.dataset.id,qty:5})">+5 Stock</button>' +
+        '</div>' +
+      '</div>'
+    );
+  });
+
+  // 4. Upcoming Tour / U-Pick slots
+  (state.csa || []).filter(i => i.item_type === 'tour_slot' || i.item_type === 'upick_slot').slice(0, 2).forEach(i => {
+    rows.push(
+      '<div class="queue-item q-warn">' +
+        '<div class="queue-main">' +
+          '<div class="queue-title"><span class="badge warn">TOUR</span> ' + esc(i.title) + ' <span class="badge">' + esc(i.qty_available) + '/' + esc(i.qty_total) + ' spots</span></div>' +
+          '<div class="queue-meta">' + esc(fmtMoney(i.price_cents)) + ' &middot; Cutoff ' + esc(i.cutoff_date) + '</div>' +
+        '</div>' +
+        '<div class="queue-actions">' +
+          '<button type="button" class="agri sm" data-id="' + esc(i.id) + '" onclick="openTourSlotModal(this.dataset.id)">Book Slot</button>' +
+        '</div>' +
+      '</div>'
+    );
+  });
+
+  if (cnt) cnt.textContent = rows.length + ' ready';
+  body.innerHTML = rows.length ? rows.join('') : '<div class="muted">No active queue tasks yet. Use Quick Forms below to add crops, fruiting lots, or tours.</div>';
+}
+
 function renderDashboard() {
   if (!state) return;
-  const lockCount = (state.lockouts || []).length;
-  const vetCount = (state.vets || []).length;
-  const avgBe = computeAvgBe();
-  const holdsCount = (state.holds || []).filter(h => !h.confirmed).length;
-  const conflictCount = (state.conflicts || []).length;
-  const auditOk = auditData ? !!auditData.chain_valid : true;
+  renderDashStatusBar();
 
-  const kpiEl = document.getElementById('dashKpis');
-  if (kpiEl) {
-    kpiEl.innerHTML =
-      '<div class="kpi-card"><div class="kpi-label">Beds</div><div class="kpi-val">' + esc((state.beds || []).length) + '</div><div class="kpi-sub">' + esc((state.beds || []).reduce((s, b) => s + (b.area_m2 || 0), 0).toFixed(0)) + ' m2 total</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Active Crops</div><div class="kpi-val">' + esc((state.crops || []).length) + '</div><div class="kpi-sub">' + esc((state.crops || []).filter(c => c.is_intercrop).length) + ' intercropped</div></div>' +
-      '<div class="kpi-card ' + (lockCount > 0 ? 'alert' : '') + '"><div class="kpi-label">REI / PHI Lockouts</div><div class="kpi-val">' + esc(lockCount) + '</div><div class="kpi-sub">30m safety buffers</div></div>' +
-      '<div class="kpi-card ' + (vetCount > 0 ? 'alert' : '') + '"><div class="kpi-label">Vet Locks</div><div class="kpi-val">' + esc(vetCount) + '</div><div class="kpi-sub">Withdrawal holds</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Avg Mushroom BE%</div><div class="kpi-val">' + esc(avgBe.toFixed(1)) + '%</div><div class="kpi-sub">' + esc((state.lots || []).length) + ' DAG lots</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">Pending Holds</div><div class="kpi-val">' + esc(holdsCount) + '</div><div class="kpi-sub">15m cart reservations</div></div>' +
-      '<div class="kpi-card ' + (auditOk ? '' : 'alert') + '"><div class="kpi-label">Audit Chain</div><div class="kpi-val">' + (auditOk ? 'OK' : 'ERR') + '</div><div class="kpi-sub">' + esc((auditData && auditData.count) || 0) + ' chained events</div></div>' +
-      '<div class="kpi-card ' + (conflictCount > 0 ? 'alert' : '') + '"><div class="kpi-label">Sync Conflicts</div><div class="kpi-val">' + esc(conflictCount) + '</div><div class="kpi-sub">' + esc((state.outbox || []).length) + ' outbox queued</div></div>';
+  const lockouts = state.lockouts || [];
+  const vets = state.vets || [];
+  const badLots = (state.lots || []).filter(l => l.health && l.health !== 'clean');
+  const warnFibers = (state.fibers || []).filter(f => f.warning);
+  const bioBeds = (state.beds || []).filter(b => b.biosecurity_restricted);
+  const pendingHolds = (state.holds || []).filter(h => !h.confirmed);
+  const activeLockTotal = lockouts.length + vets.length + badLots.length + pendingHolds.length + warnFibers.length;
+  const totalDeckCards = activeLockTotal + bioBeds.length;
+
+  // Compliance & Safety Lockout Deck (TOP PRIORITY)
+  const lockCountBadge = document.getElementById('dashLockoutCount');
+  if (lockCountBadge) {
+    lockCountBadge.textContent = activeLockTotal + ' Active';
+    lockCountBadge.className = 'badge ' + (lockouts.length + vets.length + badLots.length > 0 ? 'err' : (activeLockTotal > 0 ? 'warn' : 'ok'));
   }
+  const collapseBtn = document.getElementById('btnLockoutCollapse');
+  if (collapseBtn) collapseBtn.textContent = lockoutCollapsed ? 'Expand' : 'Collapse';
 
   const lockEl = document.getElementById('dashLockouts');
   if (lockEl) {
-    let html = '';
-    (state.lockouts || []).forEach(l => {
-      html += '<div class="list-item danger-border"><div><strong>REI/PHI · ' + esc(l.asset_name) + '</strong><div class="muted">' + esc(l.product) + ' · Sprayed ' + esc(l.occurred_at) + '</div></div><div><span class="badge err">REI ' + esc(l.rei_until) + '</span> <span class="badge warn">PHI ' + esc(l.phi_until) + '</span></div></div>';
-    });
-    (state.vets || []).forEach(v => {
-      html += '<div class="list-item danger-border"><div><strong>VET LOCK · ' + esc(v.asset_name) + '</strong><div class="muted">' + esc(v.medicine) + ' (' + esc(v.batch_id) + ')</div></div><span class="badge err">Until ' + esc(v.withdrawal_end_date) + '</span></div>';
-    });
-    (state.beds || []).filter(b => b.biosecurity_restricted).forEach(b => {
-      html += '<div class="list-item warn-border"><div><strong>BIOSECURITY ZONE · ' + esc(b.name) + '</strong><div class="muted">No visitor structures within buffer</div></div><span class="badge warn">Restricted</span></div>';
-    });
-    if (!html) html = '<div class="muted">No active safety lockouts.</div>';
-    lockEl.innerHTML = html;
+    if (lockoutCollapsed) {
+      lockEl.innerHTML = '<div class="lockout-clear"><span>' + esc(totalDeckCards) + ' safety / compliance item(s) collapsed.</span><button type="button" class="sm" onclick="toggleLockoutCollapse()">Show Deck</button></div>';
+    } else if (totalDeckCards === 0) {
+      lockEl.innerHTML = '<div class="lockout-clear"><strong>All Clear</strong> &mdash; 0 active PHI sprays, vet withdrawals, contaminated lots, or expiring CSA holds.</div>';
+    } else {
+      let html = '';
+      lockouts.forEach(l => {
+        const phiDays = daysUntilIso(l.phi_until);
+        const reiDays = daysUntilIso(l.rei_until);
+        const crit = phiDays >= 0 || reiDays >= 0;
+        html += '<div class="lockout-card ' + (crit ? 'sev-crit crit' : 'sev-warn warn') + '">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#9888; PHI/REI &middot; ' + esc(l.asset_name) + '</strong>' +
+            '<span class="countdown-pill lockout-countdown">PHI: ' + esc(formatCountdown(phiDays)) + '</span>' +
+          '</div>' +
+          '<div class="muted mt8">' + esc(l.product) + ' &middot; REI ' + esc(l.rei_until) + ' (' + esc(formatCountdown(reiDays)) + ') &middot; PHI ' + esc(l.phi_until) + '</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" data-id="' + esc(l.id) + '" onclick="inspectItem(\\'lockout\\',this.dataset.id,true)">Inspect Map</button>' +
+            '<button type="button" class="danger sm" data-asset="' + esc(l.asset_id) + '" data-name="' + esc(l.asset_name) + '" onclick="postJson(\\'/api/harvest\\',{asset_id:this.dataset.asset,harvest_date:todayIso(),crop_label:this.dataset.name,qty_kg:1})">Test PHI Block</button>' +
+          '</div>' +
+        '</div>';
+      });
+      vets.forEach(v => {
+        const wDays = daysUntilIso(v.withdrawal_end_date);
+        html += '<div class="lockout-card sev-crit crit">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#9888; VET LOCK &middot; ' + esc(v.asset_name) + '</strong>' +
+            '<span class="countdown-pill lockout-countdown">' + esc(formatCountdown(wDays)) + '</span>' +
+          '</div>' +
+          '<div class="muted mt8">' + esc(v.medicine) + ' (' + esc(v.batch_id) + ') &middot; Locked until ' + esc(v.withdrawal_end_date) + '</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" onclick="assetTab=\\'animals\\';setView(\\'assets\\')">Jump Animals</button>' +
+            '<button type="button" class="danger sm" data-id="' + esc(v.asset_id) + '" onclick="testVetCheck(this.dataset.id)">Verify Lock</button>' +
+          '</div>' +
+        '</div>';
+      });
+      badLots.forEach(l => {
+        const isCrit = l.health === 'contaminated' || l.health === 'quarantined';
+        html += '<div class="lockout-card ' + (isCrit ? 'sev-crit crit' : 'sev-warn warn') + '">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#9762; LOT ' + esc(String(l.health).toUpperCase()) + ' &middot; <span class="mono">' + esc(l.tlc) + '</span></strong>' +
+            '<span class="countdown-pill lockout-countdown">' + esc(l.stage) + '</span>' +
+          '</div>' +
+          '<div class="muted mt8">' + esc(l.domain) + ' &middot; ' + esc(l.taxon) + ' &middot; Do not ship/harvest</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" data-id="' + esc(l.id) + '" onclick="selectedLotId=this.dataset.id;setView(\\'plans\\')">Inspect DAG</button>' +
+            '<a class="btn sm" href="/api/fsma/recall?lot_id=' + encodeURIComponent(l.id) + '" target="_blank">FSMA Recall CSV</a>' +
+          '</div>' +
+        '</div>';
+      });
+      warnFibers.forEach(f => {
+        html += '<div class="lockout-card sev-warn warn">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#9888; FIBER GATE &middot; <span class="mono">' + esc(f.tlc) + '</span></strong>' +
+            '<span class="countdown-pill lockout-countdown">' + esc(f.moisture_pct) + '% H2O</span>' +
+          '</div>' +
+          '<div class="muted mt8">' + esc(f.warning) + '</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" onclick="setView(\\'plans\\')">Open Fiber Pipeline</button>' +
+          '</div>' +
+        '</div>';
+      });
+      pendingHolds.forEach(h => {
+        const minsLeft = Math.max(0, (Number(h.expires_epoch_min) || 0) - (Number(state.now_epoch_min) || 0));
+        html += '<div class="lockout-card sev-warn warn">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#9201; CSA HOLD &middot; ' + esc(h.member) + '</strong>' +
+            '<span class="countdown-pill lockout-countdown">' + (minsLeft > 0 ? (esc(minsLeft) + 'm left') : 'EXPIRED') + '</span>' +
+          '</div>' +
+          '<div class="muted mt8">SKU ' + esc(h.item_id) + ' &times; ' + esc(h.qty) + ' &middot; Unconfirmed 15m cart hold</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" onclick="postJson(\\'/api/csa/sweep\\',{})">Sweep Holds</button>' +
+            '<button type="button" class="sm" onclick="setView(\\'commerce\\')">Jump Commerce</button>' +
+          '</div>' +
+        '</div>';
+      });
+      bioBeds.forEach(b => {
+        html += '<div class="lockout-card sev-warn warn">' +
+          '<div class="row" style="justify-content:space-between">' +
+            '<strong>&#128737; BIOSECURITY &middot; ' + esc(b.name) + '</strong>' +
+            '<span class="countdown-pill lockout-countdown">30m Buffer</span>' +
+          '</div>' +
+          '<div class="muted mt8">Sterile / restricted zone &middot; Blocks visitor agritourism structures</div>' +
+          '<div class="row mt8 lockout-actions">' +
+            '<button type="button" class="sm" data-id="' + esc(b.id) + '" onclick="inspectItem(\\'bed\\',this.dataset.id,true)">Inspect Map</button>' +
+          '</div>' +
+        '</div>';
+      });
+      lockEl.innerHTML = html;
+    }
   }
+
+  // Actionable Swipeable KPI Strip
+  const avgBe = computeAvgBe();
+  const conflictCount = (state.conflicts || []).length;
+  const auditOk = auditData ? !!auditData.chain_valid : true;
+  const totalAvail = (state.csa || []).reduce((acc, i) => acc + (i.qty_available || 0), 0);
+  const totalCap = (state.csa || []).reduce((acc, i) => acc + (i.qty_total || 0), 0);
+  const kpiEl = document.getElementById('dashKpis');
+  if (kpiEl) {
+    const cards = [
+      { jump: 'lockouts', alert: activeLockTotal > 0, label: 'Safety Lockouts', val: String(activeLockTotal), sub: lockouts.length + ' PHI · ' + vets.length + ' Vet · ' + badLots.length + ' Lots' },
+      { jump: 'plans', alert: false, label: 'Beds & Plans', val: String((state.beds || []).length) + ' / ' + String((state.crops || []).length), sub: (state.crops || []).filter(c => c.is_intercrop).length + ' intercropped' },
+      { jump: 'livestock', alert: vets.length > 0, label: 'Livestock', val: String((state.animals || []).length), sub: vets.length + ' under withdrawal' },
+      { jump: 'myco', alert: badLots.length > 0, label: 'Mushroom & Fiber', val: avgBe.toFixed(1) + '% BE', sub: (state.lots || []).length + ' lots · ' + (state.fibers || []).length + ' fiber' },
+      { jump: 'commerce', alert: pendingHolds.length > 0, label: 'CSA & Tours', val: totalAvail + '/' + totalCap, sub: pendingHolds.length + ' pending holds' },
+      { jump: 'map', alert: false, label: 'Structures 3D', val: String((state.structures || []).length), sub: (state.trails || []).length + ' ADA trails' },
+      { jump: 'compliance', alert: (!auditOk || conflictCount > 0), label: 'Audit & Sync', val: auditOk ? 'OK' : 'ERR', sub: conflictCount + ' conflicts · ' + (state.outbox || []).length + ' outbox' }
+    ];
+    kpiEl.innerHTML = cards.map(c =>
+      '<button type="button" class="kpi-card' + (c.alert ? ' alert' : '') + '" data-jump="' + esc(c.jump) + '" onclick="jumpKpi(this.dataset.jump)">' +
+        '<div class="row" style="justify-content:space-between;width:100%"><span class="kpi-label">' + esc(c.label) + '</span><span class="kpi-cta">&rarr;</span></div>' +
+        '<div class="kpi-val">' + esc(c.val) + '</div>' +
+        '<div class="kpi-sub">' + esc(c.sub) + '</div>' +
+      '</button>'
+    ).join('');
+  }
+
+  renderFieldQueue();
+  renderQuickDeck();
 
   const miniEl = document.getElementById('dashMiniMap');
   if (miniEl) {
@@ -942,33 +1465,65 @@ function renderLogsView() {
   }
 }
 
-// ---------- QUICK FORM MODALS ----------
+// ---------- QUICK FORM MODALS (ALL 11 THUMB-FIRST BOTTOM SHEETS) ----------
 function bedOptions(selectedId) {
-  return (state && state.beds ? state.beds : []).map(b => '<option value="' + esc(b.id) + '"' + (b.id === selectedId ? ' selected' : '') + '>' + esc(b.name) + ' (' + esc(b.area_m2) + 'm2)</option>').join('');
+  return (state && state.beds ? state.beds : []).map(b =>
+    '<option value="' + esc(b.id) + '"' + (b.id === selectedId ? ' selected' : '') + '>' +
+    esc(b.name) + ' (' + esc(b.area_m2) + 'm2)' + (b.biosecurity_restricted ? ' [BIOSECURITY]' : '') + '</option>'
+  ).join('');
 }
 function animalOptions(selectedId) {
-  return (state && state.animals ? state.animals : []).map(a => '<option value="' + esc(a.id) + '"' + (a.id === selectedId ? ' selected' : '') + '>' + esc(a.name) + ' (' + esc(a.paddock) + ')</option>').join('');
+  return (state && state.animals ? state.animals : []).map(a => {
+    const vLock = (state && state.vets || []).find(v => v.asset_id === a.id);
+    return '<option value="' + esc(a.id) + '"' + (a.id === selectedId ? ' selected' : '') + '>' +
+      esc(a.name) + ' (' + esc(a.paddock) + ')' + (vLock ? ' [VET LOCK]' : '') + '</option>';
+  }).join('');
 }
-function lotOptions(selectedId) {
-  return (state && state.lots ? state.lots : []).map(l => '<option value="' + esc(l.id) + '"' + (l.id === selectedId ? ' selected' : '') + '>' + esc(l.tlc) + ' [' + esc(l.stage) + ']</option>').join('');
+function lotOptions(selectedId, fruitingFirst) {
+  let lots = (state && state.lots ? state.lots : []).slice();
+  if (fruitingFirst) {
+    const rank = l => {
+      const clean = l.health === 'clean' ? 0 : 10;
+      if (l.domain === 'mushroom' && l.stage === 'FRUITING') return clean + 0;
+      if (l.domain === 'mushroom') return clean + 2;
+      return clean + 5;
+    };
+    lots.sort((a, b) => rank(a) - rank(b));
+  }
+  return lots.map(l =>
+    '<option value="' + esc(l.id) + '"' + (l.id === selectedId ? ' selected' : '') + '>' +
+    esc(l.tlc) + ' [' + esc(l.stage) + (l.health && l.health !== 'clean' ? ' · ' + esc(String(l.health).toUpperCase()) : '') + ']</option>'
+  ).join('');
 }
 
 function openQuickLogMenu() {
-  openModal('Quick Log & Asset Actions',
-    '<div class="grid-2">' +
-      '<button class="primary" onclick="openCropModal()">+ Planting / Crop Plan</button>' +
-      '<button onclick="openHarvestModal()">+ Harvest Log (PHI-checked)</button>' +
-      '<button onclick="openSprayModal()">+ Spray REI/PHI Lockout</button>' +
-      '<button onclick="openVetModal()">+ Vet Treatment Lock</button>' +
-      '<button onclick="openAnimalModal()">+ Add Animal / Herd</button>' +
-      '<button onclick="openMovePaddockModal()">+ Paddock Move</button>' +
-      '<button onclick="openDairyModal()">+ Dairy Vat Batch</button>' +
-      '<button onclick="openCteModal()">+ FSMA 204 CTE</button>' +
-      '<button onclick="openFlushModal()">+ Mushroom Flush</button>' +
-      '<button onclick="openTrailModal()">+ ADA Trail Segment</button>' +
-      '<button onclick="openNoteModal()">+ Field Note</button>' +
-      '<button onclick="openBedModal()">+ Add Land Bed</button>' +
-    '</div>'
+  const recents = getRecentQf().map(k => QUICK_FORMS.find(x => x.key === k)).filter(Boolean);
+  const recentHtml = recents.length
+    ? '<div class="form-field"><label>Recent Quick Forms</label><div class="preset-row preset-chips">' +
+        recents.map(q => '<button type="button" class="preset-chip active" data-key="' + esc(q.key) + '" onclick="openQuickFormByKey(this.dataset.key)">' + esc(q.title) + '</button>').join('') +
+      '</div></div>'
+    : '';
+  const groups = QF_CATS.slice(1).map(c => {
+    const items = QUICK_FORMS.filter(q => q.cat === c[0]);
+    return '<div class="form-field"><label>' + esc(c[1]) + '</label><div class="qf-grid">' +
+      items.map(item =>
+        '<button type="button" class="qf-tile' + (item.danger ? ' qf-danger' : '') + '" data-key="' + esc(item.key) + '" onclick="openQuickFormByKey(this.dataset.key)">' +
+          '<span class="qf-icon">' + esc(item.badge.slice(0, 3)) + '</span>' +
+          '<div class="qf-meta"><span class="qf-title">' + esc(item.title) + '</span><span class="qf-hint">' + esc(item.hint) + '</span></div>' +
+        '</button>'
+      ).join('') + '</div></div>';
+  }).join('');
+  openModal('Quick Log — All 11 Field Forms',
+    recentHtml + groups +
+    '<hr style="border:none;border-top:1px solid var(--border);margin:10px 0" />' +
+    '<div class="form-field"><label>Additional Asset &amp; Compliance Forms</label><div class="preset-row preset-chips">' +
+      '<button type="button" class="preset-chip" onclick="openCropModal()">+ Crop Plan</button>' +
+      '<button type="button" class="preset-chip" onclick="openAnimalModal()">+ Add Animal</button>' +
+      '<button type="button" class="preset-chip" onclick="openDairyModal()">+ Dairy Vat</button>' +
+      '<button type="button" class="preset-chip" onclick="openCteModal()">+ FSMA 204 CTE</button>' +
+      '<button type="button" class="preset-chip" onclick="openTrailModal()">+ ADA Trail</button>' +
+      '<button type="button" class="preset-chip" onclick="openBedModal()">+ Add Land Bed</button>' +
+    '</div></div>'
   );
 }
 
@@ -976,7 +1531,7 @@ function openBedModal() {
   openModal('Add Land Bed',
     '<div class="form-field"><label>Bed Name</label><input id="fBedName" value="Bed B1" /></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Area (m2)</label><input id="fBedArea" type="number" value="30" /></div><div class="form-field"><label>Biosecurity Restricted</label><select id="fBedBio"><option value="false">No (Standard)</option><option value="true">Yes (Sterile / Restricted)</option></select></div></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitBed()">Create Bed</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitBed()">Create Bed</button></div>'
   );
 }
 function submitBed() {
@@ -991,12 +1546,13 @@ function deleteBed(bedId) {
 }
 
 function openCropModal(bedId) {
+  const t = todayIso();
   openModal('Add Crop Plan (Overlap & Rotation Checked)',
     '<div class="form-row-2"><div class="form-field"><label>Bed</label><select id="fCropBed">' + bedOptions(bedId) + '</select></div><div class="form-field"><label>Plant Family</label><input id="fCropFam" value="Solanaceae" /></div></div>' +
     '<div class="form-field"><label>Variety</label><input id="fCropVar" value="Heirloom Pepper" /></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>Start Date</label><input id="fCropStart" value="2026-06-05" /></div><div class="form-field"><label>End Date</label><input id="fCropEnd" value="2026-08-25" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Start Date</label><input id="fCropStart" value="' + esc(addDaysIso(t, 4)) + '" /></div><div class="form-field"><label>End Date</label><input id="fCropEnd" value="' + esc(addDaysIso(t, 85)) + '" /></div></div>' +
     '<div class="form-field"><label><input id="fCropIc" type="checkbox" style="min-height:auto" /> Intercrop / Relay (allows bed date overlap)</label></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitCrop()">Save Crop Plan</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitCrop()">Save Crop Plan</button></div>'
   );
 }
 function submitCrop() {
@@ -1012,12 +1568,115 @@ function submitCrop() {
   postJson('/api/crops', payload);
 }
 
-function openHarvestModal() {
-  openModal('Log Harvest (PHI Lockout Checked)',
-    '<div class="form-row-2"><div class="form-field"><label>Bed / Asset</label><select id="fHarvBed">' + bedOptions('bed-1') + '</select></div><div class="form-field"><label>Harvest Date</label><input id="fHarvDate" value="' + esc((state && state.today) || '2026-06-05') + '" /></div></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>Crop Label</label><input id="fHarvCrop" value="Sungold Tomato" /></div><div class="form-field"><label>Quantity (kg)</label><input id="fHarvQty" type="number" step="0.5" value="18" /></div></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitHarvest()">Log Harvest</button></div>'
+// 1. SPRAY QUICK FORM
+function openSprayModal(bedId) {
+  recordRecentQf('spray');
+  const t = todayIso();
+  const reiDef = addDaysIso(t, 2);
+  const phiDef = addDaysIso(t, 7);
+  openModal('1. Spray Lockout (REI / PHI + 30m Buffer)',
+    '<div class="form-field"><label>Target Bed / Asset</label><select id="fSpAsset" onchange="updateSprayInterlock()">' + bedOptions(bedId) + '</select></div>' +
+    '<div class="form-field"><label>Spray Product</label><input id="fSpProd" value="Organic Neem Oil" oninput="updateSprayInterlock()" />' +
+      renderPresetChips('fSpProd', ['Organic Spinosad', 'Organic Neem Oil', 'Copper Fungicide', 'Bt Kurstaki'], 'updateSprayInterlock') +
+    '</div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>REI Until (ISO)</label><input id="fSpRei" value="' + esc(reiDef) + '" oninput="updateSprayInterlock()" />' +
+        renderPresetChips('fSpRei', [{ label: '+1d', val: addDaysIso(t, 1) }, { label: '+2d', val: addDaysIso(t, 2) }, { label: '+3d', val: addDaysIso(t, 3) }], 'updateSprayInterlock') +
+      '</div>' +
+      '<div class="form-field"><label>PHI Until (ISO)</label><input id="fSpPhi" value="' + esc(phiDef) + '" oninput="updateSprayInterlock()" />' +
+        renderPresetChips('fSpPhi', [{ label: '+3d', val: addDaysIso(t, 3) }, { label: '+7d', val: addDaysIso(t, 7) }, { label: '+14d', val: addDaysIso(t, 14) }], 'updateSprayInterlock') +
+      '</div>' +
+    '</div>' +
+    '<div id="sprayInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="danger" onclick="submitSpray()">Record Spray Lockout</button></div>'
   );
+  updateSprayInterlock();
+}
+function updateSprayInterlock() {
+  const box = document.getElementById('sprayInterlock');
+  if (!box) return;
+  const assetId = (document.getElementById('fSpAsset') && document.getElementById('fSpAsset').value) || '';
+  const prod = (document.getElementById('fSpProd') && document.getElementById('fSpProd').value) || 'Spray';
+  const rei = (document.getElementById('fSpRei') && document.getElementById('fSpRei').value) || '';
+  const phi = (document.getElementById('fSpPhi') && document.getElementById('fSpPhi').value) || '';
+  const b = (state && state.beds || []).find(x => x.id === assetId);
+  const lat = (b && b.lat) || pinLat;
+  const lon = (b && b.lon) || pinLon;
+  const reiDays = daysUntilIso(rei);
+  const phiDays = daysUntilIso(phi);
+  box.innerHTML = '<div class="interlock-box interlock-banner interlock-warn">' +
+    '<strong>&#9888; 30m Agritourism REI &amp; Harvest PHI Lock Will Activate</strong>' +
+    '<div class="muted mt8">' + esc(prod) + ' on ' + esc(b ? b.name : assetId) + ' (' + esc(lat.toFixed(4)) + ', ' + esc(lon.toFixed(4)) + ') &middot; REI ' + esc(formatCountdown(reiDays)) + ' &middot; PHI ' + esc(formatCountdown(phiDays)) + '. Harvests before ' + esc(phi) + ' will be hard-blocked (HTTP 409).</div>' +
+  '</div>';
+}
+function submitSpray() {
+  const asset_id = document.getElementById('fSpAsset').value;
+  const b = (state && state.beds || []).find(x => x.id === asset_id);
+  const payload = {
+    asset_id,
+    product: document.getElementById('fSpProd').value,
+    rei_until: document.getElementById('fSpRei').value,
+    phi_until: document.getElementById('fSpPhi').value,
+    lat: (b && b.lat) || pinLat,
+    lon: (b && b.lon) || pinLon
+  };
+  closeModal();
+  postJson('/api/sprays', payload);
+}
+
+// 2. HARVEST QUICK FORM (LIVE PHI INTERLOCK)
+function openHarvestModal(bedId, cropLabel) {
+  recordRecentQf('harvest');
+  const beds = (state && state.beds) || [];
+  const chosenBed = bedId || (beds[0] ? beds[0].id : 'bed-1');
+  const matchCrop = (state && state.crops || []).find(c => c.bed_id === chosenBed);
+  const defCrop = cropLabel || (matchCrop ? matchCrop.variety : 'Sungold Tomato');
+  const t = todayIso();
+  openModal('2. Log Harvest (Live PHI Lockout Interlock)',
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Bed / Asset</label><select id="fHarvBed" onchange="onHarvestBedChange()">' + bedOptions(chosenBed) + '</select></div>' +
+      '<div class="form-field"><label>Harvest Date</label><input id="fHarvDate" value="' + esc(t) + '" oninput="updateHarvestInterlock()" />' +
+        renderPresetChips('fHarvDate', [{ label: 'Today', val: t }, { label: '+1d', val: addDaysIso(t, 1) }, { label: '+3d', val: addDaysIso(t, 3) }, { label: '+8d', val: addDaysIso(t, 8) }], 'updateHarvestInterlock') +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>Crop Label</label><input id="fHarvCrop" value="' + esc(defCrop) + '" /></div>' +
+    '<div class="form-field"><label>Quantity (kg)</label>' +
+      renderStepper('fHarvQty', '10.0', 1, 0.5, 500, 1, 'updateHarvestInterlock', 'kg') +
+      renderPresetChips('fHarvQty', [{ label: '2 kg', val: 2 }, { label: '5 kg', val: 5 }, { label: '10 kg', val: 10 }, { label: '20 kg', val: 20 }, { label: '50 kg', val: 50 }], 'updateHarvestInterlock') +
+    '</div>' +
+    '<div id="harvestInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" id="btnSubmitHarvest" class="primary" onclick="submitHarvest()">Log Harvest</button></div>'
+  );
+  updateHarvestInterlock();
+}
+function onHarvestBedChange() {
+  const bedId = (document.getElementById('fHarvBed') && document.getElementById('fHarvBed').value) || '';
+  const cropEl = document.getElementById('fHarvCrop');
+  const match = (state && state.crops || []).find(c => c.bed_id === bedId);
+  if (cropEl && match) cropEl.value = match.variety;
+  updateHarvestInterlock();
+}
+function updateHarvestInterlock() {
+  const box = document.getElementById('harvestInterlock');
+  const btn = document.getElementById('btnSubmitHarvest');
+  if (!box) return;
+  const bedId = (document.getElementById('fHarvBed') && document.getElementById('fHarvBed').value) || '';
+  const hDate = (document.getElementById('fHarvDate') && document.getElementById('fHarvDate').value) || todayIso();
+  const locks = (state && state.lockouts || []).filter(l => l.asset_id === bedId && hDate < l.phi_until);
+  if (locks.length) {
+    const lk = locks[0];
+    const rem = Math.max(0, Math.round(parseIsoDayNum(lk.phi_until) - parseIsoDayNum(hDate)));
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+      '<strong>&#9940; PHI LOCKED &mdash; Server Will Block (HTTP 409)</strong>' +
+      '<div class="mt8">' + esc(lk.product) + ' sprayed on ' + esc(lk.asset_name) + ' &middot; PHI active until <strong class="mono">' + esc(lk.phi_until) + '</strong> (' + esc(rem) + 'd after selected harvest date).</div>' +
+    '</div>';
+    if (btn) { btn.className = 'danger'; btn.textContent = 'PHI Locked (Test Server Block)'; }
+  } else {
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-ok">' +
+      '<strong>&#10003; PHI CLEAR</strong> &mdash; No active Pre-Harvest Interval lockout on selected bed for ' + esc(hDate) + '.' +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Log Harvest'; }
+  }
 }
 function submitHarvest() {
   const payload = {
@@ -1030,34 +1689,158 @@ function submitHarvest() {
   postJson('/api/harvest', payload);
 }
 function testPhi() {
-  postJson('/api/harvest', { asset_id: 'bed-2', harvest_date: '2026-06-05', crop_label: 'Lacinato Kale', qty_kg: 10 });
+  postJson('/api/harvest', { asset_id: 'bed-2', harvest_date: todayIso(), crop_label: 'Lacinato Kale', qty_kg: 10 });
 }
 
-function openSprayModal(bedId) {
-  openModal('Log Spray REI / PHI Lockout',
-    '<div class="form-row-2"><div class="form-field"><label>Asset / Bed</label><select id="fSpAsset">' + bedOptions(bedId) + '</select></div><div class="form-field"><label>Product</label><input id="fSpProd" value="Organic Neem Oil" /></div></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>REI Until (ISO)</label><input id="fSpRei" value="2026-06-03" /></div><div class="form-field"><label>PHI Until (ISO)</label><input id="fSpPhi" value="2026-06-09" /></div></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger" onclick="submitSpray()">Record Spray Lockout</button></div>'
+// 3. ANIMAL WEIGHT QUICK FORM (AUTO WEIGHT + LIVE ADG)
+function openWeightModal(animalId) {
+  recordRecentQf('weight');
+  const animals = (state && state.animals) || [];
+  const chosen = animals.find(a => a.id === animalId) || animals[0];
+  const curWt = chosen ? Number(chosen.weight2_kg || 0) : 300;
+  const isSmall = chosen && /poultry|chicken|hen|duck|rabbit/i.test(String(chosen.species || '') + ' ' + String(chosen.name || ''));
+  const step = isSmall ? 0.1 : 1;
+  const dec = isSmall ? 1 : 1;
+  openModal('3. Log Animal Weight & Live ADG',
+    '<div class="form-field"><label>Animal / Herd</label><select id="fWtAnim" onchange="onWeightAnimalChange()">' + animalOptions(chosen ? chosen.id : animalId) + '</select></div>' +
+    '<div class="form-field"><label>New Weight (kg)</label>' +
+      renderStepper('fWtKg', curWt.toFixed(1), step, 0.1, 2000, dec, 'updateWeightPreview', 'kg') +
+      '<div class="preset-row preset-chips">' +
+        '<button type="button" class="preset-chip" onclick="applyWeightDelta(1)">+1 kg</button>' +
+        '<button type="button" class="preset-chip" onclick="applyWeightDelta(5)">+5 kg</button>' +
+        '<button type="button" class="preset-chip" onclick="applyWeightDelta(10)">+10 kg</button>' +
+        '<button type="button" class="preset-chip" onclick="applyWeightDelta(25)">+25 kg</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>Days Elapsed Since Last Weighing</label>' +
+      renderStepper('fWtDays', '14', 1, 1, 365, 0, 'updateWeightPreview', 'days') +
+      renderPresetChips('fWtDays', [{ label: '7d', val: 7 }, { label: '14d', val: 14 }, { label: '21d', val: 21 }, { label: '30d', val: 30 }], 'updateWeightPreview') +
+    '</div>' +
+    '<div id="weightPreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitWeight()">Save Weight</button></div>'
   );
+  updateWeightPreview();
 }
-function submitSpray() {
+function onWeightAnimalChange() {
+  const id = (document.getElementById('fWtAnim') && document.getElementById('fWtAnim').value) || '';
+  const a = (state && state.animals || []).find(x => x.id === id);
+  const kgEl = document.getElementById('fWtKg');
+  if (a && kgEl) kgEl.value = Number(a.weight2_kg || 0).toFixed(1);
+  updateWeightPreview();
+}
+function applyWeightDelta(delta) {
+  const id = (document.getElementById('fWtAnim') && document.getElementById('fWtAnim').value) || '';
+  const a = (state && state.animals || []).find(x => x.id === id);
+  const base = a ? Number(a.weight2_kg || 0) : parseFloat((document.getElementById('fWtKg') && document.getElementById('fWtKg').value) || '0');
+  setFieldVal('fWtKg', (base + delta).toFixed(1), 'updateWeightPreview');
+}
+function updateWeightPreview() {
+  const box = document.getElementById('weightPreview');
+  if (!box) return;
+  const id = (document.getElementById('fWtAnim') && document.getElementById('fWtAnim').value) || '';
+  const a = (state && state.animals || []).find(x => x.id === id);
+  const newWt = parseFloat((document.getElementById('fWtKg') && document.getElementById('fWtKg').value) || '0');
+  const days = Math.max(1, parseFloat((document.getElementById('fWtDays') && document.getElementById('fWtDays').value) || '14'));
+  const prevWt = a ? Number(a.weight2_kg || 0) : 0;
+  const gain = newWt - prevWt;
+  const adg = gain / days;
+  const vLock = (state && state.vets || []).find(v => v.asset_id === id);
+  box.innerHTML =
+    '<div class="interlock-box interlock-banner live-preview-box ' + (gain < 0 ? 'interlock-warn' : 'interlock-ok') + '">' +
+      '<strong>Live ADG Preview: ' + esc(adg.toFixed(2)) + ' kg/day</strong>' +
+      '<div class="muted mt8">Prev: ' + esc(prevWt.toFixed(1)) + ' kg &rarr; New: ' + esc(newWt.toFixed(1)) + ' kg (' + (gain >= 0 ? '+' : '') + esc(gain.toFixed(1)) + ' kg over ' + esc(days) + 'd)</div>' +
+      (vLock ? '<div class="mt8"><span class="badge err">VET WITHDRAWAL ACTIVE until ' + esc(vLock.withdrawal_end_date) + ' (' + esc(vLock.medicine) + ')</span></div>' : '') +
+    '</div>';
+}
+function submitWeight() {
   const payload = {
-    asset_id: document.getElementById('fSpAsset').value,
-    product: document.getElementById('fSpProd').value,
-    rei_until: document.getElementById('fSpRei').value,
-    phi_until: document.getElementById('fSpPhi').value,
-    lat: pinLat, lon: pinLon
+    animal_id: document.getElementById('fWtAnim').value,
+    new_weight_kg: parseFloat(document.getElementById('fWtKg').value || '0'),
+    days_elapsed: parseFloat(document.getElementById('fWtDays').value || '14')
   };
   closeModal();
-  postJson('/api/sprays', payload);
+  postJson('/api/animals/weight', payload);
 }
 
-function openVetModal(animalId) {
-  openModal('Record Veterinary Withdrawal Lock',
-    '<div class="form-row-2"><div class="form-field"><label>Animal / Flock</label><select id="fVetAnim">' + animalOptions(animalId) + '</select></div><div class="form-field"><label>Medicine</label><input id="fVetMed" value="Meloxicam" /></div></div>' +
-    '<div class="form-field"><label>Withdrawal End Date (ISO)</label><input id="fVetEnd" value="2026-06-22" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger" onclick="submitVet()">Record Vet Lock</button></div>'
+// 4. PADDOCK MOVE QUICK FORM (DYNAMIC CHIPS + VET PILL)
+function openMovePaddockModal(animalId) {
+  recordRecentQf('move');
+  const padSet = {};
+  ['North Pasture A', 'North Pasture B', 'South Meadow 1', 'East Clover Strip 3', 'Orchard Strip 1'].forEach(p => { padSet[p] = true; });
+  (state && state.animals || []).forEach(a => { if (a.paddock) padSet[a.paddock] = true; });
+  (state && state.paddock_moves || []).forEach(pm => { if (pm.to_paddock) padSet[pm.to_paddock] = true; });
+  const padList = Object.keys(padSet).slice(0, 8);
+  openModal('4. Log Paddock Rotation Move',
+    '<div class="form-field"><label>Animal / Flock</label><select id="fMoveAnim" onchange="updateMovePreview()">' + animalOptions(animalId) + '</select></div>' +
+    '<div class="form-field"><label>Destination Paddock</label><input id="fMovePad" value="East Clover Strip 3" oninput="updateMovePreview()" />' +
+      renderPresetChips('fMovePad', padList, 'updateMovePreview') +
+    '</div>' +
+    '<div id="movePreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitMovePaddock()">Log Paddock Move</button></div>'
   );
+  updateMovePreview();
+}
+function updateMovePreview() {
+  const box = document.getElementById('movePreview');
+  if (!box) return;
+  const id = (document.getElementById('fMoveAnim') && document.getElementById('fMoveAnim').value) || '';
+  const toPad = (document.getElementById('fMovePad') && document.getElementById('fMovePad').value) || '';
+  const a = (state && state.animals || []).find(x => x.id === id);
+  const vLock = (state && state.vets || []).find(v => v.asset_id === id);
+  box.innerHTML =
+    '<div class="interlock-box interlock-banner live-preview-box ' + (vLock ? 'interlock-warn' : 'interlock-ok') + '">' +
+      '<strong>Rotation: ' + esc(a ? a.paddock : '?') + ' &rarr; ' + esc(toPad || '?') + '</strong>' +
+      (vLock
+        ? '<div class="mt8"><span class="badge err">VET LOCK: ' + esc(vLock.medicine) + ' until ' + esc(vLock.withdrawal_end_date) + '</span> Keep segregated from sale/slaughter group.</div>'
+        : '<div class="muted mt8">Cleared livestock movement &middot; writes atomic paddock move log.</div>') +
+    '</div>';
+}
+function submitMovePaddock() {
+  const payload = { animal_id: document.getElementById('fMoveAnim').value, to_paddock: document.getElementById('fMovePad').value };
+  closeModal();
+  postJson('/api/animals/move', payload);
+}
+
+// 5. VET TREATMENT QUICK FORM (DAY STEPPER + RED WITHDRAWAL INTERLOCK)
+function openVetModal(animalId) {
+  recordRecentQf('vet');
+  const t = todayIso();
+  openModal('5. Record Veterinary Withdrawal Lock',
+    '<div class="form-field"><label>Animal / Flock</label><select id="fVetAnim" onchange="updateVetInterlock()">' + animalOptions(animalId) + '</select></div>' +
+    '<div class="form-field"><label>Medicine / Treatment</label><input id="fVetMed" value="Meloxicam" oninput="updateVetInterlock()" />' +
+      renderPresetChips('fVetMed', ['Flunixin Meglumine', 'Meloxicam', 'Oxytetracycline', 'Ivermectin', 'Penicillin G'], 'updateVetInterlock') +
+    '</div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Withdrawal Days</label>' +
+        renderStepper('fVetDays', '14', 1, 1, 180, 0, 'onVetDaysChange', 'd') +
+        renderPresetChips('fVetDays', [{ label: '7d', val: 7 }, { label: '14d', val: 14 }, { label: '21d', val: 21 }, { label: '28d', val: 28 }], 'onVetDaysChange') +
+      '</div>' +
+      '<div class="form-field"><label>Withdrawal End Date (ISO)</label><input id="fVetEnd" value="' + esc(addDaysIso(t, 14)) + '" oninput="updateVetInterlock()" /></div>' +
+    '</div>' +
+    '<div id="vetInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="danger" onclick="submitVet()">Record Vet Withdrawal Lock</button></div>'
+  );
+  updateVetInterlock();
+}
+function onVetDaysChange() {
+  const days = parseInt((document.getElementById('fVetDays') && document.getElementById('fVetDays').value) || '14', 10);
+  const endEl = document.getElementById('fVetEnd');
+  if (endEl && !isNaN(days)) endEl.value = addDaysIso(todayIso(), days);
+  updateVetInterlock();
+}
+function updateVetInterlock() {
+  const box = document.getElementById('vetInterlock');
+  if (!box) return;
+  const id = (document.getElementById('fVetAnim') && document.getElementById('fVetAnim').value) || '';
+  const med = (document.getElementById('fVetMed') && document.getElementById('fVetMed').value) || 'Treatment';
+  const endDate = (document.getElementById('fVetEnd') && document.getElementById('fVetEnd').value) || '';
+  const existing = (state && state.vets || []).filter(v => v.asset_id === id);
+  const daysLeft = daysUntilIso(endDate);
+  box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+    '<strong>&#9940; HARD SALE / SLAUGHTER / EGG-MERGE LOCKOUT</strong>' +
+    '<div class="mt8">Recording <strong>' + esc(med) + '</strong> locks this animal through <strong class="mono">' + esc(endDate) + '</strong> (' + esc(formatCountdown(daysLeft)) + ').</div>' +
+    (existing.length ? '<div class="mt8">Existing lock(s): ' + existing.map(v => esc(v.medicine) + ' until ' + esc(v.withdrawal_end_date)).join('; ') + '</div>' : '') +
+  '</div>';
 }
 function submitVet() {
   const payload = {
@@ -1069,7 +1852,7 @@ function submitVet() {
   postJson('/api/vet', payload);
 }
 function testVetCheck(animalId) {
-  postJson('/api/vet/check', { asset_id: animalId || 'steer-104', sale_date: (state && state.today) || '2026-06-01' });
+  postJson('/api/vet/check', { asset_id: animalId || 'steer-104', sale_date: todayIso() });
 }
 
 function openAnimalModal() {
@@ -1078,7 +1861,7 @@ function openAnimalModal() {
     '<div class="form-field"><label>Paddock</label><input id="fAnPad" value="South Meadow 1" /></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Initial Weight (kg)</label><input id="fAnW1" type="number" value="210" /></div><div class="form-field"><label>Current Weight (kg)</label><input id="fAnW2" type="number" value="242" /></div></div>' +
     '<div class="form-field"><label>Days Between Weighings</label><input id="fAnDays" type="number" value="30" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitAnimal()">Save Animal</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitAnimal()">Save Animal</button></div>'
   );
 }
 function submitAnimal() {
@@ -1094,42 +1877,12 @@ function submitAnimal() {
   postJson('/api/animals', payload);
 }
 
-function openMovePaddockModal(animalId) {
-  openModal('Log Paddock Rotation Move',
-    '<div class="form-field"><label>Animal / Flock</label><select id="fMoveAnim">' + animalOptions(animalId) + '</select></div>' +
-    '<div class="form-field"><label>Destination Paddock</label><input id="fMovePad" value="East Clover Strip 3" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitMovePaddock()">Log Move</button></div>'
-  );
-}
-function submitMovePaddock() {
-  const payload = { animal_id: document.getElementById('fMoveAnim').value, to_paddock: document.getElementById('fMovePad').value };
-  closeModal();
-  postJson('/api/animals/move', payload);
-}
-
-function openWeightModal(animalId) {
-  openModal('Log Animal Weight -> ADG',
-    '<div class="form-field"><label>Animal</label><select id="fWtAnim">' + animalOptions(animalId) + '</select></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>New Weight (kg)</label><input id="fWtKg" type="number" step="0.5" value="315" /></div><div class="form-field"><label>Days Elapsed</label><input id="fWtDays" type="number" value="14" /></div></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitWeight()">Save Weight</button></div>'
-  );
-}
-function submitWeight() {
-  const payload = {
-    animal_id: document.getElementById('fWtAnim').value,
-    new_weight_kg: parseFloat(document.getElementById('fWtKg').value || '0'),
-    days_elapsed: parseFloat(document.getElementById('fWtDays').value || '14')
-  };
-  closeModal();
-  postJson('/api/animals/weight', payload);
-}
-
 function openDairyModal() {
   openModal('Log Dairy Vat Batch',
     '<div class="form-row-2"><div class="form-field"><label>Vat Code</label><input id="fDaVat" value="VAT-2026-06B" /></div><div class="form-field"><label>Milk Input (kg)</label><input id="fDaMilk" type="number" value="420" /></div></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Fat %</label><input id="fDaFat" type="number" step="0.1" value="4.2" /></div><div class="form-field"><label>SNF %</label><input id="fDaSnf" type="number" step="0.1" value="8.9" /></div></div>' +
     '<div class="form-field"><label>Protein %</label><input id="fDaProt" type="number" step="0.1" value="3.5" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitDairy()">Record Dairy Vat</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitDairy()">Record Dairy Vat</button></div>'
   );
 }
 function submitDairy() {
@@ -1146,12 +1899,12 @@ function submitDairy() {
 
 function openCteModal() {
   openModal('Record FSMA 204 Critical Tracking Event (CTE)',
-    '<div class="form-row-2"><div class="form-field"><label>CTE Type</label><select id="fCteType"><option>HARVEST</option><option>COOLING</option><option>INITIAL_PACKING</option><option>TRANSFORMATION</option><option>SHIPPING</option><option>RECEIVING</option></select></div><div class="form-field"><label>Lot</label><select id="fCteLot">' + lotOptions(selectedLotId) + '</select></div></div>' +
-    '<div class="form-row-2"><div class="form-field"><label>Event Date</label><input id="fCteDate" value="' + esc((state && state.today) || '2026-06-01') + '" /></div><div class="form-field"><label>Location ID</label><input id="fCteLoc" value="loc-farm-1" /></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>CTE Type</label><select id="fCteType"><option>HARVEST</option><option>COOLING</option><option>INITIAL_PACKING</option><option>TRANSFORMATION</option><option>SHIPPING</option><option>RECEIVING</option></select></div><div class="form-field"><label>Lot</label><select id="fCteLot">' + lotOptions(selectedLotId, false) + '</select></div></div>' +
+    '<div class="form-row-2"><div class="form-field"><label>Event Date</label><input id="fCteDate" value="' + esc(todayIso()) + '" /></div><div class="form-field"><label>Location ID</label><input id="fCteLoc" value="loc-farm-1" /></div></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Quantity</label><input id="fCteQty" type="number" step="0.1" value="12.5" /></div><div class="form-field"><label>Unit</label><input id="fCteUnit" value="kg" /></div></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Ref Doc Type</label><input id="fCteDocT" value="BOL" /></div><div class="form-field"><label>Ref Doc #</label><input id="fCteDocN" value="BOL-2026-061" /></div></div>' +
     '<div class="form-field"><label>Notes</label><input id="fCteNotes" value="Cold-chain verified 4C" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitCte()">Record CTE</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitCte()">Record CTE</button></div>'
   );
 }
 function submitCte() {
@@ -1170,24 +1923,466 @@ function submitCte() {
   postJson('/api/fsma/cte', payload);
 }
 
-function openFlushModal() {
-  openModal('Log Mushroom Flush Harvest',
-    '<div class="form-field"><label>Fruiting Lot</label><select id="fFlLot">' + lotOptions(selectedLotId) + '</select></div>' +
-    '<div class="form-field"><label>Fresh Weight (kg)</label><input id="fFlKg" type="number" step="0.05" value="0.35" /></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitFlush()">Log Flush</button></div>'
+// 6. MUSHROOM FLUSH QUICK FORM (FRUITING-FIRST + LIVE BE% + HEALTH GUARD)
+function openFlushModal(lotId) {
+  recordRecentQf('flush');
+  const lots = (state && state.lots) || [];
+  const cleanFruit = lots.find(l => l.domain === 'mushroom' && l.stage === 'FRUITING' && l.health === 'clean');
+  const defId = lotId || (cleanFruit ? cleanFruit.id : selectedLotId);
+  openModal('6. Log Mushroom Flush Harvest',
+    '<div class="form-field"><label>Fruiting Lot (Clean Fruiting Blocks First)</label><select id="fFlLot" onchange="updateFlushPreview()">' + lotOptions(defId, true) + '</select></div>' +
+    '<div class="form-field"><label>Fresh Flush Weight (kg)</label>' +
+      renderStepper('fFlKg', '0.35', 0.05, 0.05, 50, 2, 'updateFlushPreview', 'kg') +
+      renderPresetChips('fFlKg', [{ label: '0.25 kg', val: '0.25' }, { label: '0.35 kg', val: '0.35' }, { label: '0.50 kg', val: '0.50' }, { label: '1.00 kg', val: '1.00' }, { label: '2.00 kg', val: '2.00' }], 'updateFlushPreview') +
+    '</div>' +
+    '<div id="flushPreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" id="btnSubmitFlush" class="primary" onclick="submitFlush()">Log Flush</button></div>'
   );
+  updateFlushPreview();
+}
+function updateFlushPreview() {
+  const box = document.getElementById('flushPreview');
+  const btn = document.getElementById('btnSubmitFlush');
+  if (!box) return;
+  const lotId = (document.getElementById('fFlLot') && document.getElementById('fFlLot').value) || '';
+  const addKg = parseFloat((document.getElementById('fFlKg') && document.getElementById('fFlKg').value) || '0');
+  const lot = (state && state.lots || []).find(l => l.id === lotId);
+  if (!lot) { box.innerHTML = ''; return; }
+  const curBe = lot.dry_substrate_kg > 0 ? ((lot.fresh_harvest_kg / lot.dry_substrate_kg) * 100) : 0;
+  const newBe = lot.dry_substrate_kg > 0 ? (((lot.fresh_harvest_kg + addKg) / lot.dry_substrate_kg) * 100) : 0;
+  const isBad = lot.health && lot.health !== 'clean';
+  const isHard = lot.health === 'contaminated' || lot.health === 'quarantined';
+  if (isBad) {
+    box.innerHTML = '<div class="interlock-box interlock-banner ' + (isHard ? 'interlock-block' : 'interlock-warn') + '">' +
+      '<strong>&#9762; HEALTH WARNING: Lot is ' + esc(String(lot.health).toUpperCase()) + '</strong>' +
+      '<div class="mt8">' + (isHard ? 'Do NOT harvest contaminated or quarantined blocks for food! Flush submission blocked.' : 'Suspect sibling lot — inspect carefully for mold before harvesting.') + '</div>' +
+    '</div>';
+    if (btn) { btn.disabled = isHard; btn.className = isHard ? 'danger' : 'agri'; btn.textContent = isHard ? 'Blocked (Contaminated)' : 'Log Flush (Suspect)'; }
+  } else {
+    box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+      '<strong>Live BE% Preview: ' + esc(curBe.toFixed(1)) + '% &rarr; ' + esc(newBe.toFixed(1)) + '%</strong>' +
+      '<div class="muted mt8">Flush #' + esc((lot.flushes || 0) + 1) + ' &middot; Total fresh: ' + esc((lot.fresh_harvest_kg + addKg).toFixed(2)) + ' kg / ' + esc(lot.dry_substrate_kg) + ' kg dry substrate</div>' +
+    '</div>';
+    if (btn) { btn.disabled = false; btn.className = 'primary'; btn.textContent = 'Log Flush'; }
+  }
 }
 function submitFlush() {
-  const payload = { lot_id: document.getElementById('fFlLot').value, fresh_kg: parseFloat(document.getElementById('fFlKg').value || '0.35') };
+  const lotId = document.getElementById('fFlLot').value;
+  const lot = (state && state.lots || []).find(l => l.id === lotId);
+  if (lot && (lot.health === 'contaminated' || lot.health === 'quarantined')) {
+    banner('Blocked: cannot log food flush on ' + lot.health + ' lot ' + lot.tlc, true);
+    return;
+  }
+  const payload = { lot_id: lotId, fresh_kg: parseFloat(document.getElementById('fFlKg').value || '0.35') };
   closeModal();
   postJson('/api/dag/flush', payload);
+}
+
+// 7. CONTAMINATION QUICK FORM (LIVE LINEAGE BLAST RADIUS PREVIEW)
+function openContamModal(lotId) {
+  recordRecentQf('contam');
+  openModal('7. Flag Contamination & Quarantine Lineage',
+    '<div class="form-field"><label>Affected Lot (DAG Node)</label><select id="fContamLot" onchange="updateContamPreview()">' + lotOptions(lotId || selectedLotId, true) + '</select></div>' +
+    '<div id="contamPreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="danger" onclick="submitContam()">Flag Contamination &amp; Quarantine</button></div>'
+  );
+  updateContamPreview();
+}
+function updateContamPreview() {
+  const box = document.getElementById('contamPreview');
+  if (!box || !state) return;
+  const lotId = (document.getElementById('fContamLot') && document.getElementById('fContamLot').value) || '';
+  const lots = state.lots || [];
+  const edges = state.edges || [];
+  const lotById = id => lots.find(l => l.id === id);
+  const target = lotById(lotId);
+  if (!target) { box.innerHTML = ''; return; }
+
+  const parentIds = edges.filter(e => e.child_id === lotId).map(e => e.parent_id);
+  const siblingSet = {};
+  parentIds.forEach(pid => {
+    edges.filter(e => e.parent_id === pid && e.child_id !== lotId).forEach(e => { siblingSet[e.child_id] = true; });
+  });
+  const siblings = Object.keys(siblingSet);
+
+  const downSet = {};
+  const q = [lotId];
+  while (q.length) {
+    const cur = q.shift();
+    edges.filter(e => e.parent_id === cur).forEach(e => {
+      if (!downSet[e.child_id]) { downSet[e.child_id] = true; q.push(e.child_id); }
+    });
+  }
+  const downstream = Object.keys(downSet);
+  const fmtList = ids => ids.length ? ids.map(id => { const l = lotById(id); return l ? esc(l.tlc) : esc(id); }).join(', ') : 'None';
+
+  box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+    '<strong>&#9762; Lineage Impact Preview for <span class="mono">' + esc(target.tlc) + '</span></strong>' +
+    '<div class="mt8"><strong>Target (&rarr; contaminated):</strong> ' + esc(target.tlc) + ' (' + esc(target.stage) + ')</div>' +
+    '<div class="mt8"><strong>Upstream Parents (' + parentIds.length + '):</strong> ' + fmtList(parentIds) + '</div>' +
+    '<div class="mt8"><strong>Siblings (&rarr; suspect, ' + siblings.length + '):</strong> ' + fmtList(siblings) + '</div>' +
+    '<div class="mt8"><strong>Downstream Descendants (&rarr; quarantined, ' + downstream.length + '):</strong> ' + fmtList(downstream) + '</div>' +
+  '</div>';
+}
+function submitContam() {
+  const lot_id = document.getElementById('fContamLot').value;
+  closeModal();
+  postJson('/api/dag/contaminate', { lot_id });
+}
+
+// 8. FIELD NOTE QUICK FORM (MODE PILLS + 1-TAP TAG CHIPS)
+function openNoteModal() {
+  recordRecentQf('note');
+  qfNoteMode = mode;
+  openModal('8. Add Field Note',
+    '<div class="form-field"><label>Note Mode</label>' +
+      '<div class="mode-pill-switch mode-seg">' +
+        '<button type="button" id="fNoteProd" class="mode-btn ' + (qfNoteMode === 'production' ? 'active-prod' : '') + '" onclick="setNoteMode(\\'production\\')">Production</button>' +
+        '<button type="button" id="fNoteAgri" class="mode-btn ' + (qfNoteMode === 'agritourism' ? 'active-agri' : '') + '" onclick="setNoteMode(\\'agritourism\\')">Agritourism</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>1-Tap Field Tags</label><div class="preset-row preset-chips">' +
+      ['[IRRIGATION]', '[PEST]', '[WEATHER]', '[EQUIP]', '[BIOSECURITY]', '[GUEST]'].map(tg =>
+        '<button type="button" class="preset-chip" data-tag="' + esc(tg) + '" onclick="appendNoteTag(this.dataset.tag)">' + esc(tg) + '</button>'
+      ).join('') +
+    '</div></div>' +
+    '<div class="form-field"><label>Observation / Field Note</label><textarea id="fNoteBody" placeholder="Drip pressure checked, canopy looks vigorous..."></textarea></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitNote()">Save Field Note</button></div>'
+  );
+}
+function setNoteMode(m) {
+  qfNoteMode = m === 'agritourism' ? 'agritourism' : 'production';
+  const bp = document.getElementById('fNoteProd');
+  const ba = document.getElementById('fNoteAgri');
+  if (bp) bp.className = 'mode-btn ' + (qfNoteMode === 'production' ? 'active-prod' : '');
+  if (ba) ba.className = 'mode-btn ' + (qfNoteMode === 'agritourism' ? 'active-agri' : '');
+}
+function appendNoteTag(tag) {
+  const ta = document.getElementById('fNoteBody');
+  if (!ta) return;
+  const cur = ta.value.trim();
+  if (cur.indexOf(tag) >= 0) return;
+  ta.value = cur ? (tag + ' ' + cur) : (tag + ' ');
+  ta.focus();
+}
+function submitNote() {
+  const note = document.getElementById('fNoteBody').value.trim();
+  if (!note) { banner('Enter a field note first', true); return; }
+  closeModal();
+  postJson('/api/notes', { mode: qfNoteMode || mode, note });
+}
+
+// 9. CSA SALE QUICK FORM (HOLD OR DIRECT RECONCILE + LIVE TOTAL + STOCK GUARD)
+function openCsaSaleModal(itemId) {
+  recordRecentQf('csa_sale');
+  qfCsaFulfill = 'hold';
+  const items = (state && state.csa || []).slice().sort((a, b) => {
+    const r = x => (x.item_type === 'csa_share' ? 0 : (x.item_type === 'addon' ? 1 : 2));
+    return r(a) - r(b);
+  });
+  const defId = itemId || (items[0] ? items[0].id : '');
+  const members = ['Walk-In Member'];
+  (state && state.pack_rows || []).forEach(r => { if (r.member && members.indexOf(r.member) < 0) members.push(r.member); });
+  openModal('9. CSA Sale & Reservation',
+    '<div class="form-field"><label>Fulfillment Flow</label>' +
+      '<div class="mode-pill-switch mode-seg">' +
+        '<button type="button" id="fCsaModeHold" class="mode-btn active-prod" onclick="setCsaFulfill(\\'hold\\')">15-Min Cart Hold</button>' +
+        '<button type="button" id="fCsaModeDirect" class="mode-btn" onclick="setCsaFulfill(\\'direct\\')">Direct Reconcile</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>CSA / Add-on SKU</label><select id="fCsaItem" onchange="updateCsaSalePreview()">' +
+      items.map(i => '<option value="' + esc(i.id) + '"' + (i.id === defId ? ' selected' : '') + '>' + esc(i.title) + ' (' + esc(i.qty_available) + '/' + esc(i.qty_total) + ' · ' + esc(fmtMoney(i.price_cents)) + ')</option>').join('') +
+    '</select></div>' +
+    '<div class="form-field"><label>Quantity</label>' +
+      renderStepper('fCsaQty', '1', 1, 1, 99, 0, 'updateCsaSalePreview', 'units') +
+      renderPresetChips('fCsaQty', [{ label: '1', val: 1 }, { label: '2', val: 2 }, { label: '4', val: 4 }], 'updateCsaSalePreview') +
+    '</div>' +
+    '<div class="form-field"><label>Member / Buyer</label><input id="fCsaMember" value="' + esc(members[0]) + '" />' +
+      renderPresetChips('fCsaMember', members.slice(0, 5), '') +
+    '</div>' +
+    '<div id="fCsaDirectBox" style="display:none" class="form-row-2">' +
+      '<div class="form-field"><label>Order ID (Idempotent)</label><input id="fCsaOrderId" value="ord-' + esc(String(Date.now()).slice(-6)) + '" /></div>' +
+      '<div class="form-field"><label>Pickup Depot</label><input id="fCsaDepot" value="Farm Stand" /></div>' +
+    '</div>' +
+    '<div id="csaSalePreview"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" id="btnSubmitCsa" class="primary" onclick="submitCsaSale()">Reserve 15m Hold</button></div>'
+  );
+  updateCsaSalePreview();
+}
+function setCsaFulfill(m) {
+  qfCsaFulfill = m === 'direct' ? 'direct' : 'hold';
+  const bh = document.getElementById('fCsaModeHold');
+  const bd = document.getElementById('fCsaModeDirect');
+  const db = document.getElementById('fCsaDirectBox');
+  const btn = document.getElementById('btnSubmitCsa');
+  if (bh) bh.className = 'mode-btn ' + (qfCsaFulfill === 'hold' ? 'active-prod' : '');
+  if (bd) bd.className = 'mode-btn ' + (qfCsaFulfill === 'direct' ? 'active-agri' : '');
+  if (db) db.style.display = qfCsaFulfill === 'direct' ? 'grid' : 'none';
+  if (btn) btn.textContent = qfCsaFulfill === 'direct' ? 'Reconcile Direct Sale' : 'Reserve 15m Hold';
+  updateCsaSalePreview();
+}
+function updateCsaSalePreview() {
+  const box = document.getElementById('csaSalePreview');
+  if (!box) return;
+  const itemId = (document.getElementById('fCsaItem') && document.getElementById('fCsaItem').value) || '';
+  const qty = Math.max(1, parseInt((document.getElementById('fCsaQty') && document.getElementById('fCsaQty').value) || '1', 10));
+  const item = (state && state.csa || []).find(x => x.id === itemId);
+  if (!item) { box.innerHTML = ''; return; }
+  const total = fmtMoney((item.price_cents || 0) * qty);
+  const over = qty > (item.qty_available || 0);
+  box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box ' + (over ? 'interlock-block' : 'interlock-ok') + '">' +
+    '<strong>Total: ' + esc(total) + ' (' + esc(qty) + ' &times; ' + esc(fmtMoney(item.price_cents)) + ')</strong>' +
+    '<div class="mt8">' + (over
+      ? '&#9940; STOCK EXHAUSTED: Only ' + esc(item.qty_available) + ' available (server will block with HTTP 409).'
+      : 'Remaining after sale: ' + esc(item.qty_available - qty) + ' / ' + esc(item.qty_total) + ' &middot; Cutoff ' + esc(item.cutoff_date)) + '</div>' +
+  '</div>';
+}
+function submitCsaSale() {
+  const item_id = document.getElementById('fCsaItem').value;
+  const member = document.getElementById('fCsaMember').value.trim() || 'Walk-In Member';
+  const qty = Math.max(1, parseInt(document.getElementById('fCsaQty').value || '1', 10));
+  if (qfCsaFulfill === 'direct') {
+    const order_id = (document.getElementById('fCsaOrderId') && document.getElementById('fCsaOrderId').value.trim()) || ('ord-' + String(Date.now()).slice(-6));
+    const depot = (document.getElementById('fCsaDepot') && document.getElementById('fCsaDepot').value.trim()) || 'Farm Stand';
+    closeModal();
+    postJson('/api/commerce/reconcile', { order_id, item_id, member, depot, qty });
+  } else {
+    closeModal();
+    postJson('/api/csa/reserve', { item_id, member, qty });
+  }
+}
+
+// 10. TOUR SLOT QUICK FORM (2-MODE SHEET: BOOK GUEST OR CREATE SLOT)
+function openTourSlotModal(itemId) {
+  recordRecentQf('tour_slot');
+  const tourSkus = (state && state.csa || []).filter(i => i.item_type === 'tour_slot' || i.item_type === 'upick_slot');
+  const fallbackSkus = tourSkus.length ? tourSkus : (state && state.csa || []);
+  qfTourMode = (itemId || tourSkus.length) ? 'book' : 'create';
+  const defId = itemId || (fallbackSkus[0] ? fallbackSkus[0].id : '');
+  const t = todayIso();
+  openModal('10. Agritourism Tour & U-Pick Slots',
+    '<div class="form-field"><label>Action Mode</label>' +
+      '<div class="mode-pill-switch mode-seg">' +
+        '<button type="button" id="fTourTabBook" class="mode-btn ' + (qfTourMode === 'book' ? 'active-agri' : '') + '" onclick="setTourMode(\\'book\\')">Book Guest Slot</button>' +
+        '<button type="button" id="fTourTabCreate" class="mode-btn ' + (qfTourMode === 'create' ? 'active-prod' : '') + '" onclick="setTourMode(\\'create\\')">+ Create Tour Slot</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="tourBookPane" style="display:' + (qfTourMode === 'book' ? 'block' : 'none') + '">' +
+      '<div class="form-field"><label>Tour / U-Pick Slot</label><select id="fTourItem" onchange="updateTourPreview()">' +
+        fallbackSkus.map(i => '<option value="' + esc(i.id) + '"' + (i.id === defId ? ' selected' : '') + '>' + esc(i.title) + ' (' + esc(i.qty_available) + '/' + esc(i.qty_total) + ' spots · ' + esc(fmtMoney(i.price_cents)) + ')</option>').join('') +
+      '</select></div>' +
+      '<div class="form-field"><label>Guests</label>' +
+        renderStepper('fTourQty', '2', 1, 1, 50, 0, 'updateTourPreview', 'guests') +
+        renderPresetChips('fTourQty', [{ label: '1', val: 1 }, { label: '2', val: 2 }, { label: '4', val: 4 }, { label: '6', val: 6 }], 'updateTourPreview') +
+      '</div>' +
+      '<div class="form-field"><label>Guest / Group Name</label><input id="fTourGuest" value="Walk-In Guest" />' +
+        renderPresetChips('fTourGuest', ['Walk-In Guest', 'Family Group', 'School Tour'], '') +
+      '</div>' +
+      '<div id="tourPreview"></div>' +
+      '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="agri" onclick="submitTourBook()">Book Guest Slot</button></div>' +
+    '</div>' +
+    '<div id="tourCreatePane" style="display:' + (qfTourMode === 'create' ? 'block' : 'none') + '">' +
+      '<div class="form-field"><label>Slot Title</label><input id="fNewTourTitle" value="Sat Orchard Tour" />' +
+        renderPresetChips('fNewTourTitle', ['Sat Orchard Tour', 'Sun Flower U-Pick', 'Sunset Herb Walk', 'Farm Tasting Deck'], '') +
+      '</div>' +
+      '<div class="form-row-2">' +
+        '<div class="form-field"><label>Slot Type</label><select id="fNewTourType"><option value="tour_slot">tour_slot</option><option value="upick_slot">upick_slot</option></select></div>' +
+        '<div class="form-field"><label>Cutoff Date</label><input id="fNewTourCut" value="' + esc(addDaysIso(t, 7)) + '" /></div>' +
+      '</div>' +
+      '<div class="form-field"><label>Guest Capacity</label>' +
+        renderStepper('fNewTourCap', '16', 2, 2, 100, 0, '', 'spots') +
+        renderPresetChips('fNewTourCap', [{ label: '8', val: 8 }, { label: '12', val: 12 }, { label: '20', val: 20 }, { label: '24', val: 24 }], '') +
+      '</div>' +
+      '<div class="form-field"><label>Ticket Price (' + DOLLAR + ' USD)</label>' +
+        renderStepper('fNewTourUsd', '25', 5, 0, 250, 0, '', 'USD') +
+        renderPresetChips('fNewTourUsd', [{ label: DOLLAR + '15', val: 15 }, { label: DOLLAR + '20', val: 20 }, { label: DOLLAR + '25', val: 25 }, { label: DOLLAR + '35', val: 35 }], '') +
+      '</div>' +
+      '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="primary" onclick="submitTourCreate()">Create Tour Slot</button></div>' +
+    '</div>'
+  );
+  updateTourPreview();
+}
+function setTourMode(m) {
+  qfTourMode = m === 'create' ? 'create' : 'book';
+  const tb = document.getElementById('fTourTabBook');
+  const tc = document.getElementById('fTourTabCreate');
+  const bp = document.getElementById('tourBookPane');
+  const cp = document.getElementById('tourCreatePane');
+  if (tb) tb.className = 'mode-btn ' + (qfTourMode === 'book' ? 'active-agri' : '');
+  if (tc) tc.className = 'mode-btn ' + (qfTourMode === 'create' ? 'active-prod' : '');
+  if (bp) bp.style.display = qfTourMode === 'book' ? 'block' : 'none';
+  if (cp) cp.style.display = qfTourMode === 'create' ? 'block' : 'none';
+}
+function updateTourPreview() {
+  const box = document.getElementById('tourPreview');
+  if (!box) return;
+  const itemId = (document.getElementById('fTourItem') && document.getElementById('fTourItem').value) || '';
+  const qty = Math.max(1, parseInt((document.getElementById('fTourQty') && document.getElementById('fTourQty').value) || '1', 10));
+  const item = (state && state.csa || []).find(x => x.id === itemId);
+  const activeRei = (state && state.lockouts || []).length;
+  const bioZones = (state && state.beds || []).filter(b => b.biosecurity_restricted).length;
+  const over = item && qty > item.qty_available;
+  let html = '';
+  if (item) {
+    html += '<div class="interlock-box interlock-banner live-preview-box ' + (over ? 'interlock-block' : 'interlock-ok') + '">' +
+      '<strong>' + esc(item.title) + ' &middot; Total ' + esc(fmtMoney((item.price_cents || 0) * qty)) + '</strong>' +
+      '<div class="mt8">' + (over ? '&#9940; Exceeds ' + esc(item.qty_available) + ' remaining spots!' : ('Spots left: ' + esc(item.qty_available) + '/' + esc(item.qty_total) + ' &middot; Cutoff ' + esc(item.cutoff_date))) + '</div>' +
+    '</div>';
+  }
+  if (activeRei > 0 || bioZones > 0) {
+    html += '<div class="interlock-box interlock-banner interlock-warn mt8">' +
+      '<strong>&#9888; Visitor Biosecurity &amp; REI Alert</strong>' +
+      '<div class="muted mt8">' + esc(activeRei) + ' active 30m spray REI zone(s) &middot; ' + esc(bioZones) + ' restricted biosecurity zone(s). Brief guests to stay on ADA visitor trails.</div>' +
+    '</div>';
+  }
+  box.innerHTML = html;
+}
+function submitTourBook() {
+  const item_id = document.getElementById('fTourItem').value;
+  const member = document.getElementById('fTourGuest').value.trim() || 'Walk-In Guest';
+  const qty = Math.max(1, parseInt(document.getElementById('fTourQty').value || '1', 10));
+  closeModal();
+  postJson('/api/csa/reserve', { item_id, member, qty });
+}
+function submitTourCreate() {
+  const title = document.getElementById('fNewTourTitle').value.trim() || 'Farm Tour';
+  const item_type = document.getElementById('fNewTourType').value || 'tour_slot';
+  const qty_total = Math.max(1, parseInt(document.getElementById('fNewTourCap').value || '16', 10));
+  const usd = Math.max(0, parseFloat(document.getElementById('fNewTourUsd').value || '25'));
+  const cutoff_date = document.getElementById('fNewTourCut').value || addDaysIso(todayIso(), 7);
+  closeModal();
+  postJson('/api/csa/items', { title, item_type, mode: 'agritourism', qty_total, price_cents: Math.round(usd * 100), cutoff_date });
+}
+
+// 11. STRUCTURE PLAN QUICK FORM (LIVE HAVERSINE 30m REI + BIOSECURITY + >8% ADA INTERLOCK)
+function openStructurePlanModal() {
+  recordRecentQf('structure');
+  qfStructMode = mode;
+  const templates = [
+    { label: '12x6m Gothic Greenhouse', val: 'Place a 12m x 6m gothic-arch greenhouse with 3m eaves and 4 benches' },
+    { label: '8x6m Tasting Pavilion', val: 'Place an 8m x 6m open timber tasting pavilion with shade deck and ADA path' },
+    { label: '14x8m Timber Barn', val: 'Place a 14m x 8m timber farm barn with rainwater cistern' },
+    { label: '10x5m Wash/Pack Shed', val: 'Place a 10m x 5m wash and cold-pack shed' }
+  ];
+  openModal('11. Plan 3D Structure (REI & ADA Interlock)',
+    '<div class="form-field"><label>Structure Template Presets</label>' +
+      renderPresetChips('fStPrompt', templates, 'updateStructInterlock') +
+    '</div>' +
+    '<div class="form-field"><label>Structure Specification</label><input id="fStPrompt" value="' + esc(qfStructMode === 'agritourism' ? templates[1].val : templates[0].val) + '" oninput="updateStructInterlock()" /></div>' +
+    '<div class="form-field"><label>Placement Mode</label>' +
+      '<div class="mode-pill-switch mode-seg">' +
+        '<button type="button" id="fStProd" class="mode-btn ' + (qfStructMode === 'production' ? 'active-prod' : '') + '" onclick="setStructModalMode(\\'production\\')">Production</button>' +
+        '<button type="button" id="fStAgri" class="mode-btn ' + (qfStructMode === 'agritourism' ? 'active-agri' : '') + '" onclick="setStructModalMode(\\'agritourism\\')">Agritourism</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-field"><label>ADA Access Grade % (&le;8.0% required)</label>' +
+      renderStepper('fStGrade', '4.8', 0.5, 0.5, 15, 1, 'updateStructInterlock', '%') +
+      renderPresetChips('fStGrade', [{ label: '3.5%', val: '3.5' }, { label: '4.8%', val: '4.8' }, { label: '7.5%', val: '7.5' }, { label: '9.0% (Test)', val: '9.0' }], 'updateStructInterlock') +
+    '</div>' +
+    '<div class="form-field"><label>Placement Coordinates</label>' +
+      '<div class="preset-row preset-chips">' +
+        '<button type="button" class="preset-chip" onclick="applyStructCoord(\\'pin\\')">Current Map Pin</button>' +
+        '<button type="button" class="preset-chip" onclick="applyStructCoord(\\'center\\')">Parcel Center</button>' +
+        '<button type="button" class="preset-chip" onclick="applyStructCoord(\\'visitor\\')">East Pond Visitor Zone</button>' +
+        '<button type="button" class="preset-chip" onclick="applyStructCoord(\\'rei\\')">Bed A2 Spray Zone (Test)</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-row-2">' +
+      '<div class="form-field"><label>Latitude</label><input id="fStLat" type="number" step="0.0001" value="' + esc(pinLat.toFixed(5)) + '" oninput="updateStructInterlock()" /></div>' +
+      '<div class="form-field"><label>Longitude</label><input id="fStLon" type="number" step="0.0001" value="' + esc(pinLon.toFixed(5)) + '" oninput="updateStructInterlock()" /></div>' +
+    '</div>' +
+    '<div id="structInterlock"></div>' +
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" id="btnSubmitStruct" class="primary" onclick="submitStructurePlan()">Synthesize &amp; Commit 3D</button></div>'
+  );
+  updateStructInterlock();
+}
+function setStructModalMode(m) {
+  qfStructMode = m === 'agritourism' ? 'agritourism' : 'production';
+  const bp = document.getElementById('fStProd');
+  const ba = document.getElementById('fStAgri');
+  if (bp) bp.className = 'mode-btn ' + (qfStructMode === 'production' ? 'active-prod' : '');
+  if (ba) ba.className = 'mode-btn ' + (qfStructMode === 'agritourism' ? 'active-agri' : '');
+  updateStructInterlock();
+}
+function applyStructCoord(kind) {
+  const latEl = document.getElementById('fStLat');
+  const lonEl = document.getElementById('fStLon');
+  if (!latEl || !lonEl) return;
+  if (kind === 'center') {
+    latEl.value = ((state && state.parcel_lat) || 38.5450).toFixed(5);
+    lonEl.value = ((state && state.parcel_lon) || -121.7400).toFixed(5);
+  } else if (kind === 'visitor') {
+    latEl.value = '38.54620';
+    lonEl.value = '-121.73780';
+  } else if (kind === 'rei') {
+    const lk = (state && state.lockouts && state.lockouts[0]) || { lat: 38.5451, lon: -121.7414 };
+    latEl.value = Number(lk.lat).toFixed(5);
+    lonEl.value = Number(lk.lon).toFixed(5);
+  } else {
+    latEl.value = pinLat.toFixed(5);
+    lonEl.value = pinLon.toFixed(5);
+  }
+  updateStructInterlock();
+}
+function updateStructInterlock() {
+  const box = document.getElementById('structInterlock');
+  const btn = document.getElementById('btnSubmitStruct');
+  if (!box) return;
+  const lat = parseFloat((document.getElementById('fStLat') && document.getElementById('fStLat').value) || String(pinLat));
+  const lon = parseFloat((document.getElementById('fStLon') && document.getElementById('fStLon').value) || String(pinLon));
+  const grade = parseFloat((document.getElementById('fStGrade') && document.getElementById('fStGrade').value) || '4.8');
+  const blocks = [];
+  let minReiM = 99999;
+  (state && state.lockouts || []).forEach(lk => {
+    const d = haversineM(lat, lon, lk.lat, lk.lon);
+    if (d < minReiM) minReiM = d;
+    if (qfStructMode === 'agritourism' && d < 30) {
+      blocks.push('30m REI BREACH: ' + d.toFixed(1) + 'm from ' + lk.asset_name + ' (' + lk.product + ')');
+    }
+  });
+  (state && state.beds || []).filter(b => b.biosecurity_restricted).forEach(b => {
+    if (b.lat && b.lon) {
+      const d = haversineM(lat, lon, b.lat, b.lon);
+      if (d < minReiM) minReiM = d;
+      if (qfStructMode === 'agritourism' && d < 30) {
+        blocks.push('BIOSECURITY BREACH: ' + d.toFixed(1) + 'm from ' + b.name);
+      }
+    }
+  });
+  if (grade > 8.0) {
+    blocks.push('ADA SLOPE BREACH: ' + grade.toFixed(1) + '% exceeds 8.0% ADA limit');
+  }
+  if (blocks.length) {
+    box.innerHTML = '<div class="interlock-box interlock-banner interlock-block">' +
+      '<strong>&#9940; SAFETY INTERLOCK BLOCKED</strong>' +
+      blocks.map(b => '<div class="mt8">&bull; ' + esc(b) + '</div>').join('') +
+    '</div>';
+    if (btn) { btn.className = 'danger'; btn.textContent = 'Test Interlock Block'; }
+  } else {
+    box.innerHTML = '<div class="interlock-box interlock-banner live-preview-box interlock-ok">' +
+      '<strong>&#10003; CLEARANCE &amp; ADA PASS</strong>' +
+      '<div class="muted mt8">Grade ' + esc(grade.toFixed(1)) + '% (&le;8.0%)' + (minReiM < 90000 ? (' &middot; Closest REI/Biosecurity: ' + esc(minReiM.toFixed(0)) + 'm') : '') + ' &middot; Mode: ' + esc(modeLabel(qfStructMode)) + '</div>' +
+    '</div>';
+    if (btn) { btn.className = 'primary'; btn.textContent = 'Synthesize & Commit 3D'; }
+  }
+}
+function submitStructurePlan() {
+  const payload = {
+    prompt: document.getElementById('fStPrompt').value,
+    mode: qfStructMode,
+    lat: parseFloat(document.getElementById('fStLat').value || String(pinLat)),
+    lon: parseFloat(document.getElementById('fStLon').value || String(pinLon)),
+    ada_grade_pct: parseFloat(document.getElementById('fStGrade').value || '4.8')
+  };
+  closeModal();
+  postJson('/api/structures/plan', payload);
 }
 
 function openTrailModal() {
   openModal('Add ADA Visitor Trail Segment',
     '<div class="form-field"><label>Trail Name</label><input id="fTrName" value="South Orchard ADA Loop" /></div>' +
     '<div class="form-row-2"><div class="form-field"><label>Length (m)</label><input id="fTrLen" type="number" value="140" /></div><div class="form-field"><label>Max Grade % (<=8% ADA)</label><input id="fTrGrade" type="number" step="0.1" value="5.2" /></div></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="danger sm" onclick="closeModal();postJson(\\'/api/trails\\',{name:\\'Steep Ridge\\',length_m:90,grade_pct:10.5,lat:pinLat,lon:pinLon})">Test >8% Block</button><button class="primary" onclick="submitTrail()">Save Trail</button></div>'
+    '<div class="row modal-actions sheet-footer" style="justify-content:flex-end"><button type="button" onclick="closeModal()">Cancel</button><button type="button" class="danger sm" onclick="closeModal();postJson(\\'/api/trails\\',{name:\\'Steep Ridge\\',length_m:90,grade_pct:10.5,lat:pinLat,lon:pinLon})">Test >8% Block</button><button type="button" class="primary" onclick="submitTrail()">Save Trail</button></div>'
   );
 }
 function submitTrail() {
@@ -1200,29 +2395,11 @@ function submitTrail() {
   closeModal();
   postJson('/api/trails', payload);
 }
-
-function openNoteModal() {
-  openModal('Add Field Note',
-    '<div class="form-field"><label>Observation / Field Note (' + esc(mode) + ' mode)</label><textarea id="fNoteBody" placeholder="Drip pressure checked, canopy looks vigorous..."></textarea></div>' +
-    '<div class="row" style="justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="submitNote()">Save Field Note</button></div>'
-  );
-}
-function submitNote() {
-  const note = document.getElementById('fNoteBody').value.trim();
-  if (!note) return;
-  closeModal();
-  postJson('/api/notes', { mode, note });
-}
 """
 }
 
 priv fn js_plans_and_commerce() -> str {
     """
-function parseIsoDayNum(s) {
-  const d = Date.parse(String(s || '') + 'T00:00:00Z');
-  return isNaN(d) ? Date.parse('2026-06-01T00:00:00Z') / 86400000 : d / 86400000;
-}
-
 function buildCropGanttSvg() {
   if (!state) return '';
   const beds = state.beds || [];
@@ -1234,8 +2411,9 @@ function buildCropGanttSvg() {
   const leftW = 138, chartW = 720, totalW = leftW + chartW + 24;
   const rowH = 44, topH = 30, totalH = topH + Math.max(1, beds.length) * rowH + 14;
   const dark = document.body.classList.contains('amoled');
-  const ink = dark ? '#e5f2e8' : '#1b2c20';
-  const grid = dark ? '#243529' : '#d2dfd5';
+  const sun = document.body.classList.contains('sunlight');
+  const ink = dark ? '#e5f2e8' : (sun ? '#000000' : '#1b2c20');
+  const grid = dark ? '#243529' : (sun ? '#334155' : '#d2dfd5');
   const famColors = { Solanaceae: '#dc2626', Lamiaceae: '#16a34a', Brassicaceae: '#2563eb', Asteraceae: '#9333ea', Fabaceae: '#ca8a04' };
 
   const xOf = ds => leftW + Math.max(0, Math.min(1, (parseIsoDayNum(ds) - minD) / span)) * chartW;
@@ -1296,8 +2474,9 @@ function buildDagSvg() {
     });
   });
   const dark = document.body.classList.contains('amoled');
+  const sun = document.body.classList.contains('sunlight');
   const cardBg = dark ? '#111a14' : '#ffffff';
-  const ink = dark ? '#eef7f0' : '#111c14';
+  const ink = dark ? '#eef7f0' : (sun ? '#000000' : '#111c14');
 
   let svg = '<svg viewBox="0 0 ' + w + ' ' + h + '" style="min-width:620px;width:100%;height:auto;display:block">';
   edges.forEach(e => {
@@ -1869,11 +3048,13 @@ function renderComplianceView() {
 
 // ---------- INIT & EVENT LISTENERS ----------
 (function bootAgriOs() {
-  if (localStorage.getItem('agrios_theme') === 'amoled') {
-    document.body.classList.add('amoled');
-    const lbl = document.getElementById('themeBtnLabel');
-    if (lbl) lbl.textContent = 'Daylight Theme';
-  }
+  const savedTheme = localStorage.getItem('agrios_theme') || 'daylight';
+  setTheme(savedTheme, true);
+  window.addEventListener('online', () => { renderDashStatusBar(); showToast('Back online — syncing with farm server', false); refreshAll(); });
+  window.addEventListener('offline', () => { renderDashStatusBar(); showToast('Offline mode — local state cached', true); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeModal(); toggleMoreDrawer(false); toggleSidebar(false); }
+  });
   const keyEl = document.getElementById('llmKey');
   const provEl = document.getElementById('prov');
   if (keyEl) {
