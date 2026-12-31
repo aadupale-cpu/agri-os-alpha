@@ -1,9 +1,10 @@
 # Multi-arch self-hostable Docker image for Offline-First Agricultural OS (Blood 0.0.26)
 # Works natively on Linux (amd64/arm64), Windows (Docker Desktop), and macOS (Apple Silicon arm64 / Intel amd64)
-FROM debian:bookworm-slim AS builder
+FROM ubuntu:24.04 AS builder
 
 ARG TARGETARCH
 ARG BLOOD_VER=0.0.26
+ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git clang lld tar xz-utils \
@@ -40,7 +41,8 @@ RUN printf 'Workspace {\n    members: ["blood-core", "blood-server"]\n    toolch
 
 RUN blood pkg lock && blood check && blood test && blood build agri_server.main --release -o /usr/local/bin/agri-os-server
 
-FROM debian:bookworm-slim AS runtime
+FROM ubuntu:24.04 AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -r agrios && useradd -r -g agrios -u 10001 agrios \
